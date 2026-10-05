@@ -1,0 +1,437 @@
+package com.vrglass.glasstheater;
+
+import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.hardware.display.DisplayManager;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbManager;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Display;
+import android.view.KeyEvent;
+import android.view.Surface;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.IOException;
+
+public class GlassPlayActivity extends Activity {
+    private String[] mPaths, mTitles;
+    private int mIndex;
+    private int mGlassDisplayId = -1;
+
+    private GlassPresentation mPres;
+    private MediaPlayer mPlayer;
+    private MediaSession mSession;
+    private AudioManager mAudio;
+    private DisplayManager mDm;
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+
+    private SeekBar mSeek;
+    private TextView mTitle, mCur, mDur, mInfo;
+    private Button mToggle;
+
+    private boolean mPrepared;
+    private boolean mWantPlaying;   // surface 断开前的播放意图
+    private int mVideoW, mVideoH;
+    private AudioDeviceInfo mGlassAudio;
+    private boolean mFinished;
+
+    private final Runnable mPoll = new Runnable() {
+        @Override public void run() {
+            if (mPlayer != null && mPrepared) {
+                try {
+                    int pos = mPlayer.getCurrentPosition();
+                    int d = mPlayer.getDuration();
+                    if (d > 0) mSeek.setMax(d);
+                    if (!mSeekDragging) mSeek.setProgress(pos);
+                    mCur.setText(fmt(pos));
+                    mDur.setText(fmt(d));
+                } catch (IllegalStateException ignored) { }
+            }
+            mHandler.postDelayed(this, 500);
+        }
+    };
+    private boolean mSeekDragging;
+
+    private final BroadcastReceiver mUsbDetach = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            UsbDevice d = (UsbDevice) i.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+            if (d != null && d.getVendorId() == 0x12d1) {
+                toast("眼镜已断开,退出播放");
+                finish();
+            }
+        }
+    };
+
+    private final DisplayManager.DisplayListener mDispListener =
+            new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) {
+            if (mGlassDisplayId < 0 && findGlassDisplay() != null) {
+                attachPresentation();
+            }
+        }
+        @Override public void onDisplayRemoved(int id) {
+            if (id == mGlassDisplayId) {
+                toast("眼镜屏已移除");
+                finish();
+            }
+        }
+        @Override public void onDisplayChanged(int id) { }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        mPaths = getIntent().getStringArrayExtra("paths");
+        mTitles = getIntent().getStringArrayExtra("titles");
+        mIndex = getIntent().getIntExtra("index", 0);
+        if (mPaths == null || mPaths.length == 0) { finish(); return; }
+
+        GlassService.sPlaying = true;
+        GlassService.start(this);
+        setContentView(R.layout.activity_glass_play);
+        Window w = getWindow();
+        w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        mAudio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        mDm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+        mSeek = (SeekBar) findViewById(R.id.seek);
+        mTitle = (TextView) findViewById(R.id.title);
+        mCur = (TextView) findViewById(R.id.cur);
+        mDur = (TextView) findViewById(R.id.dur);
+        mInfo = (TextView) findViewById(R.id.info);
+        mToggle = (Button) findViewById(R.id.toggle);
+
+        mTitle.setText(currentTitle());
+        mTitle.setSelected(true);
+
+        findViewById(R.id.exit).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { finish(); }
+        });
+        findViewById(R.id.prev).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { prev(); }
+        });
+        findViewById(R.id.next).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { next(); }
+        });
+        mToggle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggle(); }
+        });
+        ((Button) findViewById(R.id.rotate)).setText("显示:SBS-A");
+        findViewById(R.id.rotate).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (mPres != null) {
+                    int m = (mPres.getSbsMode() + 1) % 3;
+                    mPres.setSbsMode(m);
+                    ((Button) findViewById(R.id.rotate)).setText(
+                            "显示:" + new String[]{"平铺", "SBS-A", "SBS-B"}[m]);
+                }
+            }
+        });
+        findViewById(R.id.stretch).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (mPres != null) {
+                    boolean s = !mPres.isStretch();
+                    mPres.setStretch(s);
+                    ((Button) findViewById(R.id.stretch)).setText(s ? "充满" : "适应");
+                }
+            }
+        });
+        mSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) { }
+            @Override public void onStartTrackingTouch(SeekBar sb) { mSeekDragging = true; }
+            @Override public void onStopTrackingTouch(SeekBar sb) {
+                mSeekDragging = false;
+                if (mPlayer != null && mPrepared) mPlayer.seekTo(sb.getProgress());
+            }
+        });
+
+        registerReceiver(mUsbDetach, new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED));
+        mDm.registerDisplayListener(mDispListener, null);
+
+        initSession();
+
+        Display glass = findGlassDisplay();
+        if (glass == null) {
+            mInfo.setText("未检测到眼镜屏,插入后将自动接管");
+        } else {
+            attachPresentation();
+        }
+        openCurrent();
+        mHandler.post(mPoll);
+    }
+
+    private String currentTitle() {
+        if (mTitles != null && mIndex < mTitles.length) return mTitles[mIndex];
+        return "视频 " + (mIndex + 1);
+    }
+
+        private Display findGlassDisplay() {
+        for (Display d : mDm.getDisplays()) {
+            if (d.getDisplayId() == Display.DEFAULT_DISPLAY) continue;
+            String nm = d.getName();
+            if (nm == null) continue;
+            String u = nm.toUpperCase();
+            if (u.contains("HUAWEI") || u.contains("AV03") || u.contains("CV10")) return d;
+        }
+        return null;
+    }
+
+    private void attachPresentation() {
+        Display glass = findGlassDisplay();
+        if (glass == null) return;
+        mGlassDisplayId = glass.getDisplayId();
+        if (mPres != null) {
+            try { mPres.dismiss(); } catch (Exception ignored) { }
+        }
+        mPres = new GlassPresentation(this, glass, new GlassPresentation.SurfaceCb() {
+            @Override public void onGlassSurface(Surface s) {
+                if (mPlayer != null) mPlayer.setSurface(s);
+                if (s != null && mWantPlaying && mPrepared) {
+                    mPlayer.start();
+                    updatePlaybackState(true);
+                }
+            }
+        });
+        mPres.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(android.content.DialogInterface dlg) {
+                if (!mFinished && mGlassDisplayId >= 0 && findGlassDisplay() == null) {
+                    finish();
+                }
+            }
+        });
+        if (mVideoW > 0) mPres.setVideoSize(mVideoW, mVideoH);
+        try {
+            mPres.show();
+            mInfo.setText("眼镜屏 [" + mGlassDisplayId + "] 已接管");
+        } catch (Exception e) {
+            mInfo.setText("Presentation 启动失败: " + e);
+        }
+    }
+
+    private void initSession() {
+        mSession = new MediaSession(this, "GlassTheater");
+        mSession.setCallback(new MediaSession.Callback() {
+            @Override public boolean onMediaButtonEvent(Intent i) {
+                KeyEvent ke = (KeyEvent) i.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                if (ke != null && ke.getAction() == KeyEvent.ACTION_DOWN) {
+                    onMediaKey(ke.getKeyCode());
+                }
+                return true;
+            }
+        });
+        mSession.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
+                | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
+        mSession.setActive(true);
+        updatePlaybackState(false);
+    }
+
+    private void onMediaKey(int kc) {
+        switch (kc) {
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                toggle(); break;
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+                if (!isPlaying()) toggle(); break;
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                if (isPlaying()) toggle(); break;
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                next(); break;
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+                prev(); break;
+        }
+    }
+
+    private void updatePlaybackState(boolean playing) {
+        if (mSession == null) return;
+        PlaybackState.Builder b = new PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+                        | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
+                        | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                        | PlaybackState.ACTION_FAST_FORWARD | PlaybackState.ACTION_REWIND);
+        b.setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                mPlayer != null && mPrepared ? mPlayer.getCurrentPosition() : 0, 1f);
+        mSession.setPlaybackState(b.build());
+    }
+
+    private void openCurrent() {
+        releasePlayer();
+        mPrepared = false;
+        mWantPlaying = true;
+        mPlayer = new MediaPlayer();
+        mPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
+        try {
+            mPlayer.setDataSource(mPaths[mIndex]);
+        } catch (Exception e) {
+            fail("setDataSource: " + e);
+            return;
+        }
+        mPlayer.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+            @Override public void onPrepared(MediaPlayer mp) {
+                mPrepared = true;
+                mVideoW = mp.getVideoWidth();
+                mVideoH = mp.getVideoHeight();
+                if (mPres != null) mPres.setVideoSize(mVideoW, mVideoH);
+                pickAudioOutput();
+                if (mWantPlaying) {
+                    mp.start();
+                    updatePlaybackState(true);
+                }
+                mToggle.setText("⏸");
+                int d = mp.getDuration();
+                mSeek.setMax(d);
+                mDur.setText(fmt(d));
+            }
+        });
+        mPlayer.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+            @Override public void onCompletion(MediaPlayer mp) { next(); }
+        });
+        mPlayer.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+            @Override public boolean onError(MediaPlayer mp, int what, int extra) {
+                fail("播放错误 " + what + "/" + extra);
+                return true;
+            }
+        });
+        mPlayer.setScreenOnWhilePlaying(true);
+        if (mPres != null) mPlayer.setSurface(mPres.getSurface());
+        mPlayer.prepareAsync();
+    }
+
+    /** 优先把音频路由到眼镜 USB 扬声器 */
+    private void pickAudioOutput() {
+        mGlassAudio = null;
+        AudioDeviceInfo usb = null;
+        try {
+            for (AudioDeviceInfo d : mAudio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                String n = d.getProductName() == null ? ""
+                        : d.getProductName().toString().toUpperCase();
+                if (n.contains("GLASS") || n.contains("HUAWEI")) { mGlassAudio = d; break; }
+                if (usb == null && (d.getType() == AudioDeviceInfo.TYPE_USB_DEVICE
+                        || d.getType() == AudioDeviceInfo.TYPE_USB_HEADSET
+                        || d.getType() == AudioDeviceInfo.TYPE_USB_ACCESSORY)) {
+                    usb = d;
+                }
+            }
+        } catch (Exception ignored) { }
+        if (mGlassAudio == null) mGlassAudio = usb;
+        if (mPlayer != null && mGlassAudio != null) {
+            boolean ok = mPlayer.setPreferredDevice(mGlassAudio);
+            mInfo.setText("音频→" + mGlassAudio.getProductName()
+                    + (ok ? " ✓" : " ✗ (系统默认)"));
+        } else {
+            mInfo.setText("音频→系统默认 (未找到眼镜USB音频)");
+        }
+    }
+
+    private boolean isPlaying() {
+        try { return mPlayer != null && mPrepared && mPlayer.isPlaying(); }
+        catch (IllegalStateException e) { return false; }
+    }
+
+    private void toggle() {
+        if (mPlayer == null || !mPrepared) return;
+        try {
+            if (mPlayer.isPlaying()) {
+                mPlayer.pause();
+                mWantPlaying = false;
+                mToggle.setText("▶");
+                updatePlaybackState(false);
+            } else {
+                mPlayer.start();
+                mWantPlaying = true;
+                mToggle.setText("⏸");
+                updatePlaybackState(true);
+            }
+        } catch (IllegalStateException ignored) { }
+    }
+
+    private void next() {
+        if (mIndex < mPaths.length - 1) { mIndex++; openCurrent(); mTitle.setText(currentTitle()); }
+        else if (mPaths.length == 1) { mPlayer.seekTo(0); mPlayer.start(); }
+    }
+
+    private void prev() {
+        if (mPlayer != null && mPrepared && mPlayer.getCurrentPosition() > 3000) {
+            mPlayer.seekTo(0);
+        } else if (mIndex > 0) { mIndex--; openCurrent(); mTitle.setText(currentTitle()); }
+        else if (mPlayer != null && mPrepared) mPlayer.seekTo(0);
+    }
+
+    private void fail(String msg) {
+        toast("播放失败: " + msg);
+        mInfo.setText(msg);
+        finish();
+    }
+
+    private static String fmt(int ms) {
+        if (ms < 0) ms = 0;
+        return String.format("%d:%02d", ms / 60000, (ms / 1000) % 60);
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    private void releasePlayer() {
+        if (mPlayer != null) {
+            try {
+                mPlayer.stop();
+            } catch (Exception ignored) { }
+            mPlayer.release();
+            mPlayer = null;
+        }
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // MediaSession 未就绪时的兜底
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+                onMediaKey(keyCode);
+                return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        GlassService.sPlaying = false;
+        mFinished = true;
+        mHandler.removeCallbacks(mPoll);
+        unregisterReceiver(mUsbDetach);
+        mDm.unregisterDisplayListener(mDispListener);
+        releasePlayer();
+        if (mPres != null) {
+            try { mPres.dismiss(); } catch (Exception ignored) { }
+            mPres = null;
+        }
+        if (mSession != null) {
+            mSession.setActive(false);
+            mSession.release();
+            mSession = null;
+        }
+    }
+}

@@ -1,0 +1,12 @@
+# 海量分析产物(可重建)
+.search_tmp/
+apk_work/
+
+# 构建产物(build.sh 可重建)
+app/build/
+__pycache__/
+*.pyc
+
+# 临时
+*.log
+.lastbuild*

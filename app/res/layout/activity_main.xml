@@ -43,6 +43,12 @@
     </LinearLayout>
 
     <Button
+        android:id="@+id/mirror"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="📱 手机画面投眼镜(矫正镜像)"/>
+
+    <Button
         android:id="@+id/testcard"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

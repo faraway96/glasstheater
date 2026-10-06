@@ -26,6 +26,7 @@ public class VrGlRenderer {
     private volatile int mVideoW, mVideoH;
     private volatile int mMode = 1;
     private volatile boolean mFill;
+    private volatile int mMirror = 0;   /* 0原始 1居中方大 2旋转铺满 */
     private volatile boolean mFrameDirty = true;
     private volatile Surface mInput;
     private volatile Host mHost;
@@ -62,6 +63,7 @@ public class VrGlRenderer {
     public void setVideoSize(int w, int h) { mVideoW = w; mVideoH = h; mFrameDirty = true; kick(); }
     public void setMode(int m) { mMode = m; mFrameDirty = true; kick(); }
     public void setFill(boolean f) { mFill = f; mFrameDirty = true; kick(); }
+    public void setMirrorMode(int m) { mMirror = m; mFrameDirty = true; kick(); }
 
     private void kick() { synchronized (mLock) { mLock.notifyAll(); } }
 
@@ -103,6 +105,7 @@ public class VrGlRenderer {
         int prog = buildProgram();
         int aPos = GLES20.glGetAttribLocation(prog, "aPos");
         int uXform = GLES20.glGetUniformLocation(prog, "uXform");
+        int uCrop = GLES20.glGetUniformLocation(prog, "uCrop");
         int uST = GLES20.glGetUniformLocation(prog, "uST");
         int uTex = GLES20.glGetUniformLocation(prog, "uTex");
 
@@ -115,6 +118,7 @@ public class VrGlRenderer {
         }, cbh);
         float[] xform = new float[16];
         long lastRender = 0;
+        int lastW = 0, lastH = 0;
 
         while (mRunning) {
             synchronized (frameLock) {
@@ -140,6 +144,25 @@ public class VrGlRenderer {
             int vw = mVideoW > 0 ? mVideoW : 1280;
             int vh = mVideoH > 0 ? mVideoH : 720;
             int mode = mMode;
+            int mirror = mMirror;
+
+            /* VirtualDisplay 不会自己改缓冲尺寸 → 必须跟随 */
+            if (vw != lastW || vh != lastH) {
+                try { st.setDefaultBufferSize(vw, vh); } catch (Exception ignored) { }
+                lastW = vw; lastH = vh;
+                mFrameDirty = true;
+            }
+            /* 裁切窗(uv)与有效内容尺寸 */
+            float cx0 = 0f, cy0 = 0f, cx1 = 1f, cy1 = 1f;
+            int rotX = 0;
+            int vw2 = vw, vh2b = vh;
+            if (mirror == 1 && vh > vw) {           /* 居中方大: 裁中央正方形 */
+                float frac = vw / (float) vh;
+                cy0 = (1f - frac) / 2f;
+                cy1 = 1f - cy0;
+                vh2b = vw;                           /* 方形内容 */
+            }
+            if (mirror == 2) rotX = 90;              /* 旋转铺满 */
 
             GLES20.glClearColor(0f, 0f, 0f, 1f);
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
@@ -149,13 +172,14 @@ public class VrGlRenderer {
             GLES20.glUniform1i(uTex, 0);
             GLES20.glUniformMatrix4fv(uST, 1, false, xform, 0);
 
+            GLES20.glUniform4f(uCrop, cx0, cy0, cx1, cy1);
             if (mode == 0) {
-                drawViewport(aPos, uXform, 0, 0, W, H, vw, vh, 0, mFill);
+                drawViewport(aPos, uXform, 0, 0, W, H, vw2, vh2b, rotX, mFill);
             } else {
-                int rL = (mode == 1) ? -90 : 90;
-                int rR = (mode == 1) ? 90 : -90;
-                drawViewport(aPos, uXform, 0, 0, W / 2, H, vw, vh, rL, mFill);
-                drawViewport(aPos, uXform, W / 2, 0, W / 2, H, vw, vh, rR, mFill);
+                int rL = ((mode == 1) ? -90 : 90) + rotX;
+                int rR = ((mode == 1) ? 90 : -90) + rotX;
+                drawViewport(aPos, uXform, 0, 0, W / 2, H, vw2, vh2b, rL, mFill);
+                drawViewport(aPos, uXform, W / 2, 0, W / 2, H, vw2, vh2b, rR, mFill);
             }
             EGL14.eglSwapBuffers(disp, eglOut);
         }
@@ -197,9 +221,10 @@ public class VrGlRenderer {
         String vs = "attribute vec2 aPos;\n"
                 + "uniform mat4 uXform;\n"
                 + "uniform mat4 uST;\n"
+                + "uniform vec4 uCrop;\n"
                 + "varying vec2 vTC;\n"
                 + "void main(){ gl_Position = uXform * vec4(aPos,0.0,1.0);"
-                + " vTC = (uST * vec4(aPos*0.5+0.5,0.0,1.0)).xy; }";
+                + " vTC = (uST * vec4(mix(uCrop.xy, uCrop.zw, aPos*0.5+0.5),0.0,1.0)).xy; }";
         String fs = "#extension GL_OES_EGL_image_external : require\n"
                 + "precision mediump float;\n"
                 + "uniform samplerExternalOES uTex;\n"

@@ -66,6 +66,11 @@ public class MainActivity extends Activity {
         findViewById(R.id.refresh).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { loadVideos(); }
         });
+        findViewById(R.id.mirror).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, MirrorActivity.class));
+            }
+        });
         findViewById(R.id.testcard).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 startActivity(new Intent(MainActivity.this, TestCardActivity.class));

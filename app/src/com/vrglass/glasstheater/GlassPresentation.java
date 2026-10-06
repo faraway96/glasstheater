@@ -99,5 +99,9 @@ public class GlassPresentation extends Presentation {
         if (mGl != null) mGl.setFill(s);
     }
 
+    public void setMirrorMode(int m) {
+        if (mGl != null) mGl.setMirrorMode(m);
+    }
+
     public boolean isStretch() { return mFill; }
 }

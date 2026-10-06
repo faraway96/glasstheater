@@ -27,6 +27,7 @@ public class VrGlRenderer {
     private volatile int mMode = 1;
     private volatile boolean mFill;
     private volatile int mMirror = 0;   /* 0原始 1居中方大 2旋转铺满 */
+    private volatile float mScale = 1.0f; /* 画面占比, 往后推=调小 */
     private volatile boolean mFrameDirty = true;
     private volatile Surface mInput;
     private volatile Host mHost;
@@ -64,6 +65,7 @@ public class VrGlRenderer {
     public void setMode(int m) { mMode = m; mFrameDirty = true; kick(); }
     public void setFill(boolean f) { mFill = f; mFrameDirty = true; kick(); }
     public void setMirrorMode(int m) { mMirror = m; mFrameDirty = true; kick(); }
+    public void setScale(float f) { mScale = f; mFrameDirty = true; kick(); }
 
     private void kick() { synchronized (mLock) { mLock.notifyAll(); } }
 
@@ -174,12 +176,12 @@ public class VrGlRenderer {
 
             GLES20.glUniform4f(uCrop, cx0, cy0, cx1, cy1);
             if (mode == 0) {
-                drawViewport(aPos, uXform, 0, 0, W, H, vw2, vh2b, rotX, mFill);
+                drawViewport(aPos, uXform, 0, 0, W, H, vw2, vh2b, rotX, mFill, mScale);
             } else {
                 int rL = ((mode == 1) ? -90 : 90) + rotX;
                 int rR = ((mode == 1) ? 90 : -90) + rotX;
-                drawViewport(aPos, uXform, 0, 0, W / 2, H, vw2, vh2b, rL, mFill);
-                drawViewport(aPos, uXform, W / 2, 0, W / 2, H, vw2, vh2b, rR, mFill);
+                drawViewport(aPos, uXform, 0, 0, W / 2, H, vw2, vh2b, rL, mFill, mScale);
+                drawViewport(aPos, uXform, W / 2, 0, W / 2, H, vw2, vh2b, rR, mFill, mScale);
             }
             EGL14.eglSwapBuffers(disp, eglOut);
         }
@@ -195,14 +197,14 @@ public class VrGlRenderer {
     }
 
     private static void drawViewport(int aPos, int uXform,
-            int vx, int vy, int vpw, int vph, int contW, int contH, int rotDeg, boolean fill) {
+            int vx, int vy, int vpw, int vph, int contW, int contH, int rotDeg, boolean fill, float scale) {
         GLES20.glViewport(vx, vy, vpw, vph);
         boolean noRot = (rotDeg % 180 == 0);
         float effW = noRot ? contW : contH;
         float effH = noRot ? contH : contW;
         float s = fill ? Math.max(vpw / effW, vph / effH) : Math.min(vpw / effW, vph / effH);
-        float kx = contW * s / vpw;
-        float ky = contH * s / vph;
+        float kx = contW * s / vpw * scale;
+        float ky = contH * s / vph * scale;
         float[] m = new float[16];
         Matrix.setIdentityM(m, 0);
         Matrix.rotateM(m, 0, rotDeg, 0, 0, 1);

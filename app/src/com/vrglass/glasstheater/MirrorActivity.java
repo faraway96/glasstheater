@@ -30,8 +30,10 @@ public class MirrorActivity extends Activity {
     private int mGlassId = -1;
     private int mVw = 1080, mVh = 2640;
     private TextView mStatus;
-    private Button mModeBtn, mFillBtn, mViewBtn;
+    private Button mModeBtn, mFillBtn, mViewBtn, mScaleBtn;
     private int mViewMode = 0;
+    private static final float[] SCALES = {1.0f, 0.8f, 0.65f, 0.5f};
+    private int mScaleIdx = 0;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
 
     @Override
@@ -46,6 +48,7 @@ public class MirrorActivity extends Activity {
         mModeBtn = (Button) findViewById(R.id.mir_mode);
         mFillBtn = (Button) findViewById(R.id.mir_fill);
         mViewBtn = (Button) findViewById(R.id.mir_view);
+        mScaleBtn = (Button) findViewById(R.id.mir_scale);
 
         findViewById(R.id.mir_start).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -69,6 +72,14 @@ public class MirrorActivity extends Activity {
                 mViewMode = (mViewMode + 1) % 3;
                 if (mPres != null) mPres.setMirrorMode(mViewMode);
                 mViewBtn.setText("画面:" + new String[]{"原始", "居中方大", "旋转铺满"}[mViewMode]);
+            }
+        });
+        mScaleBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                mScaleIdx = (mScaleIdx + 1) % SCALES.length;
+                float f = SCALES[mScaleIdx];
+                if (mPres != null) mPres.setScale(f);
+                mScaleBtn.setText("远近:" + Math.round(f * 100) + "%");
             }
         });
         mFillBtn.setOnClickListener(new View.OnClickListener() {

@@ -33,7 +33,7 @@ public class MirrorActivity extends Activity {
     private Button mModeBtn, mFillBtn, mViewBtn, mScaleBtn;
     private int mViewMode = 0;
     private static final float[] SCALES = {1.0f, 0.8f, 0.65f, 0.5f};
-    private int mScaleIdx = 0;
+    private int mScaleIdx = 3;   /* 默认 50%, 远距巨幕观感 */
     private final Handler mHandler = new Handler(Looper.getMainLooper());
 
     @Override

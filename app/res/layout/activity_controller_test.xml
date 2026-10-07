@@ -143,7 +143,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="原始 IMU(自检)"
+            android:text="原始传感器(自检)"
             android:textSize="13sp"
             android:textStyle="bold"/>
 
@@ -152,7 +152,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="陀螺 dps: -"
+            android:text="磁力计 raw: -"
             android:fontFamily="monospace"/>
 
         <TextView

@@ -76,7 +76,7 @@ public class GlassService extends Service {
     public static volatile float PTR_K = 22f;   /* 线性映射: 每度 22px(±36° 全屏), 均匀跟手 */
     /** 方向反转身开关(实测若左右/上下反了,置 1;作用于指向向量 vx/vy) */
     public static volatile int PTR_INVERT_X = 0;
-    public static volatile int PTR_INVERT_Y = 0;   /* 实测定案: 下指 pitch 为负, 不反转即向下 */
+    public static volatile int PTR_INVERT_Y = 1;   /* 实测(2026-10-08): 倾斜指向上/下与十字相反, 默认反转 */
 
     /* One Euro 滤波参数(实时可调; 测试页三档 低/中/高) */
     public static volatile float OE_MINCUTOFF = 1.0f;   // 静止稳定性(越小越稳)

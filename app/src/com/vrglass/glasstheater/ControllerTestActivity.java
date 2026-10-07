@@ -73,9 +73,9 @@ public class ControllerTestActivity extends Activity {
             mBatt.setText(pct >= 0 ? "电量: " + pct + "%" : "电量: --");
             VrController.getImuSnapshot(mG3, mB3, mA3);
             float mag = (float) Math.sqrt(mA3[0] * mA3[0] + mA3[1] * mA3[1] + mA3[2] * mA3[2]);
-            mRawGyro.setText(String.format("陀螺 dps: %+.1f / %+.1f / %+.1f",
+            mRawGyro.setText(String.format("磁力计 raw: %+.0f / %+.0f / %+.0f",
                     mG3[0], mG3[1], mG3[2]));
-            mRawBias.setText(String.format("自动零偏: %+.2f / %+.2f / %+.2f dps",
+            mRawBias.setText(String.format("(遗留)零偏: %+.2f / %+.2f / %+.2f",
                     mB3[0], mB3[1], mB3[2]));
             mRawAccel.setText(String.format(
                     "加计 g: %+.2f / %+.2f / %+.2f (模长 %.2f)",

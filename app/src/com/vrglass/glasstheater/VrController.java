@@ -67,9 +67,9 @@ public class VrController {
     /** 手柄电量%(帧[17] 实时;-1=未知/未连接) */
     public static int getBattery() { return sBattery; }
 
-    /* 原始 IMU 诊断快照(体轴, post AXIS_PRESET; 供测试页自检) */
-    private static final float[] sGyroDps = new float[3];   // 陀螺 dps(未扣零偏)
-    private static final float[] sBiasDps = new float[3];   // 自动零偏 dps
+    /* 原始传感器诊断快照(体轴, post AXIS_PRESET; 供测试页自检) */
+    private static final float[] sGyroDps = new float[3];   // [8..13] 原始计数(实测行为=磁力计, 非角速度)
+    private static final float[] sBiasDps = new float[3];   // (遗留)自动零偏 dps
     private static final float[] sAccelG = new float[3];    // 加计 g
 
     /** 诊断快照: gyroDps3(未扣零偏)/biasDps3(自动零偏)/accelG3(比力) */
@@ -457,7 +457,7 @@ public class VrController {
             default: break;
         }
 
-        // 诊断快照(dps = rad/s × 180/π; 未扣零偏)
+        // 诊断快照([8..13] 原始计数; 实测=磁力计而非陀螺, 详见 docs)
         sGyroDps[0] = gx * RAD2DEG;
         sGyroDps[1] = gy * RAD2DEG;
         sGyroDps[2] = gz * RAD2DEG;

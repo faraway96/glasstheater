@@ -81,6 +81,7 @@ public class GlassService extends Service {
     private StandbyView mStandby;
     private TestPadView mTestPad;
     private boolean mTestMode;
+    private boolean mWantTest;   /* 粘性: showIdle 重建视图时保留测试模式 */
     /** 待机页是否为 VrController 的启动者(hideIdle 时只停自己启的,防误杀播放页连接) */
     private boolean mVrOwned;
     private final int[] mCounts = new int[6];
@@ -235,6 +236,7 @@ public class GlassService extends Service {
     }
 
     private void enterTest() {
+        mWantTest = true;
         mTestMode = true;
         mCalibStep = 0;
         if (mStandby != null) mStandby.setVisibility(View.GONE);
@@ -248,7 +250,8 @@ public class GlassService extends Service {
     }
 
     private void exitTest() {
-        mTestMode = false;
+        mWantTest = false;
+        mTestMode = mWantTest;
         mCalibStep = 0;
         if (mTestPad != null) mTestPad.setVisibility(View.GONE);
         if (mStandby != null) {
@@ -302,7 +305,15 @@ public class GlassService extends Service {
     }
 
     @Override
-    public int onStartCommand(Intent i, int f, int id) { return START_STICKY; }
+    public int onStartCommand(Intent i, int f, int id) {
+        if (i != null && i.hasExtra("cmd")) {
+            String cmd = i.getStringExtra("cmd");
+            android.util.Log.i("GlassService", "外部命令: " + cmd);
+            if ("test".equals(cmd)) enterTest();
+            else if ("standby".equals(cmd)) exitTest();
+        }
+        return START_STICKY;
+    }
 
     private Display findGlass() {
         for (Display d : mDm.getDisplays()) {
@@ -343,7 +354,7 @@ public class GlassService extends Service {
                             | View.SYSTEM_UI_FLAG_FULLSCREEN);
             p.show();
             mIdle = p;
-            mTestMode = false;
+            mTestMode = mWantTest;   /* 命令/交互请求的测试模式在重建后保留 */
             java.util.Arrays.fill(mCounts, 0);
             java.util.Arrays.fill(mPressed, false);
             mVrOwned = true;

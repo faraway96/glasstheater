@@ -27,12 +27,15 @@ public class ControllerTestActivity extends Activity {
     private final TextView[] mCountTv = new TextView[5];
 
     private TextView mStatus, mTvYaw, mTvPitch, mTvRoll, mGyro, mCalibInfo;
+    private TextView mTouch, mTrail, mBatt;
     private Button mConnect, mCalib, mAxis;
     private boolean mStarted;         // 本页视角:控制器是否被要求运行
     private int mCalibStep;           // 0=未开始 1=已记起点待终点
     private float mCalibYaw1;
     private float mYaw, mPitch, mRoll;
     private long mLastUiMs;
+    private final java.util.ArrayDeque<String> mTrailQ = new java.util.ArrayDeque<String>();
+    private long mLastTouchUiMs;
 
     private final VrController.Listener mListener = new VrController.Listener() {
         @Override public void onButton(int bit, boolean down) {
@@ -57,12 +60,28 @@ public class ControllerTestActivity extends Activity {
             mTvYaw.setText(String.format("yaw   %+.1f°", mYaw));
             mTvPitch.setText(String.format("pitch %+.1f°", mPitch));
             mTvRoll.setText(String.format("roll  %+.1f°", mRoll));
+            int pct = VrController.getBattery();
+            mBatt.setText(pct >= 0 ? "电量: " + pct + "%" : "电量: --");
         }
         @Override public void onState(String s) {
             boolean c = VrController.isConnected();
             mStatus.setText((c ? "✔ 手柄已连接 | " : "🎮 ") + s);
             mStatus.setTextColor(c ? 0xff9dff9d : 0xffff9d3f);
             refreshConnectBtn();
+        }
+        @Override public void onTouch(int x, int y, boolean contact) {
+            if (contact) {
+                mTrailQ.addLast("(" + x + "," + y + ")");
+                while (mTrailQ.size() > 16) mTrailQ.pollFirst();
+            } else {
+                mTrailQ.clear();
+            }
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - mLastTouchUiMs < 50) return;   // 20Hz 刷文本
+            mLastTouchUiMs = now;
+            mTouch.setText(String.format("触点: %3d , %3d   %s",
+                    x, y, contact ? "●接触" : "○抬起"));
+            mTrail.setText("轨迹: " + android.text.TextUtils.join("→", mTrailQ));
         }
     };
 
@@ -75,6 +94,7 @@ public class ControllerTestActivity extends Activity {
         mTvPitch = (TextView) findViewById(R.id.att_pitch);
         mTvRoll = (TextView) findViewById(R.id.att_roll);
         mGyro = (TextView) findViewById(R.id.gyro_val);
+        mBatt = (TextView) findViewById(R.id.batt_val);
         mCalibInfo = (TextView) findViewById(R.id.calib_info);
         mConnect = (Button) findViewById(R.id.ctl_connect);
         mCalib = (Button) findViewById(R.id.btn_calib);
@@ -129,6 +149,15 @@ public class ControllerTestActivity extends Activity {
             }
         });
 
+        mTouch = (TextView) findViewById(R.id.touch_val);
+        mTrail = (TextView) findViewById(R.id.touch_trail);
+        mTouch.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                VrController.POINTER_SRC = VrController.POINTER_SRC == 1 ? 0 : 1;
+                VrController.resetAttitude();
+                toast("指针源 → " + (VrController.POINTER_SRC == 1 ? "触摸板" : "3DoF 指向"));
+            }
+        });
         mAxis.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 VrController.AXIS_PRESET = (VrController.AXIS_PRESET + 1) % 6;
@@ -143,6 +172,7 @@ public class ControllerTestActivity extends Activity {
         refreshRows();
         refreshGyro();
         refreshAxis();
+        refreshBatt();
         refreshConnectBtn();
     }
 
@@ -164,6 +194,11 @@ public class ControllerTestActivity extends Activity {
 
     private void refreshGyro() {
         mGyro.setText(String.format("量程:%.4f dps/LSB", VrController.GYRO_DPS_PER_LSB));
+    }
+
+    private void refreshBatt() {
+        int pct = VrController.getBattery();
+        mBatt.setText(pct >= 0 ? "电量: " + pct + "%" : "电量: --");
     }
 
     private void refreshAxis() {

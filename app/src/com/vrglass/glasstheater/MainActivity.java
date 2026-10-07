@@ -148,6 +148,7 @@ public class MainActivity extends Activity {
                 @Override public void onState(String s) {
                     Toast.makeText(MainActivity.this, "手柄: " + s, Toast.LENGTH_SHORT).show();
                 }
+                @Override public void onTouch(int x, int y, boolean c) { }
             });
             b.setText("🎮 手柄断开");
         } else {

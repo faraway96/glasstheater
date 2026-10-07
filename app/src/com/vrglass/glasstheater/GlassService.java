@@ -93,6 +93,11 @@ public class GlassService extends Service {
     private long mPoseN, mPoseNLast;   // 诊断:位姿回调计数
     private int mCalibStep;            // 90° 校准向导:0=未进行 1=待记起点 2=待记终点
     private float mCalibYaw1;
+    private float mPtrFx = S / 2f, mPtrFy = S / 2f;   // 3DoF 指向分量(合成前)
+    private boolean mTouchOn;                          // 触摸接触(bit1)
+    private int mTouchX, mTouchY;                      // 触点 0..255
+    private int mTouchDownX, mTouchDownY;              // 本次接触起点
+    private float mTouchMaxDisp;                       // 会话最大位移(内容 px)
 
     /** 长按 Home(0.6s)= 指针回正:重置 qRel 参考系,十字回到画面中心 */
     private final Runnable mRecenterRun = new Runnable() {
@@ -106,6 +111,7 @@ public class GlassService extends Service {
     private final VrController.Listener mVrListener = new VrController.Listener() {
         @Override public void onButton(int bit, boolean down) { handleButton(bit, down); }
         @Override public void onPose(float[] q) { handlePose(q); }
+        @Override public void onTouch(int x, int y, boolean contact) { handleTouch(x, y, contact); }
         @Override public void onState(String s) {
             mVrState = s;
             if (!VrController.isConnected() && mStandby != null && !mTestMode) {
@@ -132,8 +138,8 @@ public class GlassService extends Service {
         if (tz < 0.35f) tz = 0.35f;                // 指向偏离 >≈70° 时钳位,防切线爆炸
         float tx = clampf((vx * sx) / tz, -0.62f, 0.62f);
         float ty = clampf((vy * sy) / tz, -0.62f, 0.62f);
-        mPtrX = clampf(S / 2f + tx * PTR_K, 120, S - 120);   // 钳在光学清晰区内
-        mPtrY = clampf(S / 2f - ty * PTR_K, 120, S - 120);
+        mPtrFx = clampf(S / 2f + tx * PTR_K, 120, S - 120);  // 钳在光学清晰区内
+        mPtrFy = clampf(S / 2f - ty * PTR_K, 120, S - 120);
         // 欧拉角(测试页显示,相对回正参考)
         mYaw = (float) Math.toDegrees(Math.atan2(vx, -vz));
         mPitch = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, vy))));
@@ -149,12 +155,86 @@ public class GlassService extends Service {
 
     private void pushPose() {
         if (mIdle == null) return;
+        // 双模式合成:触摸源+接触中 → 触点瞬移;抬手停在原地;指向源 → 3DoF 投影
+        if (VrController.POINTER_SRC == 1 && mTouchOn) {
+            mPtrX = clampf(mTouchX / 255f * S, 120, S - 120);
+            mPtrY = clampf(mTouchY / 255f * S, 120, S - 120);
+        } else if (VrController.POINTER_SRC == 0 || !mTouchOn) {
+            if (VrController.POINTER_SRC == 0) { mPtrX = mPtrFx; mPtrY = mPtrFy; }
+            // POINTER_SRC==1 且未接触:保持原地(不回落、不淡出)
+        }
         if (mTestMode && mTestPad != null) {
+            mTestPad.setTouch(mTouchX, mTouchY, mTouchOn);
             mTestPad.update(mPressed, mCounts, mYaw, mPitch, mRoll,
                     mPtrX, mPtrY, VrController.isConnected());
         } else if (mStandby != null) {
             mStandby.setPointer(mPtrX, mPtrY, VrController.isConnected());
         }
+    }
+
+    /** 触摸板:接触沿/拖动/抬手。bit1 下降沿 + 会话位移 <40 内容px = 轻点确认 */
+    private void handleTouch(int x, int y, boolean contact) {
+        if (contact && !mTouchOn) {                 // 接触开始
+            mTouchDownX = x;
+            mTouchDownY = y;
+            mTouchMaxDisp = 0f;
+        } else if (contact) {                        // 拖动:累计最大位移
+            float dx = Math.abs(x / 255f * S - mTouchDownX / 255f * S);
+            float dy = Math.abs(y / 255f * S - mTouchDownY / 255f * S);
+            mTouchMaxDisp = Math.max(mTouchMaxDisp, Math.max(dx, dy));
+        } else if (mTouchOn) {                       // bit1 下降沿 = 抬手
+            if (mTouchMaxDisp < 40f) {
+                android.util.Log.i("GlassService", "手柄: 触摸轻点 ("
+                        + mTouchX + "," + mTouchY + ") disp=" + (int) mTouchMaxDisp);
+                handlePrimaryDown();
+            }
+        }
+        mTouchOn = contact;
+        if (contact) { mTouchX = x; mTouchY = y; }
+        pushPose();
+    }
+
+    /** 主确认动作:扳机按下与触摸板轻点共用 */
+    private void handlePrimaryDown() {
+        if (mTestMode) {
+            if (mCalibStep == 1) {                   // 校准①:记起点
+                mCalibYaw1 = mYaw;
+                mCalibStep = 2;
+                if (mTestPad != null) mTestPad.setCalib(2);
+                toast("已记录起点,沿桌面边缓慢转 90°");
+                return;
+            }
+            if (mCalibStep == 2) { finishCalib(); return; }
+            if (mTestPad == null) return;
+            if (mTestPad.hitCalib(mPtrX, mPtrY)) {
+                mCalibStep = 1;
+                mTestPad.setCalib(1);
+                toast("把任一条棱对准桌面边角,按扳机开始");
+                return;
+            }
+            if (mTestPad.hitSrc(mPtrX, mPtrY)) { togglePointerSrc(); return; }
+            if (mTestPad.hitAxis(mPtrX, mPtrY)) {
+                VrController.AXIS_PRESET = (VrController.AXIS_PRESET + 1) % 6;
+                VrController.resetAttitude();        // 轴向变了,姿态作废重初始化
+                pushPose();
+                toast("轴向预设 → " + VrController.AXIS_PRESET);
+                return;
+            }
+            if (mTestPad.hitExit(mPtrX, mPtrY)) { exitTest(); return; }
+            pushPose();
+        } else {
+            if (mStandby != null && mStandby.hitTest(mPtrX, mPtrY)) {
+                mStandby.flashButton();
+                enterTest();                         // 指针命中「🧪 测试」
+            }
+        }
+    }
+
+    /** 指针源切换:1=触摸板拖动(默认) 0=3DoF 指向 */
+    private void togglePointerSrc() {
+        VrController.POINTER_SRC = VrController.POINTER_SRC == 1 ? 0 : 1;
+        toast("指针源 → " + (VrController.POINTER_SRC == 1 ? "触摸板" : "3DoF 指向"));
+        pushPose();
     }
 
     private void handleButton(int bit, boolean down) {
@@ -172,27 +252,7 @@ public class GlassService extends Service {
                 if (mCalibStep != 0) cancelCalib();           // 校准中=取消向导
                 else exitTest();
             } else if (bit == 0) {
-                if (mCalibStep == 1) {                        // 校准①:记起点
-                    mCalibYaw1 = mYaw;
-                    mCalibStep = 2;
-                    if (mTestPad != null) mTestPad.setCalib(2);
-                    toast("已记录起点,沿桌面边缓慢转 90°");
-                } else if (mCalibStep == 2) {                 // 校准②:记终点并折算
-                    finishCalib();
-                } else if (mTestPad != null && mTestPad.hitCalib(mPtrX, mPtrY)) {
-                    mCalibStep = 1;                           // 进入校准向导
-                    if (mTestPad != null) mTestPad.setCalib(1);
-                    toast("把任一条棱对准桌面边角,按扳机开始");
-                } else if (mTestPad != null && mTestPad.hitAxis(mPtrX, mPtrY)) {
-                    VrController.AXIS_PRESET = (VrController.AXIS_PRESET + 1) % 6;
-                    VrController.resetAttitude();             // 轴向变了,姿态作废重初始化
-                    pushPose();
-                    toast("轴向预设 → " + VrController.AXIS_PRESET);
-                } else if (mTestPad != null && mTestPad.hitExit(mPtrX, mPtrY)) {
-                    exitTest();                               // 指针命中「退出测试」+扳机
-                } else {
-                    pushPose();                               // 立即刷新按下态
-                }
+                handlePrimaryDown();
             } else {
                 pushPose();
             }
@@ -266,10 +326,11 @@ public class GlassService extends Service {
         if (mStandby == null) return;
         mStandby.setClock(mFmt.format(new Date()));
         boolean c = VrController.isConnected();
+        int batt = VrController.getBattery();
         mStandby.setInfo(new String[]{
                 "GlassTheater 待机中",
-                "🎮 手柄: " + mVrState,
-                c ? "指向「🧪 测试」按钮,扳机确认" : "等待手柄连接…",
+                "🎮 手柄: " + mVrState + (batt >= 0 ? " · 🔋" + batt + "%" : ""),
+                c ? "指/触「🧪 测试」,扳机或轻点确认" : "等待手柄连接…",
                 "display " + mGlassId + " · SBS-B"});
     }
 

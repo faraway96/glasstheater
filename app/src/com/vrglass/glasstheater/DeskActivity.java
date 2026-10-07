@@ -116,6 +116,7 @@ public class DeskActivity extends Activity {
             mLastPtrMs = now;
             if (mPtrPres != null) mPtrPres.move(mPtrX, mPtrY);
         }
+        @Override public void onTouch(int x, int y, boolean contact) { }   // 桌面指针暂用 3DoF 指向
         @Override public void onState(String s) {
             say("🕹 指针 | " + s);
             maybeShowPointer();     // 手柄真正连上后才挂指针层

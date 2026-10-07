@@ -71,6 +71,7 @@ public class GlassPlayActivity extends Activity {
             }
         }
         @Override public void onPose(float[] quat) { }     // 播放页暂不消费手柄姿态
+        @Override public void onTouch(int x, int y, boolean c) { }
         @Override public void onState(String s) {
             boolean c = VrController.isConnected();
             mVrCtrl.setText((c ? "🎮 手柄已连接 | " : "🎮 ") + s);

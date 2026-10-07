@@ -72,6 +72,11 @@ public class VrController {
     /** 指针来源:0=3DoF 指向投影,1=触摸板拖动(触摸优先,抬手回落指向)。默认 1 */
     public static volatile int POINTER_SRC = 1;
 
+    private static volatile int sBattery = -1;   // 电量%(帧[17];-1=未知)
+
+    /** 手柄电量%(帧[17] 实时;-1=未知/未连接) */
+    public static int getBattery() { return sBattery; }
+
     private static volatile VrController sInst;
 
     /** 多监听:眼镜待机页/播放页/手机测试页并存;复制时遍历,注册去重 */
@@ -592,7 +597,8 @@ public class VrController {
         if (b.length >= 17) {
             int tx = b[16] & 0xFF;
             int ty = b[15] & 0xFF;
-            boolean tc = (keys & 0x02) != 0 || (tx != 0 && ty != 0);
+            // 接触状态只信 bit1(抬手后 [15]/[16] 保持最后值, 无坐标哨兵)
+            boolean tc = (keys & 0x02) != 0;
             boolean contactChanged = tc != mPrevTouchOn;
             boolean moved = Math.abs(tx - mPrevTouchX) >= 2
                     || Math.abs(ty - mPrevTouchY) >= 2;
@@ -601,10 +607,19 @@ public class VrController {
             mPrevTouchOn = tc;
             if (contactChanged || moved) {
                 long nowMs = android.os.SystemClock.uptimeMillis();
-                if (contactChanged || nowMs - mLastTouchSent >= 33) {   // ~30Hz;沿必发
+                if (contactChanged || nowMs - mLastTouchSent >= 25) {   // ~40Hz;沿必发
                     mLastTouchSent = nowMs;
                     notifyTouch(tx, ty, tc);
                 }
+            }
+        }
+
+        // 电量%:帧[17],变化才记
+        if (b.length >= 18) {
+            int pct = b[17] & 0xFF;
+            if (pct != sBattery) {
+                sBattery = pct;
+                log("电量: " + pct + "%");
             }
         }
 

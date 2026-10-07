@@ -140,6 +140,24 @@
             android:fontFamily="monospace"/>
 
         <TextView
+            android:id="@+id/touch_val"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="触点: 0 , 0   ○抬起(点此行切换指针源)"
+            android:fontFamily="monospace"/>
+
+        <TextView
+            android:id="@+id/touch_trail"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="轨迹: -"
+            android:textColor="#9db8ff"
+            android:textSize="12sp"
+            android:fontFamily="monospace"/>
+
+        <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
@@ -153,6 +171,14 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:text="量程:0.0610 dps/LSB"
+            android:fontFamily="monospace"/>
+
+        <TextView
+            android:id="@+id/batt_val"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="电量: --"
             android:fontFamily="monospace"/>
 
         <Button
@@ -181,7 +207,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="提示:bit0=实体扳机(触摸板面板不出键值,仅二阶段 HID 出 x/y,暂未接入)。"
+            android:text="提示:触摸板已接入(GATT 触点[15]/[16])。滑动=拖动指针,轻点=确认;扳机=bit0。"
             android:textSize="12sp"
             android:textColor="#888888"/>
     </LinearLayout>

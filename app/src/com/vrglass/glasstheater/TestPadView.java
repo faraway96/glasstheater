@@ -18,8 +18,9 @@ public class TestPadView extends View {
             {"扳机", "(保留)", "音量−", "音量+", "Home", "返回"};  // 下标=帧内 bit;bit0 实体=扳机键
     /** 显示顺序:Home / 返回 / 音量+ / 音量− / 扳机 */
     private static final int[] ROW_BITS = {4, 5, 3, 2, 0};
-    private final RectF mExit = new RectF(820, 1240, 1460, 1440);    // 退出测试(右下)
-    private final RectF mCalib = new RectF(140, 1240, 780, 1440);    // 量程校准(左下)
+    private final RectF mExit = new RectF(1080, 1250, 1520, 1450);   // 退出测试(右下)
+    private final RectF mCalib = new RectF(100, 1250, 580, 1450);    // 量程校准(左下)
+    private final RectF mSrc = new RectF(610, 1250, 1050, 1450);     // 指针源切换(下中)
     private final RectF mAxis = new RectF(1180, 60, 1500, 160);      // 轴向预设循环(右上,小)
 
     private final boolean[] mPressed = new boolean[6];
@@ -27,7 +28,10 @@ public class TestPadView extends View {
     private final long[] mFlashUntil = new long[6];
     private float mYaw, mPitch, mRoll;
     private float mPtrX = S / 2f, mPtrY = S / 2f;
-    private boolean mPtrOn, mPtrInExit, mPtrInCalib, mPtrInAxis;
+    private boolean mPtrOn, mPtrInExit, mPtrInCalib, mPtrInSrc, mPtrInAxis;
+    private int mTouchX, mTouchY;                    // 触点 0..255
+    private boolean mTouchOn;                        // 接触状态
+    private final java.util.ArrayDeque<String> mTrail = new java.util.ArrayDeque<String>();
     /** 校准向导横幅:0=无 1=第一步 2=第二步 4=失误提示 */
     private int mCalibState;
 
@@ -98,9 +102,25 @@ public class TestPadView extends View {
         mPtrX = px; mPtrY = py; mPtrOn = ptrOn;
         mPtrInExit = ptrOn && mExit.contains(px, py);
         mPtrInCalib = ptrOn && mCalib.contains(px, py);
+        mPtrInSrc = ptrOn && mSrc.contains(px, py);
         mPtrInAxis = ptrOn && mAxis.contains(px, py);
         invalidate();
     }
+
+    /** 触点状态(GlassService 推送):更新轨迹(保留最近 8 点) */
+    public void setTouch(int x, int y, boolean on) {
+        mTouchX = x; mTouchY = y; mTouchOn = on;
+        if (on) {
+            mTrail.addLast("(" + x + "," + y + ")");
+            while (mTrail.size() > 8) mTrail.pollFirst();
+        } else {
+            mTrail.clear();
+        }
+        invalidate();
+    }
+
+    /** 指针源按钮命中测试 */
+    public boolean hitSrc(float x, float y) { return mSrc.contains(x, y); }
 
     /** 校准向导横幅状态(0=无 1=第一步 2=第二步 4=失误提示) */
     public void setCalib(int state) { mCalibState = state; invalidate(); }
@@ -146,7 +166,10 @@ public class TestPadView extends View {
     private void drawContent(Canvas c) {
         long now = android.os.SystemClock.uptimeMillis();
         c.drawText("🧪 手柄测试", S / 2f, 170, mTitle);
-        c.drawText("指针移动=「滑动」可视化 · 触摸板仅出 x/y(二阶段 HID)· bit0=实体扳机",
+        int batt = VrController.getBattery();
+        c.drawText(batt >= 0 ? "🔋 " + batt + "%" : "🔋 --%",
+                130, 110, mBtnSml);
+        c.drawText("触摸板已接入(GATT 触点)· 滑动=拖动指针 · 轻点=确认",
                 S / 2f, 248, mHint);
 
         float y = 356;
@@ -170,6 +193,11 @@ public class TestPadView extends View {
         c.drawText(String.format("指针 %d , %d   量程 %.4f dps/LSB",
                 (int) mPtrX, (int) mPtrY, VrController.GYRO_DPS_PER_LSB),
                 S / 2f, y + 128, mSmall);
+        StringBuilder tr = new StringBuilder();
+        for (String pt : mTrail) tr.append(tr.length() == 0 ? "" : "→").append(pt);
+        c.drawText(String.format("触点 %3d,%3d %s   轨迹: %s",
+                mTouchX, mTouchY, mTouchOn ? "●接触" : "○抬起", tr),
+                S / 2f, y + 186, mSmall);
 
         // 校准向导横幅
         if (mCalibState != 0) {
@@ -191,9 +219,12 @@ public class TestPadView extends View {
         c.drawText("轴向:" + VrController.AXIS_PRESET,
                 mAxis.centerX(), mAxis.centerY() + 18, mBtnSml);
 
-        // 底部双按钮:📐量程校准 / 退出测试
+        // 底部三按钮:📐量程校准 / 指针源 / 退出测试
         drawBigBtn(c, mCalib, mPtrInCalib, now < mFlashUntil[0],
-                "📐 量程校准", 0xFF2A1030, 0xFF4A2050, 0xFF5A2A6A, 0xFFFF9DE0);
+                "📐 校准", 0xFF2A1030, 0xFF4A2050, 0xFF5A2A6A, 0xFFFF9DE0);
+        drawBigBtn(c, mSrc, mPtrInSrc, false,
+                VrController.POINTER_SRC == 1 ? "指针:触摸" : "指针:指向",
+                0xFF10202A, 0xFF1A3444, 0xFF3A5A7A, 0xFF9DB8FF);
         drawBigBtn(c, mExit, mPtrInExit, now < mFlashUntil[5],
                 "退出测试", 0xFF0A2015, 0xFF0E3320, 0xFF2A6A45, 0xFF40FF70);
 
@@ -210,7 +241,7 @@ public class TestPadView extends View {
         mBtnP.setStrokeWidth(hot || flash ? 14f : 6f);
         mBtnP.setColor(flash ? strokeHot : (hot ? strokeHot : stroke));
         c.drawRoundRect(r, 36, 36, mBtnP);
-        mBtnTxt.setTextSize(88);
-        c.drawText(label, r.centerX(), r.centerY() + 32, mBtnTxt);
+        mBtnTxt.setTextSize(72);
+        c.drawText(label, r.centerX(), r.centerY() + 26, mBtnTxt);
     }
 }

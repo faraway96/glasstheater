@@ -76,7 +76,7 @@ public class GlassService extends Service {
     public static volatile float PTR_K = 22f;   /* 线性映射: 每度 22px(±36° 全屏), 均匀跟手 */
     /** 方向反转身开关(实测若左右/上下反了,置 1;作用于指向向量 vx/vy) */
     public static volatile int PTR_INVERT_X = 0;
-    public static volatile int PTR_INVERT_Y = 1;   /* 定向实测: 抬手 pitch 为负, 需反转 */
+    public static volatile int PTR_INVERT_Y = 0;   /* 实测定案: 下指 pitch 为负, 不反转即向下 */
 
     private StandbyView mStandby;
     private TestPadView mTestPad;

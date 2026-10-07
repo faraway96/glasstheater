@@ -371,6 +371,8 @@ public class GlassService extends Service {
             android.util.Log.i("GlassService", "外部命令: " + cmd);
             if ("test".equals(cmd)) enterTest();
             else if ("standby".equals(cmd)) exitTest();
+            else if ("calon".equals(cmd)) { VrController.CAL_LOG = true; toast("标定日志: 开"); }
+            else if ("caloff".equals(cmd)) { VrController.CAL_LOG = false; toast("标定日志: 关"); }
         }
         return START_STICKY;
     }

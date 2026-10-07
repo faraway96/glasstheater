@@ -54,6 +54,16 @@ public class GlassService extends Service {
                 if (mIdle != null && !mTestMode) {
                     updateStandbyInfo();   // 每秒刷时钟/状态行
                 }
+                if (mIdle != null) {       // V3 诊断:定位指针不显示问题
+                    long dN = mPoseN - mPoseNLast;
+                    mPoseNLast = mPoseN;
+                    android.util.Log.i("GlassService",
+                            "dbg pose/s=" + dN + " ptr=(" + (int) mPtrX + "," + (int) mPtrY
+                                    + ") on=" + (mStandby != null && mStandby.isPointerOn())
+                                    + " conn=" + VrController.isConnected()
+                                    + " ang=(" + String.format("%.0f,%.0f,%.0f", mYaw, mPitch, mRoll) + ")"
+                                    + " test=" + mTestMode);
+                }
             } catch (Throwable ignored) { }
             mHandler.postDelayed(this, 1000);
         }
@@ -77,13 +87,32 @@ public class GlassService extends Service {
     private float mPtrX = S / 2f, mPtrY = S / 2f;
     private float mYaw, mPitch, mRoll;
     private long mLastPoseMs;
+    private long mPoseN, mPoseNLast;   // 诊断:位姿回调计数
+    private float mYaw0, mPitch0;      // 指针参考朝向(长按 Home 回正)
+    private boolean mWasConn;
+
+    /** 长按 Home(0.6s)= 指针回正:把手柄当前朝向定义为屏幕中心 */
+    private final Runnable mRecenterRun = new Runnable() {
+        @Override public void run() {
+            mYaw0 = mYaw;
+            mPitch0 = mPitch;
+            pushPose();
+            android.util.Log.i("GlassService", "手柄: 指针回正 yaw0=" + (int) mYaw0
+                    + " pitch0=" + (int) mPitch0);
+        }
+    };
 
     private final VrController.Listener mVrListener = new VrController.Listener() {
         @Override public void onButton(int bit, boolean down) { handleButton(bit, down); }
         @Override public void onPose(float[] q) { handlePose(q); }
         @Override public void onState(String s) {
             mVrState = s;
-            if (!VrController.isConnected() && mStandby != null && !mTestMode) {
+            boolean c = VrController.isConnected();
+            if (c && !mWasConn) {
+                mYaw0 = 0; mPitch0 = 0;   // 重连后求解器已重置回正,参考同步归零
+            }
+            mWasConn = c;
+            if (!c && mStandby != null && !mTestMode) {
                 mStandby.setPointer(mPtrX, mPtrY, false);   // 断连即隐藏指针
             }
             updateStandbyInfo();
@@ -107,8 +136,13 @@ public class GlassService extends Service {
                 (float) Math.sqrt(Math.max(1e-6f, 1f - ry * ry))));
         float sx = PTR_INVERT_X != 0 ? -1f : 1f;
         float sy = PTR_INVERT_Y != 0 ? -1f : 1f;
-        mPtrX = clampf(S / 2f + mYaw * PTR_PER_DEG * sx, 0, S - 1);
-        mPtrY = clampf(S / 2f - mPitch * PTR_PER_DEG * sy, 0, S - 1);
+        float dyaw = mYaw - mYaw0;                // 相对参考朝向(±180° 回绕)
+        if (dyaw > 180f) dyaw -= 360f;
+        if (dyaw < -180f) dyaw += 360f;
+        float dpit = mPitch - mPitch0;
+        mPtrX = clampf(S / 2f + dyaw * PTR_PER_DEG * sx, 120, S - 120);   // 钳在光学清晰区内
+        mPtrY = clampf(S / 2f - dpit * PTR_PER_DEG * sy, 120, S - 120);
+        mPoseN++;
         long now = android.os.SystemClock.uptimeMillis();
         if (now - mLastPoseMs < 16) return;   // ~60Hz 节流
         mLastPoseMs = now;
@@ -128,6 +162,10 @@ public class GlassService extends Service {
     private void handleButton(int bit, boolean down) {
         if (bit < 0 || bit > 5) return;
         mPressed[bit] = down;
+        if (bit == 4) {   // Home:长按=指针回正
+            if (down) mHandler.postDelayed(mRecenterRun, 600);
+            else mHandler.removeCallbacks(mRecenterRun);
+        }
         if (!down) return;
         mCounts[bit]++;
         if (mTestMode) {

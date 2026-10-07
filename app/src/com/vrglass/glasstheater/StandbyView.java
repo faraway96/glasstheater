@@ -29,6 +29,7 @@ public class StandbyView extends View {
     private final Paint mBtnP = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mBtnTxt = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mPtr = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mPtrDot = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mTip = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public StandbyView(Context c) {
@@ -49,11 +50,17 @@ public class StandbyView extends View {
         mBtnTxt.setFakeBoldText(true);
         mBtnTxt.setTextSize(118);
         mPtr.setColor(0xFF40FF70);
-        mPtr.setStrokeWidth(8f);
+        mPtr.setStrokeWidth(16f);
+        mPtr.setStyle(Paint.Style.STROKE);
+        mPtrDot.setColor(0xFF40FF70);
+        mPtrDot.setStyle(Paint.Style.FILL);
         mTip.setTextAlign(Paint.Align.CENTER);
         mTip.setColor(0xFFFFD080);
         mTip.setTextSize(52);
     }
+
+    /** 诊断用:指针当前是否可见 */
+    public boolean isPointerOn() { return mPtrOn; }
 
     public void setClock(String s) { mClock = s; invalidate(); }
 
@@ -76,12 +83,15 @@ public class StandbyView extends View {
         postInvalidateDelayed(400);
     }
 
+    /** 内容占半屏比例:越小画面显得越远(原 0.96 太近看不全,用户可调) */
+    public static volatile float CONTENT_SCALE = 0.72f;
+
     @Override
     protected void onDraw(Canvas canvas) {
         canvas.drawColor(0xFF000000);
         int w = getWidth(), h = getHeight();
         int half = w / 2;
-        float sz = Math.min(half, h) * 0.96f;
+        float sz = Math.min(half, h) * CONTENT_SCALE;
         drawHalf(canvas, half / 2f, h / 2f, -90, sz);          // 左眼(SBS-B)
         drawHalf(canvas, half + half / 2f, h / 2f, 90, sz);    // 右眼
     }
@@ -120,12 +130,14 @@ public class StandbyView extends View {
         } else if (flash) {
             c.drawText("✓ 已进入", S / 2f, mBtn.top - 40, mTip);
         }
-        if (mPtrOn) drawCross(c, mPtrX, mPtrY, mPtr);
+        if (mPtrOn) drawCross(c, mPtrX, mPtrY, mPtr, mPtrDot);
     }
 
-    static void drawCross(Canvas c, float x, float y, Paint p) {
-        c.drawLine(x - 70, y, x + 70, y, p);
-        c.drawLine(x, y - 70, x, y + 70, p);
-        c.drawCircle(x, y, 18, p);
+    /** 指针十字(大号:臂140/线宽16/环r36+实心圆心,保证光学可见) */
+    static void drawCross(Canvas c, float x, float y, Paint p, Paint dot) {
+        c.drawLine(x - 140, y, x + 140, y, p);
+        c.drawLine(x, y - 140, x, y + 140, p);
+        c.drawCircle(x, y, 36, p);
+        c.drawCircle(x, y, 12, dot);
     }
 }

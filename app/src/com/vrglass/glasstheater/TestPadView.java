@@ -38,6 +38,7 @@ public class TestPadView extends View {
     private final Paint mBtnTxt = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mPtr = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mRowBg = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mPtrDot = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public TestPadView(Context c) {
         super(c);
@@ -68,7 +69,10 @@ public class TestPadView extends View {
         mBtnTxt.setFakeBoldText(true);
         mBtnTxt.setTextSize(96);
         mPtr.setColor(0xFF40FF70);
-        mPtr.setStrokeWidth(8f);
+        mPtr.setStrokeWidth(16f);
+        mPtr.setStyle(Paint.Style.STROKE);
+        mPtrDot.setColor(0xFF40FF70);
+        mPtrDot.setStyle(Paint.Style.FILL);
         mRowBg.setStyle(Paint.Style.FILL);
     }
 
@@ -100,7 +104,7 @@ public class TestPadView extends View {
         canvas.drawColor(0xFF000000);
         int w = getWidth(), h = getHeight();
         int half = w / 2;
-        float sz = Math.min(half, h) * 0.96f;
+        float sz = Math.min(half, h) * StandbyView.CONTENT_SCALE;   // 与待机页共用缩放旋钮
         drawHalf(canvas, half / 2f, h / 2f, -90, sz);
         drawHalf(canvas, half + half / 2f, h / 2f, 90, sz);
     }
@@ -153,6 +157,6 @@ public class TestPadView extends View {
         c.drawRoundRect(mExit, 36, 36, mBtnP);
         c.drawText("退出测试", S / 2f, mExit.centerY() + 34, mBtnTxt);
 
-        if (mPtrOn) StandbyView.drawCross(c, mPtrX, mPtrY, mPtr);
+        if (mPtrOn) StandbyView.drawCross(c, mPtrX, mPtrY, mPtr, mPtrDot);
     }
 }

@@ -522,3 +522,67 @@ int chunkLen = unitSize - 9;           // 与 L() 一致
 4. **0xC0 两位含义**(valid/连接标志推测): 断连瞬间/低电时抓帧看是否变 0x80/0x40。
 5. **时间戳速率跨代差异**(20ms vs 10ms): 可能随模式/连接参数配置, 抓不同场景对比。
 6. **gyro 零偏**(−260/+250/+70): 温度相关, 冷机/热机各测一次静置段。
+
+
+## 13. 体感指向实现管线(as-built)
+
+> 本章按**已上线现状**记录(非从零设计)。源码: `app/src/com/vrglass/glasstheater/`。
+
+### 13.1 管线图(现状)
+
+```
+FFB4 20B (BLE notify, ~20ms/帧)
+  └─ VrController.onFrame()
+       ├─ CAL_LOG → Log.i("CalLog") 原始标定流(§13.5)
+       ├─ le16 小端解包 → 单位换算: GYRO_DPS_PER_LSB(默认 2000/32768, 可校准持久化)
+       │                 ACCEL_LSB_PER_G = 32650
+       ├─ AXIS_PRESET 轴向贴片(传感器轴→体轴, 全 det=+1 Proper Rotation)
+       ├─ 静止零偏扣除(BIAS_FRAMES=150 ≈1.5s 采均值; BIAS_MOVE_LSB=120 原始幅度超限=被移动→重采)  [d9bab36]
+       └─ AttitudeSolver.update(gx,gy,gz, ax,ay,az)
+            └─ Mahony 6 轴(TWO_KP=1.0; IB_MAX=0.02 rad/s 零偏钳位防振动 windup;
+                             MAG_GAIN=0 —— 2026-10-06 实测眼镜内磁场 43~61µT 被整机搅乱, mag 自动跳过)
+  ├─ 长按 Home → VrController.recenter() (GlassService)
+  └─ getPose()/getEulerDeg() → VrGlRenderer
+       └─ tan 模型指向投影: 世界锚定巨幕 quad, halfW = d·tan(FOV/2)·scale
+          (与 raycast 数学等价), 渲染指向线+落点
+```
+
+### 13.2 关键代码索引
+
+| 位置 | 内容 |
+|---|---|
+| `AttitudeSolver.java` | Mahony 6 轴本体; `recenter()`; `getPose()/getEulerDeg()`; `IB_MAX` 防风扰; `MAG_GAIN=0` 关 mag 的实测依据(注释内) |
+| `VrController.java:414-430` | FFB4 解包+单位换算+CAL_LOG; `AXIS_PRESET` 轴向贴片 |
+| `VrController.java:88-90,442-455` | 静止零偏自采(1.5s/150 帧 + 被移动重启采样) |
+| `VrController.java:45,115,172-175` | `GYRO_DPS_PER_LSB` 假设值/持久化载入/`calibrateGyroScale(factor)` |
+| `GlassService.java:105` | 长按 Home → recenter |
+| `GlassService.java:270-285` | 90° 量程校准向导(\|Δ−90°\|>40° 拒绝; 否则 factor=90/Δ 写入量程) |
+| `VrGlRenderer.java:278-310` | 巨幕 quad 世界锚定 + tan 投影(指向落点渲染) |
+
+### 13.3 yaw 漂移三件套对照
+
+| 措施 | 状态 |
+|---|---|
+| 静止自动零偏 | ✅ 已实现(1.5s 采样 + 被移动重采, d9bab36) |
+| 长按 Home 回正 | ✅ 已实现 |
+| 指向场景天然频繁重瞄 | ✅ 设计层成立 |
+| **双击触摸板回正** | ☐ 可加: bit1 两次脉冲间隔 <300ms 且触点位移 <20 → `recenter()`(tap 检测素材已有, 约 10 行) |
+| 零偏持久化(按温度) | ☐ 可选: 现状每次连接重采 1.5s 已够用; 若冷机首秒不可静置再做 |
+| 静止姿态冻结 | ☐ 可选微优化: 静止期跳过积分只留 accel 修正 |
+
+### 13.4 accel 饱和检查法(量程 ±1g 存疑, 对应 §12.6-3)
+
+- **静止判据**: `\|a\|norm ∈ [0.9, 1.1]g`(实测静止 0.87-1.1g ✓)。若常态 >1.15g → `ACCEL_LSB_PER_G=32650` 假设错。
+- **削顶判据**: 任一轴 raw ≥ 32700(≈99.95% FS)在快甩段出现 → 已削顶; 用 CAL_LOG 段统计即可。Mahony 侧天然免疫: 互补结构下削顶段自动退化为纯陀螺积分, 只损失倾角修正不发散。
+- **翻转判据**: 90° 翻转后重力轴应读 ≈±32650; 若 >33000 说明 FS≠±1g, 需乘系数。
+- ⚠️ **陀螺量程是更大的存疑项**(§12.6): 静止 ∓261/+250 LSB 按 `2000/32768` 换算是 ±16dps(偏大可疑), 按 ±245dps FS 算是 ±2dps(合理) → 90° 翻转标定一锤定音。
+
+### 13.5 CAL_LOG 标定流程(60 秒)
+
+CAL_LOG **已实现**(`VrController.java:359`, 输出 `CalLog ts=<raw> g=<rad/s×3> a=<g×3>`, 注意 g/a 是贴片换轴**前**的传感器系), 无需新代码, 打开开关抓 60s:
+
+```
+动作脚本(用户): 静置 10s → 沿桌边 90° 翻转×4(每面停 2s) → 快甩 5s → 静置 10s
+```
+
+录完离线计算(我来): ① 真实 LSB/dps(90° 翻转的 gyro 积分=90° 反推换算系数——**不信 CalLog 绝对值**, 用 ts 差×翻转角反推); ② 零偏温漂趋势(前后静置段对比); ③ accel 削顶统计; ④ 实际帧率(ts 差分布, 含 15bit 回绕 unwrap: 相邻差≈2000, \|diff\|>16384 则 ±32768)。

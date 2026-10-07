@@ -73,10 +73,10 @@ public class GlassService extends Service {
     /* ---- V3: 待机页手柄交互 ---- */
     private static final int S = 1600;              // 内容逻辑坐标(与 StandbyView 一致)
     /** 透视系数:半屏 800px 对应 ±30° FOV → K=800/tan30°≈1386(指哪打哪的指向投影) */
-    public static volatile float PTR_K = 1386f;
+    public static volatile float PTR_K = 22f;   /* 线性映射: 每度 22px(±36° 全屏), 均匀跟手 */
     /** 方向反转身开关(实测若左右/上下反了,置 1;作用于指向向量 vx/vy) */
     public static volatile int PTR_INVERT_X = 0;
-    public static volatile int PTR_INVERT_Y = 0;
+    public static volatile int PTR_INVERT_Y = 1;   /* 定向实测: 抬手 pitch 为负, 需反转 */
 
     private StandbyView mStandby;
     private TestPadView mTestPad;
@@ -134,15 +134,14 @@ public class GlassService extends Service {
         float vz = -(1f - 2f * (x * x + y * y));   // 居中时 ≈ -1
         float sx = PTR_INVERT_X != 0 ? -1f : 1f;
         float sy = PTR_INVERT_Y != 0 ? -1f : 1f;
-        float tz = -vz;
-        if (tz < 0.35f) tz = 0.35f;                // 指向偏离 >≈70° 时钳位,防切线爆炸
-        float tx = clampf((vx * sx) / tz, -0.62f, 0.62f);
-        float ty = clampf((vy * sy) / tz, -0.62f, 0.62f);
-        mPtrFx = clampf(S / 2f + tx * PTR_K, 120, S - 120);  // 钳在光学清晰区内
-        mPtrFy = clampf(S / 2f - ty * PTR_K, 120, S - 120);
+        // 线性指向映射: 每度 PTR_K px, 均匀跟手(tan 曲线中心迟钝已弃用)
+        float yawDeg = (float) Math.toDegrees(Math.atan2(vx, -vz));
+        float pitchDeg = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, vy))));;
+        mPtrFx = clampf(S / 2f + yawDeg * sx * PTR_K, 120, S - 120);  // 钳在光学清晰区内
+        mPtrFy = clampf(S / 2f - pitchDeg * sy * PTR_K, 120, S - 120);
         // 欧拉角(测试页显示,相对回正参考)
-        mYaw = (float) Math.toDegrees(Math.atan2(vx, -vz));
-        mPitch = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, vy))));
+        mYaw = yawDeg;
+        mPitch = pitchDeg;
         float ry = 2f * (x * y + w * z);
         mRoll = (float) Math.toDegrees(Math.atan2(ry,
                 (float) Math.sqrt(Math.max(1e-6f, 1f - ry * ry))));

@@ -93,5 +93,11 @@
             android:layout_width="match_parent"
             android:layout_height="300dp"
             android:layout_marginTop="8dp"/>
-    </LinearLayout>
+            <Button
+            android:id="@+id/ble_scan"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="🎮 手柄扫描(GATT 探测)"/>
+
+</LinearLayout>
 </ScrollView>

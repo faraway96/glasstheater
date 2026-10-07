@@ -161,13 +161,20 @@ code != 100000            → 回调 p0.h.g(code, "device abnormal"),置 p=true(
 | `[8..9]` | int16 LE | gyro X | 高(实测) |
 | `[10..11]` | int16 LE | gyro Y | 高(实测) |
 | `[12..13]` | int16 LE | gyro Z | 高(实测) |
-| `[14..15]` | int16 | **未知,全范围波动**。候选:磁力计单轴 / yaw×100 回绕 / 原始传感器。静态无对照 | 低(推测) |
+| `[14..15]` | 2×u8 | **触摸板触点 X/Y(推测,中高置信)**:[14]=X、[15]=Y(0–255),`(0,0)=未触摸`哨兵——按 int16 LE 读即呈"全范围波动",与实测吻合。老格式同位置(u8 对)承载触点坐标 + 消费端有完整 swipe API(见下) | 中高(推测) |
 | `[16..19]` | u32 **BE** | 时间戳 @10µs tick,每帧 +1001(≈100.1 Hz) | 高(实测) |
 
-**[1] 与 [14..15] 的静态验证结论**:四个 APK 的 Java 层与 sdkserver 全部 .so 均无 FFB4 字段解析 → 无法静态钉死。验证法:
-- [1] 温度:加热/冷藏手柄,看该字节是否以 0.1°C 梯度慢变(温度是慢变量,易与 accel/gyro 区分);
-- [14..15]:水平旋转 360° 看是否单调后回绕(yaw 类);靠近磁铁看跳变(mag 类);静置看是否低频噪声;
-- 按键对号:逐键按压记录 `[0]` 变化,建议顺序:触摸板按下 / Trigger / Home / Back / 音量,对齐 `0xC0|bit{5,4,3,2,0}` 五位。
+**★触摸滑动实现链(反编译可见部分,回答"滑动怎么实现/是否走蓝牙")**:
+1. **坐标在蓝牙数据帧内**(非 HID 事件):老格式 `extractRawData` 铁证——触点 [15]=X、[16]=Y(u8 0–255),`touched = ([15]!=0 || [16]!=0)`,(0,0)=未触摸;字段名 thumbstickX/Y 是 6DoF 摇杆复用,3DoF 手柄即触摸板;
+2. **滑动=消费端 native 坐标差分**:`libHvrApi.so` 导出 `hvrControllerIsTouchpadSwipeUp/Down/Left/Right`、`hvrControllerGetTouchpadTouchPos`、`hvrControllerIsButtonNearTouch/Touching/LeaveTouch`(电容 near-touch 概念);`libPluginProxy.so` 导出 `HVR_Android_GetControllerTouchpadTouchPos`、`HVR_Android_IsControllerTouchpadTouchDown/Up/Touching`、`HVR_SetTouchPad`;
+3. SDK 服务 Java 层数据来自 native:`ArvrRuntimeModuleManager.getControllerData` → `updateInfoNative(id,3,0)` → `mBtnInfo[]`(ControllerData 缓存);
+4. **注意勿混淆**:`PhoneController.processMoveEvent` 的 "swipe up, home down" 是**手机屏当遥控**的分区手势(区域1=触摸板/2=返回/上滑=Home),与手柄无关;
+5. FFB4 新格式 [14..15] 的字节级解析器不在手机侧(眼镜端 runtime native),`'Hvr_press_touchpad'` 字符串存在于 3.5.0.82 dex 池但仅被 native 引用。
+
+**FFB4 触摸验证法(一次抓包钉死 [14]=X / [15]=Y)**:左→右划看 [14] 单调 0→255;上→下划看 [15] 单调;手指离板看 [14]=[15]=0;按住(bit0=1)同时滑动看坐标连续变化。
+
+**[1] 的静态验证结论**:无 FFB4 解析代码可对照(消费方在眼镜端 native)。验证法:加热/冷藏手柄看 [1] 是否 0.1°C 梯度慢变。
+- 按键对号:已由 SDK 框架位定义钉死(§3.8),无需再实测对号(可复核)。
 
 > **E5「零帧」答疑(静态铁证)**:E5 是事件驱动的管理通道,j1/a0 的全部下行命令集 = OTA 组 + 电量组 + 9/3 回显,**不存在"解锁数据流"的握手命令**。FFB4 的 100Hz 流在 CCCD 订阅后自动发出,无需任何 E4 命令。想让 E5 出数据:发 `09 09 01 01 01`(OTA 准备,看 `09 01` 能力应答)或 `09 06`(电量查询)。
 >
@@ -448,3 +455,22 @@ int chunkLen = unitSize - 9;           // 与 L() 一致
 - `apk_work/rev/apk_extract/` — vrhandle 本体 APK 的 lib/assets 解包(lib 仅 `libipcclient.so`)
 
 (未改动 `app/`、`docs/` 下任何既有文件;`docs/vrhandle_协议逆向.md` 为本轮新建/更新。)
+
+## §12 FFB4 帧最终定标(数据驱动,2026-10-07,3669 帧/双会话)
+| 字节 | 类型 | 含义 | 置信 |
+|---|---|---|---|
+| [0] | u8 | 按键掩码 0xc0\|bit0扳机\|**bit1触摸接触**\|bit2音量-\|bit3音量+\|bit4Home\|bit5返回 | 高 |
+| [1] | u8 | 未知(0-255 全域,与触摸/按键无关) | 低 |
+| [2..7] | 3×i16 LE | 加速度 xyz(32650≈1g) | 高 |
+| [8..13] | 3×i16 LE | 陀螺 xyz(**静止零偏约 -300 LSB**,量程需 90° 校准) | 高 |
+| [14] | u8 | 未知噪声(触摸/非触摸均 0..254) | 低 |
+| [15] | u8 | **触摸板触点 Y**(滑动单调扫掠) | 高 |
+| [16] | u8 | **触摸板触点 X**(对角滑动同步变化) | 高 |
+| [17] | u8 | 电量 %(实测 58-62) | 中高 |
+| [18..19] | u16 BE | 计数器(每帧 +2002) | 中 |
+
+**关键修正**:
+1. 触点坐标在 **[15]=Y、[16]=X**(非 [14..15] 整体读 int16);
+2. **无 (0,0) 哨兵**——抬手后坐标保持最后值;触摸判定**只能用 [0]bit1**(手指在板上=1);
+3. 陀螺静止零偏 -300 LSB 实测 → 静态零偏扣除+90° 量程校准是姿态精度关键;
+4. 早期"b[1]=温度/序号""[14]=磁力计""[16..19]=u32 时间戳"三说全部否决。

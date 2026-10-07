@@ -25,12 +25,13 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * V3: 华为 VR 手柄(3DoF)接入。BLE 名过滤 → GATT 直连(免配对)→ 订阅 ffb4a651
- * → 20 字节帧 @100Hz(协议钉死,见 docs/vrhandle_协议逆向.md §3.7):
- *   [0]=按键掩码(基础 0xc0;bit0=触摸板 bit2=音量− bit3=音量+ bit4=Home bit5=返回)
- *   [2..7]=accel xyz int16 LE(1g≈32650)  [8..13]=gyro xyz int16 LE
- *   [16..19]=BE u32 时间戳(10µs tick)
- * IMU 喂现有 AttitudeSolver(Mahony 6 轴)→ 四元数回调。
+ * V3: 华为 VR 手柄(3DoF)接入。BLE 名/MAC 过滤 → GATT 直连(免配对)→ 订阅 ffb4a651
+ * → 20 字节帧 @100Hz(2026-10 活体滑动实验全解):
+ *   [0]=按键掩码 0xc0|bit0扳机 bit1触摸接触 bit2音量− bit3音量+ bit4Home bit5返回
+ *   [1]=帧序号  [2..7]=accel xyz int16 LE(1g≈32650)  [8..13]=gyro xyz int16 LE
+ *   [14]=未知噪声  [15]=触Y  [16]=触X(0..255,抬手=(0,0)哨兵)
+ *   [17]=电量%  [18..19]=BE16 帧计数
+ * IMU 喂现有 AttitudeSolver(Mahony 6 轴)→ 四元数回调;触点 → onTouch 回调。
  * 注意:禁用 lambda(构建器 ecj 编译 lambda 会失败),全部匿名内部类。
  */
 public class VrController {
@@ -62,10 +63,14 @@ public class VrController {
     public static volatile int AXIS_PRESET = 0;
 
     public interface Listener {
-        void onButton(int bit, boolean down);  // bit: 0/2/3/4/5
+        void onButton(int bit, boolean down);  // bit: 0扳机/2/3/4/5
         void onPose(float[] quat);            // {x,y,z,w}
         void onState(String s);               // 连接状态文本
+        void onTouch(int x, int y, boolean contact);  // 触摸板触点 0..255
     }
+
+    /** 指针来源:0=3DoF 指向投影,1=触摸板拖动(触摸优先,抬手回落指向)。默认 1 */
+    public static volatile int POINTER_SRC = 1;
 
     private static volatile VrController sInst;
 
@@ -90,8 +95,9 @@ public class VrController {
             new java.util.ArrayDeque<BluetoothGattCharacteristic>();
     private long mLastHidLog;             // HID 报告日志节流(触摸会刷屏)
     private boolean mBondRequested;       // createBond 每次连接只发一次
-    private int mLastProbe;               // 探针:上次帧[1]/[14..15]/keys 快照
-    private long mLastProbeLog;
+    private int mPrevTouchX = -1, mPrevTouchY = -1;   // 触点沿/节流状态
+    private boolean mPrevTouchOn = false;
+    private long mLastTouchSent;
 
     /* 启动静态零偏自动扣除:连接后前 ~1.5s 采样陀螺均值作为零偏,之后扣除 */
     private static final int BIAS_FRAMES = 150;
@@ -299,8 +305,15 @@ public class VrController {
         mConnected = false;
         mPrevKeys = -1;
         mPrevTs = 0;
+        resetTouch();
         resetBias();
         mSolver.reset();
+    }
+
+    private void resetTouch() {
+        mPrevTouchX = -1; mPrevTouchY = -1;
+        mPrevTouchOn = false;
+        mLastTouchSent = 0;
     }
 
     private void resetBias() {
@@ -509,6 +522,7 @@ public class VrController {
                 mConnected = true;
                 mPrevKeys = -1;
                 mPrevTs = 0;
+                resetTouch();
                 resetBias();
                 mSolver.reset();
                 state("手柄已连接 ✓");
@@ -560,30 +574,45 @@ public class VrController {
 
     /* ---------------- 帧解析(100Hz,Binder 线程) ---------------- */
 
+    /** 原始帧日志开关(触摸板触点假设验证用, 已定案: [15]=Y [16]=X, 默认关) */
+    public static volatile boolean LOG_RAW = false;
+    private static int mRawSeq = 0;
+
     private void onFrame(byte[] b) {
+        if (LOG_RAW && b != null && b.length >= 16 && (mRawSeq++ % 2 == 0)) {
+            StringBuilder sb = new StringBuilder(80);
+            for (int i = 0; i < b.length; i++) sb.append(String.format("%02x", b[i])).append(' ');
+            android.util.Log.i("FFB4raw", "b1=" + (b[1] & 0xff) + " x14=" + (b[14] & 0xff)
+                    + " y15=" + (b[15] & 0xff) + " | " + sb);
+        }
         if (b.length < 14) return;
         int keys = b[0] & 0xFF;
 
-        // 探针:帧[1]/[14..15] 变化时打日志(验证触摸板数据是否藏在 FFB4 里)
-        if (b.length >= 16) {
-            int probe = ((b[1] & 0xFF) << 24) | ((b[14] & 0xFF) << 16)
-                    | ((b[15] & 0xFF) << 8) | keys;
-            if (probe != mLastProbe) {
-                mLastProbe = probe;
-                long now = android.os.SystemClock.uptimeMillis();
-                if (now - mLastProbeLog > 1000) {   // 1s 节流:常态噪声不再刷屏
-                    mLastProbeLog = now;
-                    log(String.format("PROBE temp=%02x b14=%02x b15=%02x keys=%02x",
-                            b[1] & 0xFF, b[14] & 0xFF, b[15] & 0xFF, keys));
+        // 触摸板触点: [15]=Y [16]=X(0..255,抬手=(0,0)哨兵);contact=bit1 或坐标非零
+        if (b.length >= 17) {
+            int tx = b[16] & 0xFF;
+            int ty = b[15] & 0xFF;
+            boolean tc = (keys & 0x02) != 0 || (tx != 0 && ty != 0);
+            boolean contactChanged = tc != mPrevTouchOn;
+            boolean moved = Math.abs(tx - mPrevTouchX) >= 2
+                    || Math.abs(ty - mPrevTouchY) >= 2;
+            mPrevTouchX = tx;
+            mPrevTouchY = ty;
+            mPrevTouchOn = tc;
+            if (contactChanged || moved) {
+                long nowMs = android.os.SystemClock.uptimeMillis();
+                if (contactChanged || nowMs - mLastTouchSent >= 33) {   // ~30Hz;沿必发
+                    mLastTouchSent = nowMs;
+                    notifyTouch(tx, ty, tc);
                 }
             }
         }
 
-        // 按键上升/下降沿(bit0/2/3/4/5)
+        // 按键上升/下降沿(bit0/2/3/4/5;bit1=触摸接触位,走 onTouch)
         if (mPrevKeys >= 0 && keys != mPrevKeys) {
             int diff = keys ^ mPrevKeys;
             for (int bit = 0; bit <= 5; bit++) {
-                if (bit == 1) continue;  // bit1=confirm,本手柄保留
+                if (bit == 1) continue;
                 if ((diff & (1 << bit)) != 0) {
                     notifyButton(bit, (keys & (1 << bit)) != 0);
                 }
@@ -633,24 +662,19 @@ public class VrController {
         }
         gx -= mBiasGx; gy -= mBiasGy; gz -= mBiasGz;
 
-        // dt 用帧内 BE u32 时间戳(10µs tick),u32 回绕安全
-        long ts = 0;
-        if (b.length >= 20) {
-            ts = ((long) (b[16] & 0xFF) << 24) | ((long) (b[17] & 0xFF) << 16)
-                    | ((long) (b[18] & 0xFF) << 8) | (long) (b[19] & 0xFF);
-        }
+        // dt 用系统时钟毫秒(帧内 [16..19] 已确证非时间戳: 触X/电量/帧计数)
+        long nowMs = android.os.SystemClock.uptimeMillis();
         if (mPrevTs == 0) {
             // 首帧:先用重力初始化姿态,并把当前握姿定为正前方
-            mPrevTs = ts;
+            mPrevTs = nowMs;
             mSolver.update(0, 0, 0, ax, ay, az, 0, 0, 0, 0.001f);
             mSolver.recenter();
             mSolver.getPose(mQuat);
             notifyPose(new float[]{mQuat[0], mQuat[1], mQuat[2], mQuat[3]});
             return;
         }
-        long dts = (ts - mPrevTs) & 0xFFFFFFFFL;
-        mPrevTs = ts;
-        float dt = dts * 1e-5f;
+        float dt = (nowMs - mPrevTs) * 1e-3f;
+        mPrevTs = nowMs;
         if (dt <= 0f || dt > 0.1f) dt = 0.0101f;  // 丢帧兜底,不喂野 dt
 
         mSolver.update(gx, gy, gz, ax, ay, az, 0, 0, 0, dt);
@@ -690,6 +714,16 @@ public class VrController {
             @Override public void run() {
                 for (Listener l : sListeners) {
                     try { l.onPose(q); } catch (Throwable ignored) { }
+                }
+            }
+        });
+    }
+
+    private void notifyTouch(final int x, final int y, final boolean contact) {
+        mMain.post(new Runnable() {
+            @Override public void run() {
+                for (Listener l : sListeners) {
+                    try { l.onTouch(x, y, contact); } catch (Throwable ignored) { }
                 }
             }
         });

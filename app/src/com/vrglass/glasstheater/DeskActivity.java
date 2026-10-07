@@ -118,8 +118,17 @@ public class DeskActivity extends Activity {
         }
         @Override public void onState(String s) {
             say("🕹 指针 | " + s);
+            maybeShowPointer();     // 手柄真正连上后才挂指针层
         }
     };
+
+    /** 指针层挂载门槛:指针模式开 + 桌面存在 + 手柄已连接 + 尚未挂载 */
+    private void maybeShowPointer() {
+        if (!mPtrOn || mPtrPres != null || sDeskId < 0) return;
+        if (!VrController.isConnected()) return;
+        if (sShellDesk) return;     // 受信屏不能挂窗口(理论上不会走到)
+        showPointerPres();
+    }
 
     private void togglePointer() {
         if (sDeskId < 0) { say("🕹 手柄指针:先创建虚拟屏"); return; }
@@ -143,10 +152,10 @@ public class DeskActivity extends Activity {
                 sVariant = 1;               // 跳过受信档,直接应用屏档
                 createDesk(s);
                 mUi.postDelayed(new Runnable() { @Override public void run() {
-                    if (mPtrOn && sDeskId > 0) showPointerPres();
+                    maybeShowPointer();     // 连接门槛在 maybeShowPointer 内
                 }}, 1800);
             } else {
-                showPointerPres();
+                maybeShowPointer();         // 已连接则立即挂;未连则等 onState 再挂
             }
         } else {
             hidePointerPres();

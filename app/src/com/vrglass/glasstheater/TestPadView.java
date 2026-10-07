@@ -28,7 +28,7 @@ public class TestPadView extends View {
     private final long[] mFlashUntil = new long[6];
     private float mYaw, mPitch, mRoll;
     private float mPtrX = S / 2f, mPtrY = S / 2f;
-    private boolean mPtrOn, mPtrInExit, mPtrInCalib, mPtrInSrc, mPtrInAxis;
+    private boolean mPtrOn, mPtrInExit, mPtrInCalib, mPtrInSrc, mPtrInAxis, mPtrPressed;
     private int mTouchX, mTouchY;                    // 触点 0..255
     private boolean mTouchOn;                        // 接触状态
     private final java.util.ArrayDeque<String> mTrail = new java.util.ArrayDeque<String>();
@@ -121,6 +121,11 @@ public class TestPadView extends View {
 
     /** 指针源按钮命中测试 */
     public boolean hitSrc(float x, float y) { return mSrc.contains(x, y); }
+
+    /** 按下态(触摸接触/扳机按下): 光标三态缩放之 press */
+    public void setPtrPressed(boolean pr) {
+        if (mPtrPressed != pr) { mPtrPressed = pr; invalidate(); }
+    }
 
     /** 校准向导横幅状态(0=无 1=第一步 2=第二步 4=失误提示) */
     public void setCalib(int state) { mCalibState = state; invalidate(); }
@@ -228,7 +233,11 @@ public class TestPadView extends View {
         drawBigBtn(c, mExit, mPtrInExit, now < mFlashUntil[5],
                 "退出测试", 0xFF0A2015, 0xFF0E3320, 0xFF2A6A45, 0xFF40FF70);
 
-        if (mPtrOn) StandbyView.drawCross(c, mPtrX, mPtrY, mPtr, mPtrDot);
+        if (mPtrOn) {
+            boolean hover = mPtrInExit || mPtrInCalib || mPtrInSrc || mPtrInAxis;
+            float ps = mPtrPressed ? 0.67f : (hover ? 1.6f : 1f);   // 三态: 按下0.10/悬停0.24/常态0.15
+            StandbyView.drawCross(c, mPtrX, mPtrY, mPtr, mPtrDot, ps);
+        }
     }
 
     private void drawBigBtn(Canvas c, RectF r, boolean hot, boolean flash,

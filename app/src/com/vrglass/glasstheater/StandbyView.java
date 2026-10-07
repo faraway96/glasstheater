@@ -20,7 +20,7 @@ public class StandbyView extends View {
     private String mClock = "--:--:--";
     private String[] mInfo = new String[0];
     private float mPtrX = S / 2f, mPtrY = S / 2f;
-    private boolean mPtrOn, mPtrInBtn;
+    private boolean mPtrOn, mPtrInBtn, mPtrPressed;
     private long mFlashUntil;
 
     private final Paint mTitle = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -71,6 +71,11 @@ public class StandbyView extends View {
         mPtrX = x; mPtrY = y; mPtrOn = on;
         mPtrInBtn = on && mBtn.contains(x, y);
         invalidate();
+    }
+
+    /** 按下态(触摸接触/扳机按下): 光标三态缩放之 press */
+    public void setPtrPressed(boolean p) {
+        if (mPtrPressed != p) { mPtrPressed = p; invalidate(); }
     }
 
     /** 触摸板点击命中测试(内容坐标) */
@@ -130,14 +135,17 @@ public class StandbyView extends View {
         } else if (flash) {
             c.drawText("✓ 已进入", S / 2f, mBtn.top - 40, mTip);
         }
-        if (mPtrOn) drawCross(c, mPtrX, mPtrY, mPtr, mPtrDot);
+        if (mPtrOn) {
+            float ps = mPtrPressed ? 0.67f : (mPtrInBtn ? 1.6f : 1f);   // 按下0.10/常态0.15/悬停0.24 比例
+            drawCross(c, mPtrX, mPtrY, mPtr, mPtrDot, ps);
+        }
     }
 
-    /** 指针十字(大号:臂140/线宽16/环r36+实心圆心,保证光学可见) */
-    static void drawCross(Canvas c, float x, float y, Paint p, Paint dot) {
-        c.drawLine(x - 140, y, x + 140, y, p);
-        c.drawLine(x, y - 140, x, y + 140, p);
-        c.drawCircle(x, y, 36, p);
-        c.drawCircle(x, y, 12, dot);
+    /** 指针十字(臂140/线宽16/环r36+实心圆心; s=三态缩放: 悬停1.6 按下0.67) */
+    static void drawCross(Canvas c, float x, float y, Paint p, Paint dot, float s) {
+        c.drawLine(x - 140 * s, y, x + 140 * s, y, p);
+        c.drawLine(x, y - 140 * s, x, y + 140 * s, p);
+        c.drawCircle(x, y, 36 * s, p);
+        c.drawCircle(x, y, 12 * s, dot);
     }
 }

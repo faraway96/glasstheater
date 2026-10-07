@@ -216,11 +216,14 @@ public class GlassService extends Service {
             if (VrController.POINTER_SRC == 0) { mPtrX = mPtrFx; mPtrY = mPtrFy; }
             // POINTER_SRC==1 且未接触:保持原地(不回落、不淡出)
         }
+        boolean pressing = mTouchOn || mPressed[0];   // 触摸接触或扳机按下 → 光标按下态
         if (mTestMode && mTestPad != null) {
             mTestPad.setTouch(mTouchX, mTouchY, mTouchOn);
+            mTestPad.setPtrPressed(pressing);
             mTestPad.update(mPressed, mCounts, mYaw, mPitch, mRoll,
                     mPtrX, mPtrY, VrController.isConnected());
         } else if (mStandby != null) {
+            mStandby.setPtrPressed(pressing);
             mStandby.setPointer(mPtrX, mPtrY, VrController.isConnected());
         }
     }

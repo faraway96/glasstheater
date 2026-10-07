@@ -90,8 +90,21 @@ public class VrController {
     /* 倾斜姿态解(加计绝对, 无积分零漂): FFB4 无陀螺源, [8..13] 实为磁力计(受扰不可靠) */
     private static final float TILT_ALPHA = 0.25f;   // 加计低通系数
     private float mTiltPitch, mTiltRoll;             // 绝对倾斜(度, 平滑后)
-    private float mPitch0, mRoll0;                   // 回正参考
+    private float mPitch0, mRoll0;                   // 回正参考(=躯干方向, 躯干跟随会缓移)
     private boolean mTiltInit;
+    private float mTiltPitchPrev, mTiltRollPrev;     // 帧间差 → 角速度
+
+    /* ---- 躯干跟随软回正(docs/09 §3.2-① 官方参数移植, 倾斜空间适配) ----
+     *  静止(角速度<死区): 参考以时间常数 τ 指数靠拢当前倾斜 → 指针缓慢漂回画面中心;
+     *  慢速重瞄准(死区..150°/s): 参考以官方权重 clamp((ω−0.2)/45,0,0.1) 限速跟随;
+     *  快甩(>150°/s): 不跟随(甩腕不带动肩)。仅 POINTER_SRC=0(指向模式)生效。 */
+    public static volatile boolean TORSO_FOLLOW = true;
+    public static volatile float TORSO_DEADZONE_DPS = 11.5f;  // 官方死区 0.2 rad/s ≈ 11.5°/s
+    public static volatile float TORSO_STILL_TAU = 2.5f;      // 静止回中时间常数(秒)
+    public static volatile float TORSO_DIV = 45f;             // 官方权重斜率
+    public static volatile float TORSO_WMAX = 0.1f;           // 官方权重上限
+    public static volatile float TORSO_MOVE_RATE = 15f;       // 慢速重瞄准时参考跟随限速(°/s)
+    public static volatile float TORSO_FAST_DPS = 150f;       // 快甩阈值(不跟随)
     private BluetoothAdapter mAdapter;
     private BluetoothLeScanner mScanner;
     private BluetoothGatt mGatt;
@@ -503,12 +516,15 @@ public class VrController {
                 mTiltRoll = roll;
                 mPitch0 = pitch;
                 mRoll0 = roll;
+                mTiltPitchPrev = pitch;
+                mTiltRollPrev = roll;
                 mTiltInit = true;
             } else {
                 mTiltPitch += TILT_ALPHA * (pitch - mTiltPitch);
                 mTiltRoll += TILT_ALPHA * (roll - mTiltRoll);
             }
         }
+        torsoFollow(nowMs);
         if (mPrevTs == 0) {
             // 首帧:确立回正参考
             mPrevTs = nowMs;
@@ -520,6 +536,36 @@ public class VrController {
         if (dtMs < 8f) return;   // <8ms 无新信息(触摸沿等已即时回调)
 
         notifyPose(new float[]{0, 0, 0, 1});   // 姿态经 getTilt 静态快照传递
+    }
+
+    /** 躯干跟随软回正: 参考角按角速度分档缓移(仅指向模式; 触摸拖动不受影响) */
+    private void torsoFollow(long nowMs) {
+        if (!TORSO_FOLLOW || !mTiltInit || POINTER_SRC != 0) return;
+        float dtS = (nowMs - mPrevTs) * 1e-3f;
+        if (dtS <= 0.001f || dtS > 0.5f) return;
+        float dP = mTiltPitch - mTiltPitchPrev;
+        float dR = mTiltRoll - mTiltRollPrev;
+        float wDps = (float) (Math.sqrt(dP * dP + dR * dR) / dtS);   // 角速度 °/s
+        mTiltPitchPrev = mTiltPitch;
+        mTiltRollPrev = mTiltRoll;
+        if (wDps >= TORSO_FAST_DPS) return;                          // 快甩: 不跟随
+        if (wDps < TORSO_DEADZONE_DPS) {
+            // 静止(官方死区内): 参考指数靠拢当前倾斜 → 指针缓慢漂回中心
+            float k = 1f - (float) Math.exp(-dtS / Math.max(0.3f, TORSO_STILL_TAU));
+            mPitch0 += (mTiltPitch - mPitch0) * k;
+            mRoll0 += (mTiltRoll - mRoll0) * k;
+        } else {
+            // 慢速重瞄准: 官方权重 clamp((ω−0.2)/45, 0, 0.1), 参考限速跟随
+            float wRad = wDps * 0.0174533f;
+            float w = Math.min(TORSO_WMAX, Math.max(0f, (wRad - 0.2f) / TORSO_DIV));
+            float dPx = mTiltPitch - mPitch0, dRx = mTiltRoll - mRoll0;
+            float dist = (float) Math.sqrt(dPx * dPx + dRx * dRx);
+            if (dist > 0.5f) {
+                float step = Math.min(w * dist, TORSO_MOVE_RATE * dtS);
+                mPitch0 += dPx / dist * step;
+                mRoll0 += dRx / dist * step;
+            }
+        }
     }
 
     /** 倾斜姿态快照: out2 = {pitch(抬头+), roll(右倾+)} 相对回正, 单位度 */

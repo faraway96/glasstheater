@@ -355,6 +355,8 @@ public class VrController {
 
     /** 原始帧日志开关(已定案: [15]=触点X [16]=触点Y, 默认关) */
     public static volatile boolean LOG_RAW = false;
+    /** 标定日志开关(90° 翻转/快甩参数标定用, 平时关) */
+    public static volatile boolean CAL_LOG = false;
     private static int mRawSeq = 0;
 
     private void onFrame(byte[] b) {
@@ -416,6 +418,12 @@ public class VrController {
         float gx = le16(b, 8) * k;
         float gy = le16(b, 10) * k;
         float gz = le16(b, 12) * k;
+        if (CAL_LOG) {
+            int tsRaw = ((b[18] & 0xFF) << 8) | (b[19] & 0xFF);
+            android.util.Log.i("CalLog", "ts=" + tsRaw
+                    + " g=" + gx + "," + gy + "," + gz
+                    + " a=" + ax + "," + ay + "," + az);
+        }
 
         // 轴向贴片预设(传感器轴→体轴 x右/y上/z后;全部为 det=+1 的 Proper Rotation)
         switch (AXIS_PRESET) {

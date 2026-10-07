@@ -353,7 +353,7 @@ public class VrController {
 
     /* ---------------- 帧解析(100Hz,Binder 线程) ---------------- */
 
-    /** 原始帧日志开关(触摸板触点假设验证用, 已定案: [15]=Y [16]=X, 默认关) */
+    /** 原始帧日志开关(已定案: [15]=触点X [16]=触点Y, 默认关) */
     public static volatile boolean LOG_RAW = false;
     private static int mRawSeq = 0;
 
@@ -367,11 +367,11 @@ public class VrController {
         if (b.length < 14) return;
         int keys = b[0] & 0xFF;
 
-        // 触摸板触点: [15]=Y [16]=X(0..255,抬手=(0,0)哨兵);contact=bit1 或坐标非零
+        // 触摸板触点: [15]=X [16]=Y(0..255;终审定标, 抬手后保持约 0.2s 清零)
         if (b.length >= 17) {
-            int tx = b[16] & 0xFF;
-            int ty = b[15] & 0xFF;
-            // 接触状态只信 bit1(抬手后 [15]/[16] 保持最后值, 无坐标哨兵)
+            int tx = b[15] & 0xFF;   // X(左右滑扫掠实测)
+            int ty = b[16] & 0xFF;   // Y(上下滑扫掠实测)
+            // 接触状态只信 bit1(抬手后坐标清零, 无保持)
             boolean tc = (keys & 0x02) != 0;
             boolean contactChanged = tc != mPrevTouchOn;
             boolean moved = Math.abs(tx - mPrevTouchX) >= 2

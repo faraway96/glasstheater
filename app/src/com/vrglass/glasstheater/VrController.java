@@ -58,6 +58,10 @@ public class VrController {
     /** 指针来源:0=3DoF 指向投影(默认,指哪打哪),1=触摸板拖动(测试页可切) */
     public static volatile int POINTER_SRC = 0;
 
+    /** 姿态预测外推时长(ms):用当前陀螺角速度把四元数前推,抵消 BLE/渲染链路延迟。
+     *  0=关;建议 0..100 间调节,过大会超调(手停十字滑)。 */
+    public static volatile int PREDICT_MS = 45;
+
     private static volatile int sBattery = -1;   // 电量%(帧[17];-1=未知)
 
     /** 手柄电量%(帧[17] 实时;-1=未知/未连接) */
@@ -466,7 +470,7 @@ public class VrController {
             mSolver.update(0, 0, 0, ax, ay, az, 0, 0, 0, 0.001f);
             mSolver.recenter();
             mSolver.getPose(mQuat);
-            notifyPose(new float[]{mQuat[0], mQuat[1], mQuat[2], mQuat[3]});
+            notifyPredicted(gx, gy, gz);
             return;
         }
         float dt = (nowMs - mPrevTs) * 1e-3f;
@@ -475,7 +479,33 @@ public class VrController {
 
         mSolver.update(gx, gy, gz, ax, ay, az, 0, 0, 0, dt);
         mSolver.getPose(mQuat);
-        notifyPose(new float[]{mQuat[0], mQuat[1], mQuat[2], mQuat[3]});
+        notifyPredicted(gx, gy, gz);
+    }
+
+    /** 姿态预测通知:q_pred = q ⊗ dq(体轴小角度外推,右乘),仅用于显示不回写求解器 */
+    private void notifyPredicted(float gx, float gy, float gz) {
+        if (PREDICT_MS <= 0) {
+            notifyPose(new float[]{mQuat[0], mQuat[1], mQuat[2], mQuat[3]});
+            return;
+        }
+        float pd = PREDICT_MS * 0.001f;
+        float nx = 0.5f * gx * pd;      // 小角度近似: 轴向量 = θ/2
+        float ny = 0.5f * gy * pd;
+        float nz = 0.5f * gz * pd;
+        float inv = (float) (1.0 / Math.sqrt(nx * nx + ny * ny + nz * nz + 1f));
+        float[] dq = new float[]{nx * inv, ny * inv, nz * inv, inv};
+        float[] qp = quatMul(mQuat, dq);
+        notifyPose(qp);
+    }
+
+    /** 哈密顿积 (x,y,z,w) */
+    private static float[] quatMul(float[] a, float[] b) {
+        return new float[]{
+                a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+                a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+                a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+                a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]
+        };
     }
 
     private static short le16(byte[] b, int off) {

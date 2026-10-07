@@ -78,6 +78,22 @@ public class GlassService extends Service {
     public static volatile int PTR_INVERT_X = 0;
     public static volatile int PTR_INVERT_Y = 0;   /* 实测定案: 下指 pitch 为负, 不反转即向下 */
 
+    /* One Euro 滤波参数(实时可调; 测试页三档 低/中/高) */
+    public static volatile float OE_MINCUTOFF = 1.0f;   // 静止稳定性(越小越稳)
+    public static volatile float OE_BETA = 0.007f;      // 速度系数(越大越跟手)
+    public static volatile float OE_DCUTOFF = 1.0f;
+    private static OneEuro mEuroX = new OneEuro(1f, 0.007f, 1f);
+    private static OneEuro mEuroY = new OneEuro(1f, 0.007f, 1f);
+
+    /** 测试页三档切换: 设参数并重建滤波器(丢历史, 即时生效) */
+    public static void setEuroParams(float minCutoff, float beta, float dCutoff) {
+        OE_MINCUTOFF = minCutoff;
+        OE_BETA = beta;
+        OE_DCUTOFF = dCutoff;
+        mEuroX = new OneEuro(minCutoff, beta, dCutoff);
+        mEuroY = new OneEuro(minCutoff, beta, dCutoff);
+    }
+
     private StandbyView mStandby;
     private TestPadView mTestPad;
     private boolean mTestMode;
@@ -103,6 +119,8 @@ public class GlassService extends Service {
     private final Runnable mRecenterRun = new Runnable() {
         @Override public void run() {
             VrController.recenter();
+            mEuroX.reset();
+            mEuroY.reset();
             pushPose();
             android.util.Log.i("GlassService", "手柄: 指针回正");
         }
@@ -125,6 +143,43 @@ public class GlassService extends Service {
         return v < lo ? lo : (v > hi ? hi : v);
     }
 
+    /** One Euro 滤波(Casiez 2012): 自适应低通, 静止稳、快动跟手 */
+    static class OneEuro {
+        private final float mMinCutoff, mBeta, mDCutoff;
+        private boolean mInit;
+        private float mPrev, mPrevD;
+        private long mPrevT;
+
+        OneEuro(float minCutoff, float beta, float dCutoff) {
+            mMinCutoff = minCutoff;
+            mBeta = beta;
+            mDCutoff = dCutoff;
+        }
+
+        void reset() { mInit = false; mPrevD = 0f; }
+
+        float filter(float v, long tMs) {
+            if (!mInit) { mInit = true; mPrev = v; mPrevT = tMs; return v; }
+            float dt = (tMs - mPrevT) * 0.001f;
+            mPrevT = tMs;
+            if (dt <= 0f) return v;
+            float dx = (v - mPrev) / dt;                    // 速度估计(经低通)
+            float ad = alpha(dt, mDCutoff);
+            float dxHat = ad * dx + (1f - ad) * mPrevD;
+            mPrevD = dxHat;
+            float cutoff = mMinCutoff + mBeta * Math.abs(dxHat);   // 速度自适应截止
+            float a = alpha(dt, cutoff);
+            float vHat = a * v + (1f - a) * mPrev;          // 指数平滑
+            mPrev = vHat;
+            return vHat;
+        }
+
+        private static float alpha(float dt, float cutoff) {
+            float tau = 1f / (2f * (float) Math.PI * cutoff);
+            return 1f / (1f + tau / dt);
+        }
+    }
+
     /** 姿态→内容坐标指针:指向投影模型。回调四元数即 qRel(相对最近一次回正),
      *  v = R(qRel)·(0,0,-1) 为指向单位向量,透视投影 px=800+(vx/−vz)·K,py=800−(vy/−vz)·K */
     private void handlePose(float[] q) {
@@ -136,9 +191,12 @@ public class GlassService extends Service {
         float sy = PTR_INVERT_Y != 0 ? -1f : 1f;
         // 线性指向映射: 每度 PTR_K px, 均匀跟手(tan 曲线中心迟钝已弃用)
         float yawDeg = (float) Math.toDegrees(Math.atan2(vx, -vz));
-        float pitchDeg = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, vy))));;
-        mPtrFx = clampf(S / 2f + yawDeg * sx * PTR_K, 120, S - 120);  // 钳在光学清晰区内
-        mPtrFy = clampf(S / 2f - pitchDeg * sy * PTR_K, 120, S - 120);
+        float pitchDeg = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, vy))));
+        long nowMs = android.os.SystemClock.uptimeMillis();
+        float rawFx = S / 2f + yawDeg * sx * PTR_K;
+        float rawFy = S / 2f - pitchDeg * sy * PTR_K;
+        mPtrFx = clampf(mEuroX.filter(rawFx, nowMs), 120, S - 120);   // One Euro: 静稳+动态跟手
+        mPtrFy = clampf(mEuroY.filter(rawFy, nowMs), 120, S - 120);
         // 欧拉角(测试页显示,相对回正参考)
         mYaw = yawDeg;
         mPitch = pitchDeg;

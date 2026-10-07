@@ -28,7 +28,14 @@ public class ControllerTestActivity extends Activity {
 
     private TextView mStatus, mTvYaw, mTvPitch, mTvRoll, mGyro, mCalibInfo;
     private TextView mTouch, mTrail, mBatt;
-    private Button mConnect, mCalib, mAxis;
+    private Button mConnect, mCalib, mAxis, mPredict, mSmooth;
+    /** 预测档位(ms)与平滑三档参数(低/中/高) */
+    private static final int[] PREDICT_STEPS = {0, 20, 45, 70};
+    private static final String[] SMOOTH_NAMES = {"低(最跟手)", "中", "高(最稳)"};
+    private static final float[][] SMOOTH_PARAMS = {
+            {0.5f, 0.012f, 1.2f}, {1.0f, 0.007f, 1.0f}, {2.0f, 0.003f, 0.8f}};
+    private int mPredictIdx = 2;   // 默认 45ms
+    private int mSmoothIdx = 1;    // 默认 中
     private boolean mStarted;         // 本页视角:控制器是否被要求运行
     private int mCalibStep;           // 0=未开始 1=已记起点待终点
     private float mCalibYaw1;
@@ -99,6 +106,8 @@ public class ControllerTestActivity extends Activity {
         mConnect = (Button) findViewById(R.id.ctl_connect);
         mCalib = (Button) findViewById(R.id.btn_calib);
         mAxis = (Button) findViewById(R.id.btn_axis);
+        mPredict = (Button) findViewById(R.id.btn_predict);
+        mSmooth = (Button) findViewById(R.id.btn_smooth);
         for (int i = 0; i < 5; i++) {
             mStateTv[i] = (TextView) findViewById(ROW_STATE[i]);
             mCountTv[i] = (TextView) findViewById(ROW_COUNT[i]);
@@ -158,6 +167,24 @@ public class ControllerTestActivity extends Activity {
                 toast("指针源 → " + (VrController.POINTER_SRC == 1 ? "触摸板" : "3DoF 指向"));
             }
         });
+        mPredict.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                mPredictIdx = (mPredictIdx + 1) % PREDICT_STEPS.length;
+                VrController.PREDICT_MS = PREDICT_STEPS[mPredictIdx];
+                mPredict.setText("预测: " + VrController.PREDICT_MS + "ms");
+                toast("姿态预测 " + VrController.PREDICT_MS + "ms"
+                        + (VrController.PREDICT_MS == 0 ? "(关闭)" : ""));
+            }
+        });
+        mSmooth.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                mSmoothIdx = (mSmoothIdx + 1) % SMOOTH_NAMES.length;
+                float[] pp = SMOOTH_PARAMS[mSmoothIdx];
+                GlassService.setEuroParams(pp[0], pp[1], pp[2]);
+                mSmooth.setText("平滑: " + SMOOTH_NAMES[mSmoothIdx]);
+                toast("指针平滑 → " + SMOOTH_NAMES[mSmoothIdx]);
+            }
+        });
         mAxis.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 VrController.AXIS_PRESET = (VrController.AXIS_PRESET + 1) % 6;
@@ -174,6 +201,8 @@ public class ControllerTestActivity extends Activity {
         refreshAxis();
         refreshBatt();
         refreshConnectBtn();
+        mPredict.setText("预测: " + VrController.PREDICT_MS + "ms");
+        mSmooth.setText("平滑: " + SMOOTH_NAMES[mSmoothIdx]);
     }
 
     @Override

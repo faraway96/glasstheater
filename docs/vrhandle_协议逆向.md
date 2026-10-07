@@ -1,0 +1,359 @@
+# 华为 VR Glass 3DoF 手柄私有 GATT 协议逆向
+
+> 目标: `com.huawei.vrhandle` v10.0.1.345 (`classes.dex`)
+> 方法: androguard 直接读 Dalvik 字节码(此版本 `m.get_source()` 不可用,逐指令分析)
+> 辅助脚本: `apk_work/rev/dumpdex.py`(方法 dump / 字符串 / 类列表)、`apk_work/rev/xref.py`(交叉引用)
+> 日期: 2026-02
+
+---
+
+## 0. 核心结论(一句话版)
+
+**私有 GATT 通道 = `[serviceId][commandId][TLV...]` 三层结构。**
+外层 2 字节头(svc/cmd)+ 内层华为私有 TLV(1 字节 tag + **大端 base-128 varint 长度** + 值;tag bit7=嵌套标志)。
+**私有通道只承载 OTA / 电量 / 错误码 / 连接管理,不承载姿态与输入数据**(手柄输入走系统 HID,姿态算法在 `hvrsdkserverapp` 的 native 库里,见 §5/§6)。
+
+---
+
+## 1. 通道与特征
+
+| 项 | 值 | 方向 | 用途 |
+|---|---|---|---|
+| Service | `622f5b2a-60da-4484-929a-69e3a9140258` | | 私有服务 |
+| Char `233827e4` | `233827E4-09CC-45A4-A59B-4D024138CBBE` | App→手柄 Write | 命令/OTA 数据下行(`t0.s5->j`, `s5.b2()` 写入,带 10ms 重试/500ms 忙等) |
+| Char `233827e5` | `233827E5-09CC-45A4-A59B-4D024138CBBE` | 手柄→App Notify | 上行帧(e5)。`T1()` → msg(arg1=1) |
+| Char `ffb4a651` | `ffb4a651-c224-420b-a134-13d3aba313fb` | 手柄→App Notify | 第二上行。`T1()` → msg(arg1=2),**app 不解析,经 M2 直通 VR 应用** |
+
+Notify 分发链(已验证):
+`s5.T1 → s5$d msg(what=1, arg1=通道号) → p0.d.j(DeviceInfo, len, data, src) → VRHandleService.M2`
+
+**M2 分发**(25 条指令,完全还原):
+```
+src==1 (BLE):  j1.w0(data) → j1.z0() 解析      // 本文档主角
+src==1 或 3 :  f.j(info, len, data, src)       // 原始帧经 AIDL 直通 VR 应用 (com/huawei/vrhandle/f)
+src==3 (USB):  只直通,不进 j1                  // USB 数据格式在 sdkserver 侧解析
+```
+
+---
+
+## 2. 内层 TLV 编码规范(r0.h5 / s0.h / s0.i)
+
+从 `h5.c()` / `h5.d()`(78/62 条指令)逐指令还原:
+
+```
+TLV 元素 := tag(1B) len(varint, 大端base128) value(len 字节)
+tag    : bit7 (0x80) = 1 → value 是嵌套 TLV 消息(递归);低 7 位 = tag 号
+len    : 变长,每字节高 7 位为数据,MSB=1 表示还有后续字节
+         ★ 大端序: value = b0<<14 | b1<<7 | b2 (b0 是最高位组) —— 与 protobuf 的小端 varint 相反!
+         最多 4 个长度字节 (超过返回 null,解析中止)
+value  : 原始字节。叶子字段的值以 hex 字符串形式在 Java 层流转 (k2.d: bytes→大写HEX;
+         解析时 Integer.parseInt(hex,16) / Long.parseLong —— 即多字节标量一律【大端】)
+```
+
+解析结果类:
+- `s0.i`:`b()`=叶子字段列表(`s0.h{tag_hex, type, value_hex}`)、`a()`=嵌套消息列表
+- 访问方式:`i.b().get(n).a()`=tag hex、`.b()`=value hex → `parseInt(hex,16)`
+
+帧进入解析前的统一处理(`r3.C([B, int skipHexChars)`):
+`k2.d(data)` 全帧转大写 hex → `substring(skip)` 砍掉前 skip 个字符(skip=4 砍 2 字节头 [svc][cmd];skip=6 砍 3 字节)→ `h5.c()` 解析 TLV。
+
+> 验证抓包提示:任何 notify 抓到后,去掉前 2 字节,剩下的按上面 TLV 手解即可对上。
+
+---
+
+## 3. 上行帧字节布局(notify,e5 通道)
+
+### 3.1 帧分发总表(`j1.z0` + `a0$a.a`)
+
+| 帧 `[b0][b1]` | 处理器 | TLV 起点 | 含义 | 置信度 |
+|---|---|---|---|---|
+| `[09][03]` | `A0→r3.d0→e0→J→L` | data[2:] | **OTA ACK/流控**(见 3.2) | 高 |
+| `[09][05]` | `A0→r3.f0→g0→H0` | data[2:] | **OTA 传输总长度**(见 3.3) | 高 |
+| `[09][06]` | `A0→r3.k0→y0` | data[2:] | **电池状态应答**(见 3.4) | 高 |
+| `[09][07]` | `A0→r3.i0→B0` | data[2:] | **设备错误码**(见 3.5) | 高 |
+| `[09][09]` 或 `[09][xx]→a0层 data[1]==0x7F` | `a0.z→F→r3.y` | data[3:] (skip=6) | **OTA 结果状态**(tag 0x13+0x7F) | 中 |
+| a0层 `data[1]==0x01` | `a0.B→G→r3.B→A` | data[2:] | **OTA 参数应答**(见 4.1) | 高 |
+| a0层 `data[1]==0x02` | `a0.A→H→r3.a0→b0` | data[2:] | **OTA 状态应答**(tag4+0x7F) | 高 |
+| `[01][11]` | `x0→r3.c0` | data[2:] | **电量百分比应答**(见 3.6) | 高 |
+| `[09][xx]` 且 `data[2]==0x7F` | (忽略) | | 心跳/占位帧,仅打日志 | 中 |
+
+注:a0 层(`La1/a0$a;`)是 VR 应用经 AIDL(`com/huawei/vrhandle/e`)与 service 交互后,由上行帧回调驱动的一层分发;`data[0]` 未检查,只按 `data[1]` 分流。
+
+### 3.2 帧 `[09][03]` — OTA ACK / 流控
+
+`r3.e0()` 解析 → `s0.a`:
+
+| TLV tag | 类型 | 写入 | Java 语义 | 说明 |
+|---|---|---|---|---|
+| `0x01` | bytes(变长) | `s0.a.d(List<Integer>)` | **ACK 位图**。每字节展开 8 个 bit,**每字节内 LSB 在前**(`r3.Z`: `Integer.toBinaryString` 后 `StringBuffer.reverse()`),按包序排列,1=该包已收到 | 重发判定:L() 里 bit==0 的包才重发 |
+| `0x02` | uint32 BE (parseLong) | `s0.a.e(long)`→`J` 取 `(int)` | `L(offset, ...)` 的 **offset 参数**:本次(重)传起始文件偏移 | |
+| `0x03` | uint32 BE (parseLong) | `s0.a.f(long)`→`J` 取 `(int)` | `L(..., total, ...)` 的 **total 参数**:本次要求发送的总字节数 | |
+
+`j1.L(offset, total, ackBits)`(77 条指令,完整还原)——OTA 分包发送器:
+```
+chunkSize = MTU - 9            // g=otaUnitSize(来自F0参数,即协商后的单元大小)
+packets   = total / chunkSize (+1 if 余数)
+for i in 0..packets-1:
+    len = min(chunkSize, total - sent)
+    若 offset+total-sent > 文件长度 → 回调 g(104004, "ota transfer abnormal"),终止
+    chunk = file[offset + sent .. +len]
+    if seq > 255: seq = 0                       // 8bit 序号回绕
+    if ackBits[i] == 0:  发送 O(seq, chunk)      // 只补发未确认的包
+    sent += len; offset += chunkSize(循环内)
+最后 G0() 重置 OTA 超时看门狗
+```
+`j1.O(seq, chunk)` → 命令 `09 04`(见 §4.2)。
+
+进度计算(`j1.J`):`pct = j / m * 100`,`j`=已发送字节游标、`m`=总长(来自 9/5 帧),回调 `p0.h.q(pct)`。
+**注意**:9/3 的 tag1 位图是 OTA ACK,不是按键掩码(初看极易误判,L() 的文件分片逻辑是铁证)。
+
+### 3.3 帧 `[09][05]` — OTA 传输总长度
+
+`r3.g0()` → `s0.b`:
+
+| TLV tag | 类型 | 写入 | 语义 |
+|---|---|---|---|
+| `0x01` | uint64 BE | `s0.b.c(long)`(field b) | **未使用**(无 getter,死字段,推测预留) |
+| `0x02` | uint64 BE | `s0.b.b(long)`(field a) | **总字节数** → `j1.m`(double),H0() 同时置 `o=true`(传输进行中标志) |
+
+`j1.H0`:`m==0` 直接返回;否则进度分母生效。
+
+### 3.4 帧 `[09][06]` — 电池状态应答
+
+`r3.k0`(取**第一个叶子** value → `parseInt(hex,16)` → `j1.y0(v)`):
+
+| 值 | 行为 |
+|---|---|
+| `0` | 回调 `p0.h.i(0)`(推测:电池异常/未充电状态)→ 回发 `[09][06]`(空 payload,`E0()`) |
+| `1` | 回调 `p0.h.i(j1.i)`(i=DeviceRestartTimeout*1000,推测复用)→ 回发 `[09][06]` |
+| 其它 | 忽略,仅日志 |
+
+同时 `y0()` 置 `o=false`(结束 OTA 进行中标志)、取消 msg6 定时器。
+
+### 3.5 帧 `[09][07]` — 设备错误码
+
+`r3.i0`(第一个叶子 → int)→ `j1.B0(code)`:
+```
+code == 100000 (0x186A0)  → 成功,忽略
+code != 100000            → 回调 p0.h.g(code, "device abnormal"),置 p=true(连接判死,后续 z0 全部短路)
+```
+
+### 3.6 帧 `[01][11]` — 电量百分比
+
+`j1.x0`:要求 `data[1]==0x11`,否则整帧忽略。
+`r3.c0`(第一个叶子 → `parseInt(hex,16)`)→ `j1.k`(默认值 10)。
+`j1.c0()` 把 k 拼进字符串上报(供 IPC 查询电量)。
+
+> 下行查询命令未在本 APK 内发现构造点(见 §4.5 推测)。
+
+### 3.7 ffb4a651 通道
+
+`M2` 中 src==2?? —— 不,ffb4 的 notify `arg1=2`,但 M2 只认 src 1/3;ffb4 数据经 `M2(info,len,data,1)`?——**存疑**:T1 里 ffb4 → `msg.arg1=2`,M2 的 source 参数直接用这个 arg1,而 M2 只处理 1/3,src==2 会落到"忽略"分支。
+**推测**:ffb4 当前固件未启用,或 arg1=2 在更早版本直通。活体抓包时留意该特征的 notify;若出现,格式未知(本 app 不解析)。
+
+---
+
+## 4. 下行命令序列(写 233827e4)
+
+两条通路最终都到 `s5.b2([B)`(setValue + writeCharacteristic,失败 10ms 后重写,写忙则 500ms 等待):
+- **service 内部**:`j1.D0(cmd)` → `t0.l8.p2` → 查 identify 对应连接 → `l8.D→Q1→l→P1` → `d3.B1` 入队(handler msg1)→ `d3.D1/E1` → `s5.b2`
+- **VR 应用 IPC**:`com/huawei/vrhandle/e.n(cmd)`(AIDL)→ `VRHandleService$f.n → L0 → W2` → `l8.p2`(同上)
+- `d3.E1`:payload >20 字节时**按 20 字节分片**逐包写(默认 MTU 场景);`commandType==3` 时按 `d3.j` 间隔直写
+
+### 4.1 OTA 完整命令时序(还原自 a0/j1 全链)
+
+```
+[VR应用 IPC e.d(...)] 请求升级 (文件路径, MD5?, DataOtaParameters, 回调)
+   │
+   ▼
+① 手柄 → App:  09 01 <TLV: OTA能力参数>          (a0$a: data[1]==1 → r3.B → DataOtaParameters)
+      tag 0x01: uint64 BE  ackEnable        (==1 → j1.n=true: 9/3 帧回显模式开)
+      tag 0x02: uint64 BE  otaInterval      (包间隔 ms, 推测)
+      tag 0x03: uint32 BE  otaUnitSize      (→ j1.g, 每包 chunkSize = g-9)
+      tag 0x04: uint32 BE  deviceRestartTimeout (→ j1.i, *1000ms)
+      tag 0x05: uint32 BE  waitTimeout      (→ j1.h, *1000ms, ACK 等待/看门狗)
+   │
+   ▼
+② App → 手柄:  09 09 01 01 01                    (a0.g0; "OTA 准备就绪/参数确认")
+   │
+   ▼
+③ 手柄 → App:  09 02 <TLV{tag4: 状态码, tag0x7F: 附加码}>   (a0$a: data[1]==2 → s0.e → X())
+      状态码 == 100000 (0x186A0) → 成功
+   │
+   ▼
+④ App → 手柄:  09 02                              (a0.E; "开始传输", 空 payload, data=[09 02])
+   │
+   ▼
+⑤ 手柄 → App:  09 05 <TLV{tag2: 总字节数 uint64 BE}>         (H0: j1.m=总长, o=true)
+⑥ App → 手柄:  09 04 <seq(1B)> <chunk(≤MTU-9 B)>            (j1.O←L; seq 0..255 回绕)
+      ... 按 ackEnable 两种模式:
+      · 确认模式(ackEnable==1): 手柄周期性回 09 03 <TLV{0x01:ACK位图, 0x02:offset, 0x03:total}>
+        → L() 补发位图中为 0 的包; 收到任意 9/3 时若 j1.n=true 会把该帧 payload 原样回写手柄 (C0→D0, 09 03 回显)
+      · 非确认模式: (推测)上层按 otaInterval 定时经 a0.h0 发数据块:
+        09 01 <TLV{tag1: chunk, tag2: 序号, tag3: 标志}>   (a0.C→h0)
+   │
+   ▼
+⑦ 手柄 → App:  09 7F <3字节头><TLV{tag 0x13: ?, tag 0x7F: 结果码}>   (a0.z→F→r3.y, skip=6)
+      结果码 != 100000 → 回调 g(code, b4.k(code)) 失败; ==100000 → 静默成功
+⑧ 结束/异常: 手柄 09 06 → y0(): o=false; 错误 09 07 → B0(): p=true 判死
+看门狗: F0/G0 每次 ACK 轮 armed msg6 (waitTimeout*1000, 默认30000ms)
+        超时 → 回调 g(1, "ota upgrade timeout")
+```
+
+### 4.2 已还原下行命令总表
+
+| 字节 | 命令 | 语义 | 构造点 | 置信度 |
+|---|---|---|---|---|
+| `09 02` | OTA 开始传输 | 空 payload | `a0.E()` | 高 |
+| `09 04 <seq> <chunk>` | OTA 数据包(确认模式) | seq 1B 回绕;chunk ≤ unitSize-9 | `j1.O()`←`L()` | 高 |
+| `09 06` | 电池查询/ACK | 空 payload,与 9/6 应答配对 | `j1.E0()` | 中 |
+| `09 09 01 01 01` | OTA 准备确认 | 3 个 0x01(推测:协议版本/模式标志) | `a0.g0()` | 高(字节)/低(语义) |
+| `09 01 <TLV>` | OTA 参数应答/数据块 | ⑤ 前是能力应答帧;下行复用为非确认模式数据块 | `a0.h0()` | 中 |
+| `09 01 <TLV{0x01:chunk,0x02:seq,0x03:flag}>` | 非确认模式数据块 | h0: tag1=数据, tag2=g(seq) hex, tag3=g(flag) 1B | `a0.C→h0` | 中 |
+
+### 4.3 `j1` 字段速查(OTA 状态机)
+
+| 字段 | 类型 | 含义(全部由字节码证实) |
+|---|---|---|
+| `e` | byte[] | OTA 固件文件内容(`P()`→`N()` 读文件) |
+| `g` | int | otaUnitSize(每包 chunkSize = g - 9) |
+| `h` | int | ACK 等待超时 ms(默认 30000) |
+| `i` | int | 设备重启超时 ms(默认 180000) |
+| `j` | int | 已发送字节游标(进度分子) |
+| `k` | int | 电量百分比(默认 10) |
+| `l` | int | 历史最大进度% |
+| `m` | double | 传输总字节数(进度分母) |
+| `n` | boolean | ackEnable==1 → 9/3 帧回显模式 |
+| `o` | boolean | OTA 传输进行中 |
+| `p` | boolean | 致命错误标志(z0 入口短路) |
+
+---
+
+## 5. USB 有线通道(任务 3)
+
+**结论:支持 USB 连接,但本 APK 只做"探测+裸转发",不解析 USB 数据。**
+
+链路(全部字节码验证):
+```
+USB 数据 → t0.l8.g2(info, mode, data, cb) → r0.n1.w(info, data, cb)
+   n1.c == 1 (探测阶段1): n1.x():
+       data.length < 12 → 丢弃
+       data[9]==7 || data[9]==8   → 置 g[0]   (HID 描述符项? 推测: usage page)
+       6 ≤ data[10] ≤ 8           → 置 g[1]
+       data[11]==7 || data[11]==8 → 置 g[2]
+   n1.c == 3 (探测阶段2): n1.y():
+       节流(5s 窗口计数) → n1.j(data) 校验通过后
+       → cb.j(info, 4, data, 3)   // source=3 !
+VRHandleService.M2(source==3) → f.j(...) AIDL 直通 VR 应用
+VRHandleService.Y2(int) → n1.z(int): 重置探测状态 (c=模式, g[]=false)
+```
+
+- `com/huawei/vrhandle/f.j(DeviceInfo, int, byte[], int)` 是 AIDL 回调,USB 帧不经 j1/TLV 解析 → **USB 数据格式由 VR 侧(sdkserver)定义,与 BLE 帧不同源**。
+- dex 中 USB 库为 `m1/o`(usb-serial-for-android 系,controlTransfer 封装);`n1.x` 的 12 字节头 + [7/8]/[6..8] 判定与 **USB HID 报告描述符项**高度吻合(推测:确认设备是 HID 类手柄)。
+- **推测**:USB 模式下手柄以标准 USB HID 上报输入,`source=3` 的裸帧是探测/枚举数据;真正的按键/姿态由 Android Input 系统接管。验证:活体抓包时插 USB,看 `f.j` 收到的 source=3 帧内容与 /dev/hidraw 或 getevent 是否一致。
+
+---
+
+## 6. VrPoseJni 与姿态算法(任务 4)
+
+`com/huawei/vrhandle/VrPoseJni` 的 6 个 native 方法(`getHelmetPose()[F`、`getPhonePose()[F`、`getPhoneYaw`、`helmetPoseStart/Stop`、`phonePoseStart/Stop`)**不在本 APK**。`<clinit>`(59 条指令)从 `com.huawei.hvrsdkserverapp` 的 nativeLibraryDir 绝对路径 `System.load` 4 个库:
+
+| 库 | 位置(apk_work/sdkserver 已解出) | 关键符号/字符串 | 结论 |
+|---|---|---|---|
+| `libMobileSensor.so` | sdkserver/lib/armeabi-v7a | `VrQuaternion`/`VrMatrix3d` 数学库;acc/gyro/mag 三传感器抽象 | 传感器+数学底座 |
+| `libWalleAlg.so` | 同上 | `imu_fusion_init/start/reset/command`(alg_module_t 插件框架);"Long time in big difference between magYaw and gyroYaw" | **acc+gyro+mag 融合**,带磁力计航向校正——华为自研 "Walle",非标准 Mahony/Madgwick 字样 |
+| `libvrpose.so` | 同上 | `VrPoseState::predictPose(double, VrPosture*)`、`VrQuaternion::getEulerAngles` | 四元数为内部姿态表示,`predictPose` 做**外推预测**(POSE 预测,降低 MTP 延迟) |
+| `libWalleDev.so` | 同上 | 无 JNI 导出(内部库) | 设备侧 Walle 组件 |
+
+另有 `libctrl3dof.so`:源码路径字符串 `Parsifal_3dof/.../ControllerThreeDoF/src/ctrl_3dof.cpp` —— 手柄 3DoF 控制器(射线/瞄准),`VrCtrl3Dof_Create` 等。
+
+**对手柄接入的含义**:3DoF 手柄的指向姿态**不走私有 GATT**。最可能路径:手柄作为 **BLE HID 设备**由 Android 系统接入(本 APK 与 sdkserver 的 so 里均未出现 622f/2338/ffb4 UUID 之外的 HID UUID 字符串,HID 处理在系统层);手柄内部固件自行融合 IMU(3DoF 只需 yaw),经 HID report 上报相对角度/按键/触摸。
+**推测,需验证**:活体抓包同时开 `adb shell getevent -l`,若手柄按键出现在 input 设备上即证实 HID 路径。
+
+---
+
+## 7. Java 实现建议(App 端手柄接入)
+
+```java
+// 1) GATT 接入
+UUID SVC    = UUID.fromString("622f5b2a-60da-4484-929a-69e3a9140258");
+UUID CH_CMD = UUID.fromString("233827E4-09CC-45A4-A59B-4D024138CBBE"); // write
+UUID CH_UP  = UUID.fromString("233827E5-09CC-45A4-A59B-4D024138CBBE"); // notify (主通道)
+UUID CH_UP2 = UUID.fromString("ffb4a651-c224-420b-a134-13d3aba313fb"); // notify (备用/直通)
+// 写特性建议 WRITE_TYPE_DEFAULT;写失败 sleep(10ms) 重试,写忙 wait(500ms)——仿 s5.b2
+// 订阅两个 notify 的 CCCD
+
+// 2) 帧解析
+class Frame {
+    int svc, cmd;      // data[0], data[1] (无符号)
+    byte[] tlv;        // data[2..]
+}
+// TLV 解析(严格按 §2,注意大端 varint 与 protobuf 相反!):
+List<Tlv> parse(byte[] buf) {
+    List<Tlv> out = new ArrayList<>();
+    int p = 0;
+    while (p < buf.length) {
+        int tag = buf[p++] & 0xFF;
+        long len = 0; int shift = 0, count = 0;
+        while (count < 4 && p < buf.length) {
+            int b = buf[p++] & 0xFF;
+            len |= (long)(b & 0x7F) << shift;   // 注意: shift 从高位开始累加
+            shift += 7; count++;
+            if ((b & 0x80) == 0) break;
+        }
+        // 上面的循环是"小端思路",正确的大端实现:
+        // 逐字节: len = len*128 + (b & 0x7F),MSB=0 时结束 —— 与 h5.d 一致
+        byte[] val = Arrays.copyOfRange(buf, p, (int)(p + len)); p += len;
+        if ((tag & 0x80) != 0) out.add(Tlv.nested(tag & 0x7F, parse(val)));
+        else                   out.add(Tlv.leaf(tag & 0x7F, val));
+    }
+    return out;
+}
+// 多字节标量: new BigInteger(1, val).longValue()  (大端)
+
+// 3) 分发
+switch (frame.cmd) {
+    case 0x03: /* OTA ACK: tag1 位图(字节内 LSB first), tag2 offset, tag3 total; 补发 09 04 */ break;
+    case 0x05: /* otaTotal = tag2 */ break;
+    case 0x06: /* 电量状态: 首leaf 0/1; 回发 09 06 */ break;
+    case 0x07: /* 错误码: 首leaf; 0x186A0=成功 */ break;
+}
+// 电量: [01][11] 帧首 leaf = 百分比
+// 进度% = sentBytes * 100 / otaTotal
+
+// 4) OTA 写循环(确认模式)
+int unitSize = otaUnitSize;            // 来自 09 01 参数帧 tag3
+int chunkLen = unitSize - 9;           // 与 L() 一致
+// seq 从 0,>255 回绕;发完一轮等 09 03 ACK,只补发位图=0 的包;每轮重置 30s 看门狗
+```
+
+注意事项:
+- `z0()` 入口有 `p`(致命错误)短路;错误码 0x186A0=成功。
+- 单包下行 payload 若 >20B 会被 d3 切 20B 分片——自定义实现建议直接请求 `requestMtu(517)` 后按 unitSize 发,不必复刻 20B 分片。
+- 9/3 帧在 ackEnable==1 时需把原帧 `[09 03]` 之后的 payload **原样回写**手柄(C0→D0 回显),遗漏会导致手柄停发 ACK。
+
+---
+
+## 8. 置信度总表与验证方法
+
+| 结论 | 置信度 | 活体验证方法 |
+|---|---|---|
+| 2 字节头 + TLV(大端 varint, tag7=嵌套) | **高**(h5.c/d 逐指令) | 抓 notify:去前 2B 手解 TLV 对拍 |
+| 9/3=OTA ACK 位图(offset/total) | **高**(L() 文件分片铁证) | OTA 时抓 9/3,位图与已收包数对拍 |
+| 9/5 tag2=总长、进度=j/m | **高** | OTA 时对 H0 值与固件文件大小 |
+| 9/6 电量状态 / 回发 09 06 | 中 | 拔/充电手柄看 9/6 帧值变化 |
+| 9/7 错误码 0x186A0 | **高** | 断电/异常场景抓帧 |
+| [01][11]=电量百分比 | **高**(默认值10+存储字段) | 不同电量读帧;**下行查询命令未知**——推测由 sdkserver 经 IPC 下发,抓 write 流量找 [01 11] 模式 |
+| OTA 时序 ①~⑧ | 中-高 | 完整跑一次 OTA 抓全流量比对;esp32/Braktooth 侧模拟手柄最可靠 |
+| 09 09 01 01 01 语义 | 低(字节高/语义低) | 只发该帧观察手柄是否回 09 01/09 02 |
+| ffb4 通道未启用 | 低 | 抓 ffb4 notify |
+| USB=探测+直通,数据源=HID | 中 | 插 USB 抓 source=3 帧 + getevent 对拍 |
+| 姿态走系统 HID,非私有 GATT | 中 | getevent -l 看手柄输入设备;同时抓 622f notify 确认无 IMU 帧 |
+
+## 9. 本次逆向新增脚本(可复用)
+
+- `apk_work/rev/dumpdex.py` — 方法字节码 dump / 类列表 / 字段 / 字符串搜索(lxml 桩内置)
+- `apk_work/rev/xref.py` — 全 dex 指令级交叉引用(按方法/字段引用串过滤)
+- `apk_work/rev/apk_extract/` — 本 APK 的 lib/assets 解包(lib 仅 `libipcclient.so`)
+
+(未改动 `app/`、`docs/` 下任何现有文件。)

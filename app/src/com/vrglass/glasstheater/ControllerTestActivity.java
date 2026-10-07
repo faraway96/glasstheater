@@ -14,7 +14,7 @@ import android.widget.Toast;
  * 内容:5 键沿状态+计数、姿态角、90° 校准迷你向导、轴向预设循环。
  */
 public class ControllerTestActivity extends Activity {
-    /** 显示顺序(与眼镜测试页一致):Home/返回/音量+/音量−/触摸板 */
+    /** 显示顺序(与眼镜测试页一致):Home/返回/音量+/音量−/扳机 */
     private static final int[] ROW_BITS = {4, 5, 3, 2, 0};
     private static final int[] ROW_STATE = {
             R.id.st_home, R.id.st_back, R.id.st_volup, R.id.st_voldn, R.id.st_pad};

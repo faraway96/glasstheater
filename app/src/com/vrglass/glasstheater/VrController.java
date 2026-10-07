@@ -12,7 +12,10 @@ import android.bluetooth.BluetoothProfile;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanResult;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Handler;
@@ -38,6 +41,17 @@ public class VrController {
             UUID.fromString("ffb4a651-c224-420b-a134-13d3aba313fb");
     private static final UUID UUID_CCCD =
             UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+    /* HID over GATT(1812):触摸板 x/y 走这里(二阶段)。Report Map 描述报告格式 */
+    private static final UUID UUID_HID_SVC =
+            UUID.fromString("00001812-0000-1000-8000-00805f9b34fb");
+    private static final UUID UUID_REPORT_MAP =
+            UUID.fromString("00002a4b-0000-1000-8000-00805f9b34fb");
+    private static final UUID UUID_HID_INFO =
+            UUID.fromString("00002a4a-0000-1000-8000-00805f9b34fb");
+    private static final UUID UUID_PROTO_MODE =
+            UUID.fromString("00002a4e-0000-1000-8000-00805f9b34fb");
+    private static final UUID UUID_REPORT =
+            UUID.fromString("00002a4d-0000-1000-8000-00805f9b34fb");
 
     /** gyro 原始值→rad/s:量程未活体钉死,按同系列 ±2000dps 满量程 int16 取 2000/32768
      *  (挥动 ±1300 ≈ 79dps,与抓包观感吻合);可经 90° 校准向导实测修正(SharedPreferences 持久化)。 */
@@ -71,6 +85,21 @@ public class VrController {
     private int mPrevKeys = -1;           // -1=尚未收到首帧(不做沿检测)
     private long mPrevTs;                 // u32 10µs tick
     private final float[] mQuat = new float[4];
+    /* HID 探测/订阅状态 */
+    private final java.util.ArrayDeque<BluetoothGattCharacteristic> mHidNotifyQ =
+            new java.util.ArrayDeque<BluetoothGattCharacteristic>();
+    private long mLastHidLog;             // HID 报告日志节流(触摸会刷屏)
+    private boolean mBondRequested;       // createBond 每次连接只发一次
+    private int mLastProbe;               // 探针:上次帧[1]/[14..15]/keys 快照
+    private long mLastProbeLog;
+
+    /* 启动静态零偏自动扣除:连接后前 ~1.5s 采样陀螺均值作为零偏,之后扣除 */
+    private static final int BIAS_FRAMES = 150;
+    private static final float BIAS_MOVE_LSB = 120f;   // 原始计数总幅度超此=被移动,重启采样
+    private float mBiasGx, mBiasGy, mBiasGz;
+    private float mBiasSx, mBiasSy, mBiasSz;
+    private int mBiasN;
+    private boolean mBiasDone;
 
     /** 断线自动重连:2s 后重启扫描 */
     private final Runnable mRescan = new Runnable() {
@@ -81,6 +110,7 @@ public class VrController {
         @Override public void run() {
             if (mStarted && !mConnected && mScanner != null) {
                 stopScanQuiet();
+                if (connectBonded()) return;   // 扫不到(配对后不广播)→ 直连兜底
                 state("未发现手柄(唤醒手柄后重试)");
             }
         }
@@ -96,6 +126,10 @@ public class VrController {
         BluetoothManager bm = (BluetoothManager) app.getSystemService(Context.BLUETOOTH_SERVICE);
         if (bm != null) mAdapter = bm.getAdapter();
         if (mAdapter != null) mScanner = mAdapter.getBluetoothLeScanner();
+        try {   // 配对完成广播(触摸板 HID 需要加密链路)
+            IntentFilter bf = new IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+            app.registerReceiver(mBondRc, bf);
+        } catch (Exception ignored) { }
     }
 
     /* ---------------- 公共 API(静态) ---------------- */
@@ -182,8 +216,57 @@ public class VrController {
             state("手柄已连接");
             return;  // 已有连接(切换 Listener 场景),不动 GATT
         }
+        if (connectBonded()) return;   // 已系统配对:直连(配对后手柄常不广播)
         startScan("扫描手柄中…");
     }
+
+    /** 本机手柄 MAC(docs 钉死);bonded 匹配优先按地址(名字可能取不到) */
+    private static final String HANDLE_MAC = "E6:F6:E7:4C:4C:A4";
+
+    /** 已系统配对的手柄直接连(强制 LE 传输)。autoConnect=true:bonded 重连栈会自动加密链路
+     *  (direct 连接不加密,三星栈对明文链路的 HID 订阅抛 BLUETOOTH_PRIVILEGED) */
+    private boolean connectBonded() {
+        try {
+            java.util.Set<BluetoothDevice> bonded = mAdapter.getBondedDevices();
+            int nMatch = 0;
+            if (bonded != null) {
+                for (BluetoothDevice d : bonded) {
+                    String n = d.getName();
+                    String low = n == null ? "" : n.toLowerCase();
+                    log("bonded: " + d.getAddress() + " name=" + n
+                            + " state=" + d.getBondState());
+                    boolean nameHit = low.contains("cf20") || low.contains("controller")
+                            || low.contains("huawei") || (n != null && n.contains("华为"));
+                    boolean macHit = HANDLE_MAC.equalsIgnoreCase(d.getAddress());
+                    if (nameHit || macHit) {
+                        nMatch++;
+                        mConnecting = true;
+                        state("已配对手柄 " + (n != null ? n : d.getAddress()) + ",直连中…");
+                        log("直连已配对手柄 " + d.getAddress() + "(autoConnect 自动加密)");
+                        mGatt = d.connectGatt(mApp, true, mGattCb, BluetoothDevice.TRANSPORT_LE);
+                        mMain.removeCallbacks(mDirectWatchdog);
+                        mMain.postDelayed(mDirectWatchdog, 40_000);
+                        return true;
+                    }
+                }
+            }
+            log("bonded 直连: 集合=" + (bonded == null ? "null" : bonded.size()) + " 匹配=" + nMatch);
+        } catch (Exception e) {
+            log("直连异常: " + e);
+        }
+        return false;
+    }
+
+    /** autoConnect 直连没有超时:40s 未连上转扫描 */
+    private final Runnable mDirectWatchdog = new Runnable() {
+        @Override public void run() {
+            if (mStarted && mConnecting && !mConnected) {
+                mConnecting = false;
+                state("直连超时,转扫描…");
+                startScan("扫描手柄中…");
+            }
+        }
+    };
 
     private void startScan(String msg) {
         if (mScanner == null || !mStarted) return;
@@ -216,7 +299,133 @@ public class VrController {
         mConnected = false;
         mPrevKeys = -1;
         mPrevTs = 0;
+        resetBias();
         mSolver.reset();
+    }
+
+    private void resetBias() {
+        mBiasGx = 0; mBiasGy = 0; mBiasGz = 0;
+        mBiasSx = 0; mBiasSy = 0; mBiasSz = 0;
+        mBiasN = 0;
+        mBiasDone = false;
+    }
+
+    /* ---------------- HID(1812) 二阶段:触摸板 x/y ---------------- */
+
+    /** 枚举 HID 特征 → 串行订阅 Report 通知 → 读 Report Map(读取被拒则发起配对) */
+    private void exploreHid(BluetoothGatt g) {
+        try {
+            BluetoothGattService svc = g.getService(UUID_HID_SVC);
+            if (svc == null) { log("无 HID(1812) 服务"); return; }
+            for (BluetoothGattCharacteristic c : svc.getCharacteristics()) {
+                StringBuilder ds = new StringBuilder();
+                for (BluetoothGattDescriptor d : c.getDescriptors()) {
+                    ds.append(UUID_CCCD.equals(d.getUuid()) ? " CCCD"
+                            : " d:" + shortUuid(d.getUuid()));
+                }
+                log("HID CHR " + shortUuid(c.getUuid()) + " prop=" + c.getProperties() + ds);
+            }
+            mHidNotifyQ.clear();
+            for (BluetoothGattCharacteristic c : svc.getCharacteristics()) {
+                if ((c.getProperties() & BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+                        && c.getDescriptor(UUID_CCCD) != null) {
+                    mHidNotifyQ.addLast(c);
+                }
+            }
+            enableNextHidNotify(g);
+            readHidChar(g, svc, UUID_REPORT_MAP);
+            readHidChar(g, svc, UUID_HID_INFO);
+        } catch (SecurityException se) {
+            log("HID 访问被系统拒绝: " + se.getMessage());
+            requestBondOnce();
+        } catch (Exception e) {
+            log("HID 探测异常: " + e);
+        }
+    }
+
+    private void readHidChar(BluetoothGatt g, BluetoothGattService svc, UUID uuid) {
+        try {
+            BluetoothGattCharacteristic c = svc.getCharacteristic(uuid);
+            if (c != null && (c.getProperties()
+                    & BluetoothGattCharacteristic.PROPERTY_READ) != 0) {
+                g.readCharacteristic(c);
+            }
+        } catch (SecurityException se) {
+            log("读 " + shortUuid(uuid) + " 被拒(需加密链路)");
+            requestBondOnce();
+        } catch (Exception e) {
+            log("读 " + shortUuid(uuid) + " 异常: " + e);
+        }
+    }
+
+    /** HID 特征要求加密/认证链路:发起系统配对(用户确认后重连即加密) */
+    private void requestBondOnce() {
+        if (mBondRequested) return;
+        mBondRequested = true;
+        try {
+            BluetoothGatt g = mGatt;
+            if (g == null) return;
+            BluetoothDevice d = g.getDevice();
+            if (d.getBondState() == BluetoothDevice.BOND_NONE) {
+                log("发起系统配对 createBond,请在手机弹窗中确认…");
+                state("触摸板需要配对(请在弹窗中确认)");
+                d.createBond();
+            }
+        } catch (Exception e) {
+            log("createBond 失败: " + e);
+        }
+    }
+
+    /** 配对完成 → 重连 GATT 获得加密链路 */
+    private final BroadcastReceiver mBondRc = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            BluetoothDevice d = i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+            int st = i.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1);
+            if (d == null || st != BluetoothDevice.BOND_BONDED) return;
+            log("配对完成 " + d.getAddress() + ",重连以获得加密链路…");
+            mMain.postDelayed(new Runnable() {
+                @Override public void run() {
+                    BluetoothGatt g = mGatt;
+                    if (g != null && g.getDevice().getAddress().equals(d.getAddress())) {
+                        try { g.disconnect(); } catch (Exception ignored) { }
+                        try { g.close(); } catch (Exception ignored) { }
+                        mGatt = null;
+                        mConnected = false;
+                    }
+                    if (mStarted) connectBonded();
+                }
+            }, 800);
+        }
+    };
+
+    /** 串行开启下一个 HID Report 通知(GATT 操作不可并发) */
+    private void enableNextHidNotify(BluetoothGatt g) {
+        BluetoothGattCharacteristic c = mHidNotifyQ.pollFirst();
+        if (c == null) return;
+        try {
+            g.setCharacteristicNotification(c, true);
+            BluetoothGattDescriptor ccc = c.getDescriptor(UUID_CCCD);
+            if (ccc == null) { enableNextHidNotify(g); return; }
+            ccc.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+            if (!g.writeDescriptor(ccc)) {
+                log("HID CCCD 写失败 " + shortUuid(c.getUuid()));
+                enableNextHidNotify(g);
+            } else {
+                log("HID 订阅 " + shortUuid(c.getUuid()) + " …");
+            }
+        } catch (SecurityException se) {
+            // 三星栈对未加密链路的 HID 订阅直接抛权限异常 → 只能走系统配对解锁
+            log("HID 订阅被拒(需加密链路): " + se.getMessage());
+            requestBondOnce();
+        } catch (Exception e) {
+            log("HID 订阅异常: " + e);
+            enableNextHidNotify(g);
+        }
+    }
+
+    private static String shortUuid(UUID u) {
+        String s = u.toString();
+        return s.length() >= 8 ? s.substring(0, 8) : s;
     }
 
     /* ---------------- 回调 ---------------- */
@@ -237,7 +446,11 @@ public class VrController {
                 mMain.removeCallbacks(mScanTimeout);
                 state("发现手柄 " + name + ",连接中…");
                 log("发现目标: " + name + " " + d.getAddress());
-                mGatt = d.connectGatt(mApp, false, mGattCb);
+                // 已配对设备用 autoConnect:bonded 重连栈自动加密链路(解锁 HID 1812)
+                boolean bonded = d.getBondState() == BluetoothDevice.BOND_BONDED;
+                mGatt = bonded
+                        ? d.connectGatt(mApp, true, mGattCb, BluetoothDevice.TRANSPORT_LE)
+                        : d.connectGatt(mApp, false, mGattCb);
             } catch (Exception e) {
                 mConnecting = false;
                 state("连接发起失败: " + e);
@@ -291,20 +504,57 @@ public class VrController {
 
         @Override public void onDescriptorWrite(BluetoothGatt g,
                 BluetoothGattDescriptor d, int st) {
-            if (!UUID_FFB4.equals(d.getCharacteristic().getUuid())) return;
-            if (st != 0) { state("CCCD 写失败 st=" + st); return; }
-            mConnected = true;
-            mPrevKeys = -1;
-            mPrevTs = 0;
-            mSolver.reset();
-            state("手柄已连接 ✓");
-            log("ffb4 订阅成功,数据流开始");
+            if (UUID_FFB4.equals(d.getCharacteristic().getUuid())) {
+                if (st != 0) { state("CCCD 写失败 st=" + st); return; }
+                mConnected = true;
+                mPrevKeys = -1;
+                mPrevTs = 0;
+                resetBias();
+                mSolver.reset();
+                state("手柄已连接 ✓");
+                log("ffb4 订阅成功,数据流开始");
+                exploreHid(g);   // 二阶段:探测 HID(1812),触摸板 x/y 走这里
+                return;
+            }
+            // HID Report 通知链:一个写完再开下一个
+            log("HID 订阅完成 " + shortUuid(d.getCharacteristic().getUuid()) + " st=" + st);
+            enableNextHidNotify(g);
+        }
+
+        @Override public void onCharacteristicRead(BluetoothGatt g,
+                BluetoothGattCharacteristic c, byte[] v, int st) {
+            if (v == null) return;
+            if (UUID_REPORT_MAP.equals(c.getUuid())) {
+                StringBuilder sb = new StringBuilder("ReportMap[").append(v.length).append("] ");
+                for (byte b : v) sb.append(String.format("%02x", b));
+                log(sb.toString());
+            } else if (UUID_HID_INFO.equals(c.getUuid())) {
+                log(String.format("HidInfo bcdHID=%x flags=%x len=%d",
+                        v.length > 1 ? ((v[1] & 0xFF) << 8) | (v[0] & 0xFF) : v[0],
+                        v.length > 2 ? v[2] : 0, v.length));
+            } else {
+                log("read " + shortUuid(c.getUuid()) + " st=" + st + " len=" + v.length);
+            }
         }
 
         @Override public void onCharacteristicChanged(BluetoothGatt g,
                 BluetoothGattCharacteristic c, byte[] value) {
             // targetSdk=33:框架只回调新签名重载,旧重载不会触发
-            if (value != null && UUID_FFB4.equals(c.getUuid())) onFrame(value);
+            if (value == null) return;
+            if (UUID_FFB4.equals(c.getUuid())) { onFrame(value); return; }
+            if (UUID_HID_SVC.equals(c.getService().getUuid())) {
+                // HID 报告(疑似触摸板 x/y):节流打日志,格式待 ReportMap 解析
+                long now = android.os.SystemClock.uptimeMillis();
+                if (now - mLastHidLog > 200) {
+                    mLastHidLog = now;
+                    StringBuilder sb = new StringBuilder("HID ")
+                            .append(shortUuid(c.getUuid())).append("[")
+                            .append(value.length).append("] ");
+                    for (int i = 0; i < value.length; i++)
+                        sb.append(String.format("%02x", value[i]));
+                    log(sb.toString());
+                }
+            }
         }
     };
 
@@ -313,6 +563,21 @@ public class VrController {
     private void onFrame(byte[] b) {
         if (b.length < 14) return;
         int keys = b[0] & 0xFF;
+
+        // 探针:帧[1]/[14..15] 变化时打日志(验证触摸板数据是否藏在 FFB4 里)
+        if (b.length >= 16) {
+            int probe = ((b[1] & 0xFF) << 24) | ((b[14] & 0xFF) << 16)
+                    | ((b[15] & 0xFF) << 8) | keys;
+            if (probe != mLastProbe) {
+                mLastProbe = probe;
+                long now = android.os.SystemClock.uptimeMillis();
+                if (now - mLastProbeLog > 1000) {   // 1s 节流:常态噪声不再刷屏
+                    mLastProbeLog = now;
+                    log(String.format("PROBE temp=%02x b14=%02x b15=%02x keys=%02x",
+                            b[1] & 0xFF, b[14] & 0xFF, b[15] & 0xFF, keys));
+                }
+            }
+        }
 
         // 按键上升/下降沿(bit0/2/3/4/5)
         if (mPrevKeys >= 0 && keys != mPrevKeys) {
@@ -348,6 +613,25 @@ public class VrController {
                       float mx = -ay, my = -ax, mz = -az; ax = mx; ay = my; az = mz; break; }
             default: break;
         }
+
+        // 启动静态零偏采样:原始计数幅度小=静止;采满 150 帧(~1.5s)得均值零偏
+        if (!mBiasDone) {
+            float rx = le16(b, 8), ry = le16(b, 10), rz = le16(b, 12);
+            if (Math.abs(rx) + Math.abs(ry) + Math.abs(rz) > BIAS_MOVE_LSB) {
+                mBiasN = 0; mBiasSx = 0; mBiasSy = 0; mBiasSz = 0;   // 被移动,重新采样
+            } else {
+                mBiasSx += gx; mBiasSy += gy; mBiasSz += gz;
+                mBiasN++;
+            }
+            if (mBiasN >= BIAS_FRAMES) {
+                mBiasGx = mBiasSx / mBiasN;
+                mBiasGy = mBiasSy / mBiasN;
+                mBiasGz = mBiasSz / mBiasN;
+                mBiasDone = true;
+                log("静态零偏自动扣除: (" + mBiasGx + "," + mBiasGy + "," + mBiasGz + ") rad/s");
+            }
+        }
+        gx -= mBiasGx; gy -= mBiasGy; gz -= mBiasGz;
 
         // dt 用帧内 BE u32 时间戳(10µs tick),u32 回绕安全
         long ts = 0;

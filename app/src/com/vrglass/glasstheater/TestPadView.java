@@ -15,8 +15,8 @@ import android.view.View;
 public class TestPadView extends View {
     public static final int S = 1600;
     private static final String[] BTN_NAMES =
-            {"触摸板", "(保留)", "音量−", "音量+", "Home", "返回"};  // 下标=帧内 bit
-    /** 显示顺序:Home / 返回 / 音量+ / 音量− / 触摸板 */
+            {"扳机", "(保留)", "音量−", "音量+", "Home", "返回"};  // 下标=帧内 bit;bit0 实体=扳机键
+    /** 显示顺序:Home / 返回 / 音量+ / 音量− / 扳机 */
     private static final int[] ROW_BITS = {4, 5, 3, 2, 0};
     private final RectF mExit = new RectF(820, 1240, 1460, 1440);    // 退出测试(右下)
     private final RectF mCalib = new RectF(140, 1240, 780, 1440);    // 量程校准(左下)
@@ -146,7 +146,7 @@ public class TestPadView extends View {
     private void drawContent(Canvas c) {
         long now = android.os.SystemClock.uptimeMillis();
         c.drawText("🧪 手柄测试", S / 2f, 170, mTitle);
-        c.drawText("指针移动=「滑动」可视化 · 触摸板 x/y 坐标不在 GATT 帧(二阶段 HID,未接入)",
+        c.drawText("指针移动=「滑动」可视化 · 触摸板仅出 x/y(二阶段 HID)· bit0=实体扳机",
                 S / 2f, 248, mHint);
 
         float y = 356;
@@ -174,8 +174,8 @@ public class TestPadView extends View {
         // 校准向导横幅
         if (mCalibState != 0) {
             mBanner.setColor(mCalibState == 4 ? 0xFFFF5252 : 0xFF40FF70);
-            String t = mCalibState == 1 ? "① 把任一条棱对准桌面边角 → 按触摸板"
-                    : mCalibState == 2 ? "② 沿桌面边缓慢转 90° → 到位按触摸板"
+            String t = mCalibState == 1 ? "① 把任一条棱对准桌面边角 → 按扳机"
+                    : mCalibState == 2 ? "② 沿桌面边缓慢转 90° → 到位按扳机"
                     : "Δ 偏差过大(>40°),未计入 · 再点「📐」重试";
             c.drawText(t, S / 2f, 320, mBanner);
         }

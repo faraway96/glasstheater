@@ -182,14 +182,14 @@ public class GlassService extends Service {
                 } else if (mTestPad != null && mTestPad.hitCalib(mPtrX, mPtrY)) {
                     mCalibStep = 1;                           // 进入校准向导
                     if (mTestPad != null) mTestPad.setCalib(1);
-                    toast("把任一条棱对准桌面边角,按触摸板开始");
+                    toast("把任一条棱对准桌面边角,按扳机开始");
                 } else if (mTestPad != null && mTestPad.hitAxis(mPtrX, mPtrY)) {
                     VrController.AXIS_PRESET = (VrController.AXIS_PRESET + 1) % 6;
                     VrController.resetAttitude();             // 轴向变了,姿态作废重初始化
                     pushPose();
                     toast("轴向预设 → " + VrController.AXIS_PRESET);
                 } else if (mTestPad != null && mTestPad.hitExit(mPtrX, mPtrY)) {
-                    exitTest();                               // 指针命中「退出测试」+触摸板
+                    exitTest();                               // 指针命中「退出测试」+扳机
                 } else {
                     pushPose();                               // 立即刷新按下态
                 }
@@ -199,7 +199,7 @@ public class GlassService extends Service {
         } else {
             if (bit == 0 && mStandby != null && mStandby.hitTest(mPtrX, mPtrY)) {
                 mStandby.flashButton();
-                enterTest();                      // 指针命中「🧪 测试」+触摸板
+                enterTest();                      // 指针命中「🧪 测试」+扳机
             }
         }
     }
@@ -269,7 +269,7 @@ public class GlassService extends Service {
         mStandby.setInfo(new String[]{
                 "GlassTheater 待机中",
                 "🎮 手柄: " + mVrState,
-                c ? "指向「🧪 测试」按钮,触摸板确认" : "等待手柄连接…",
+                c ? "指向「🧪 测试」按钮,扳机确认" : "等待手柄连接…",
                 "display " + mGlassId + " · SBS-B"});
     }
 

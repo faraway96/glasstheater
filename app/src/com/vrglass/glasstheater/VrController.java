@@ -59,9 +59,8 @@ public class VrController {
     /** 指针来源:0=3DoF 指向投影(默认,指哪打哪),1=触摸板拖动(测试页可切) */
     public static volatile int POINTER_SRC = 0;
 
-    /** 姿态预测外推时长(ms):用当前陀螺角速度把四元数前推,抵消 BLE/渲染链路延迟。
-     *  0=关;建议 0..100 间调节,过大会超调(手停十字滑)。 */
-    public static volatile int PREDICT_MS = 45;
+    /** (遗留旋钮)倾斜解无积分源,预测无作用;字段保留兼容测试页按钮 */
+    public static volatile int PREDICT_MS = 0;
 
     private static volatile int sBattery = -1;   // 电量%(帧[17];-1=未知)
 
@@ -88,7 +87,11 @@ public class VrController {
 
     private final Context mApp;
     private final Handler mMain = new Handler(Looper.getMainLooper());
-    private final AttitudeSolver mSolver = new AttitudeSolver();
+    /* 倾斜姿态解(加计绝对, 无积分零漂): FFB4 无陀螺源, [8..13] 实为磁力计(受扰不可靠) */
+    private static final float TILT_ALPHA = 0.25f;   // 加计低通系数
+    private float mTiltPitch, mTiltRoll;             // 绝对倾斜(度, 平滑后)
+    private float mPitch0, mRoll0;                   // 回正参考
+    private boolean mTiltInit;
     private BluetoothAdapter mAdapter;
     private BluetoothLeScanner mScanner;
     private BluetoothGatt mGatt;
@@ -171,16 +174,16 @@ public class VrController {
 
     private static final String PREFS = "vrctrl";
 
-    /** 指针回正:当前手柄朝向定义为正前方(qRel 参考系重置) */
+    /** 指针回正:当前倾斜角定义为指针画面中心 */
     public static void recenter() {
         VrController i = sInst;
-        if (i != null) i.mSolver.recenter();
+        if (i != null) { i.mPitch0 = i.mTiltPitch; i.mRoll0 = i.mTiltRoll; }
     }
 
-    /** 姿态重置(轴向预设切换后调用;下一帧自动从重力重初始化并回正) */
+    /** 姿态重置(轴向预设切换后调用;倾斜参考归零,下一帧重新平滑) */
     public static void resetAttitude() {
         VrController i = sInst;
-        if (i != null) i.mSolver.reset();
+        if (i != null) { i.mPitch0 = 0; i.mRoll0 = 0; }
     }
 
     /** 90° 校准向导回调:按实测 Δ 折算量程修正系数,立即生效并持久化 */
@@ -257,7 +260,6 @@ public class VrController {
         mPrevTs = 0;
         resetTouch();
         resetBias();
-        mSolver.reset();
     }
 
     private void resetTouch() {
@@ -353,7 +355,6 @@ public class VrController {
                 mPrevTs = 0;
                 resetTouch();
                 resetBias();
-                mSolver.reset();
                 state("手柄已连接 ✓");
                 log("ffb4 订阅成功,数据流开始");
                 return;
@@ -371,7 +372,7 @@ public class VrController {
     /* ---------------- 帧解析(100Hz,Binder 线程) ---------------- */
 
     /** 原始帧日志开关(已定案: [15]=触点X [16]=触点Y, 默认关) */
-    public static volatile boolean LOG_RAW = false;
+    public static volatile boolean LOG_RAW = true;   // 临时: 姿态诊断抓包, 定位后关闭
     /** 标定日志开关(90° 翻转/快甩参数标定用, 平时关) */
     public static volatile boolean CAL_LOG = false;
     private static int mRawSeq = 0;
@@ -490,48 +491,47 @@ public class VrController {
 
         // dt 用系统时钟毫秒(帧内 [16..19] 已确证非时间戳: 触X/电量/帧计数)
         long nowMs = android.os.SystemClock.uptimeMillis();
+        // 倾斜姿态解(加计绝对, 无积分): roll=atan2(ax,-ay) 右倾+, pitch=atan2(-az,hypot) 抬头+
+        float an = (float) Math.sqrt(ax * ax + ay * ay + az * az);
+        if (an > 0.2f) {
+            float axn = ax / an, ayn = ay / an, azn = az / an;
+            float roll = (float) Math.toDegrees(Math.atan2(axn, -ayn));
+            float pitch = (float) Math.toDegrees(-Math.atan2(azn,
+                    (float) Math.sqrt(axn * axn + ayn * ayn)));
+            if (!mTiltInit) {
+                mTiltPitch = pitch;
+                mTiltRoll = roll;
+                mPitch0 = pitch;
+                mRoll0 = roll;
+                mTiltInit = true;
+            } else {
+                mTiltPitch += TILT_ALPHA * (pitch - mTiltPitch);
+                mTiltRoll += TILT_ALPHA * (roll - mTiltRoll);
+            }
+        }
         if (mPrevTs == 0) {
-            // 首帧:先用重力初始化姿态,并把当前握姿定为正前方
+            // 首帧:确立回正参考
             mPrevTs = nowMs;
-            mSolver.update(0, 0, 0, ax, ay, az, 0, 0, 0, 0.001f);
-            mSolver.recenter();
-            mSolver.getPose(mQuat);
-            notifyPredicted(gx, gy, gz);
+            notifyPose(new float[]{0, 0, 0, 1});
             return;
         }
-        float dt = (nowMs - mPrevTs) * 1e-3f;
+        float dtMs = nowMs - mPrevTs;
         mPrevTs = nowMs;
-        if (dt <= 0f || dt > 0.1f) dt = 0.0101f;  // 丢帧兜底,不喂野 dt
+        if (dtMs < 8f) return;   // <8ms 无新信息(触摸沿等已即时回调)
 
-        mSolver.update(gx, gy, gz, ax, ay, az, 0, 0, 0, dt);
-        mSolver.getPose(mQuat);
-        notifyPredicted(gx, gy, gz);
+        notifyPose(new float[]{0, 0, 0, 1});   // 姿态经 getTilt 静态快照传递
     }
 
-    /** 姿态预测通知:q_pred = q ⊗ dq(体轴小角度外推,右乘),仅用于显示不回写求解器 */
-    private void notifyPredicted(float gx, float gy, float gz) {
-        if (PREDICT_MS <= 0) {
-            notifyPose(new float[]{mQuat[0], mQuat[1], mQuat[2], mQuat[3]});
-            return;
+    /** 倾斜姿态快照: out2 = {pitch(抬头+), roll(右倾+)} 相对回正, 单位度 */
+    public static void getTilt(float[] out2) {
+        VrController i = sInst;
+        if (i != null) {
+            out2[0] = i.mTiltPitch - i.mPitch0;
+            out2[1] = i.mTiltRoll - i.mRoll0;
+        } else {
+            out2[0] = 0;
+            out2[1] = 0;
         }
-        float pd = PREDICT_MS * 0.001f;
-        float nx = 0.5f * gx * pd;      // 小角度近似: 轴向量 = θ/2
-        float ny = 0.5f * gy * pd;
-        float nz = 0.5f * gz * pd;
-        float inv = (float) (1.0 / Math.sqrt(nx * nx + ny * ny + nz * nz + 1f));
-        float[] dq = new float[]{nx * inv, ny * inv, nz * inv, inv};
-        float[] qp = quatMul(mQuat, dq);
-        notifyPose(qp);
-    }
-
-    /** 哈密顿积 (x,y,z,w) */
-    private static float[] quatMul(float[] a, float[] b) {
-        return new float[]{
-                a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-                a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-                a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-                a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]
-        };
     }
 
     private static short le16(byte[] b, int off) {

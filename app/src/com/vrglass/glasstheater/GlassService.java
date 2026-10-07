@@ -183,26 +183,22 @@ public class GlassService extends Service {
     /** 姿态→内容坐标指针:指向投影模型。回调四元数即 qRel(相对最近一次回正),
      *  v = R(qRel)·(0,0,-1) 为指向单位向量,透视投影 px=800+(vx/−vz)·K,py=800−(vy/−vz)·K */
     private void handlePose(float[] q) {
-        float x = q[0], y = q[1], z = q[2], w = q[3];
-        float vx = -2f * (x * z + w * y);          // 指向向量(体前向 = -z)
-        float vy = -2f * (y * z - w * x);
-        float vz = -(1f - 2f * (x * x + y * y));   // 居中时 ≈ -1
+        // 倾斜解(加计绝对, 零漂移): FFB4 无陀螺源, 指针由俯仰/横滚驱动
+        float[] t = new float[2];
+        VrController.getTilt(t);
         float sx = PTR_INVERT_X != 0 ? -1f : 1f;
         float sy = PTR_INVERT_Y != 0 ? -1f : 1f;
-        // 线性指向映射: 每度 PTR_K px, 均匀跟手(tan 曲线中心迟钝已弃用)
-        float yawDeg = (float) Math.toDegrees(Math.atan2(vx, -vz));
-        float pitchDeg = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, vy))));
+        float pitchDeg = t[0] * sy;    // 抬头+
+        float rollDeg = t[1] * sx;     // 右倾+
         long nowMs = android.os.SystemClock.uptimeMillis();
-        float rawFx = S / 2f + yawDeg * sx * PTR_K;
-        float rawFy = S / 2f - pitchDeg * sy * PTR_K;
+        float rawFx = S / 2f + rollDeg * PTR_K;
+        float rawFy = S / 2f - pitchDeg * PTR_K;
         mPtrFx = clampf(mEuroX.filter(rawFx, nowMs), 120, S - 120);   // One Euro: 静稳+动态跟手
         mPtrFy = clampf(mEuroY.filter(rawFy, nowMs), 120, S - 120);
         // 欧拉角(测试页显示,相对回正参考)
-        mYaw = yawDeg;
+        mYaw = 0;                      // 无角速度源,偏航不可观
         mPitch = pitchDeg;
-        float ry = 2f * (x * y + w * z);
-        mRoll = (float) Math.toDegrees(Math.atan2(ry,
-                (float) Math.sqrt(Math.max(1e-6f, 1f - ry * ry))));
+        mRoll = rollDeg;
         mPoseN++;
         long now = android.os.SystemClock.uptimeMillis();
         if (now - mLastPoseMs < 16) return;   // ~60Hz 节流

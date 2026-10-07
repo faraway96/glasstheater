@@ -52,6 +52,32 @@ public class GlassPlayActivity extends Activity {
     private AudioDeviceInfo mGlassAudio;
     private boolean mFinished;
 
+    /* ---- V3: VR 手柄(3DoF)---- */
+    private TextView mVrCtrl;
+    private boolean mPanelOn = true;
+
+    /** 手柄回调(VrController 已保证主线程);按键取按下沿 */
+    private final VrController.Listener mVrListener = new VrController.Listener() {
+        @Override public void onButton(int bit, boolean down) {
+            if (!down) return;
+            switch (bit) {
+                case 4: toggle(); break;                   // Home=播放/暂停
+                case 3: mAudio.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI); break;
+                case 2: mAudio.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI); break;
+                case 5: finish(); break;                   // 返回=退出播放
+                case 0: togglePanel(); break;              // 触摸板=面板显隐
+            }
+        }
+        @Override public void onPose(float[] quat) { }     // 播放页暂不消费手柄姿态
+        @Override public void onState(String s) {
+            boolean c = VrController.isConnected();
+            mVrCtrl.setText((c ? "🎮 手柄已连接 | " : "🎮 ") + s);
+            mVrCtrl.setTextColor(c ? 0xff9dff9d : 0xffff9d3f);
+        }
+    };
+
     /* ---- V2: 3DoF 头动巨幕 ---- */
     private static final String ACT_USB_PERM = "com.vrglass.glasstheater.USB_PERM";
     private ImuReader mImu;
@@ -143,6 +169,7 @@ public class GlassPlayActivity extends Activity {
         mDur = (TextView) findViewById(R.id.dur);
         mInfo = (TextView) findViewById(R.id.info);
         mToggle = (Button) findViewById(R.id.toggle);
+        mVrCtrl = (TextView) findViewById(R.id.vrctrl);
 
         mTitle.setText(currentTitle());
         mTitle.setSelected(true);
@@ -211,6 +238,8 @@ public class GlassPlayActivity extends Activity {
         registerReceiver(mUsbDetach, new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED));
         registerReceiver(mUsbPerm, new IntentFilter(ACT_USB_PERM));
         mDm.registerDisplayListener(mDispListener, null);
+
+        VrController.start(this, mVrListener);  // V3: 手柄扫描+自动连接(已连则只换 Listener)
 
         initSession();
 
@@ -482,6 +511,14 @@ public class GlassPlayActivity extends Activity {
         }
     }
 
+    /* ---- V3: 手柄——触摸板切换手机端控制面板 ---- */
+    private void togglePanel() {
+        mPanelOn = !mPanelOn;
+        View p = findViewById(R.id.panel);
+        if (p != null) p.setVisibility(mPanelOn ? View.VISIBLE : View.GONE);
+        toast(mPanelOn ? "控制面板:显示" : "控制面板:隐藏(触摸板恢复)");
+    }
+
     private void fail(String msg) {
         toast("播放失败: " + msg);
         mInfo.setText(msg);
@@ -530,6 +567,7 @@ public class GlassPlayActivity extends Activity {
         GlassService.sPlaying = false;
         mFinished = true;
         stopImu();
+        VrController.stop();
         mHandler.removeCallbacks(mPoll);
         unregisterReceiver(mUsbDetach);
         unregisterReceiver(mUsbPerm);

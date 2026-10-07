@@ -12,6 +12,7 @@ import android.view.Display;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -71,6 +72,9 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(MainActivity.this, BleScanActivity.class));
             }
         });
+        findViewById(R.id.vrctrl).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleVrCtrl(); }
+        });
         findViewById(R.id.mirror).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 startActivity(new Intent(MainActivity.this, MirrorActivity.class));
@@ -118,6 +122,33 @@ public class MainActivity extends Activity {
             @Override public void onDisplayRemoved(int id) { updateStatus(); }
             @Override public void onDisplayChanged(int id) { updateStatus(); }
         }, null);
+    }
+
+    /** V3: 手柄连接开关(扫描+自动连接,状态走 toast) */
+    private boolean mVrOn;
+    private void toggleVrCtrl() {
+        if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN)
+                != PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_SCAN,
+                    Manifest.permission.BLUETOOTH_CONNECT}, 2);
+        }
+        mVrOn = !mVrOn;
+        Button b = (Button) findViewById(R.id.vrctrl);
+        if (mVrOn) {
+            VrController.start(this, new VrController.Listener() {
+                @Override public void onButton(int bit, boolean down) { }
+                @Override public void onPose(float[] quat) { }
+                @Override public void onState(String s) {
+                    Toast.makeText(MainActivity.this, "手柄: " + s, Toast.LENGTH_SHORT).show();
+                }
+            });
+            b.setText("🎮 手柄断开");
+        } else {
+            VrController.stop();
+            b.setText("🎮 手柄连接(3DoF 按键+姿态)");
+        }
     }
 
     @Override

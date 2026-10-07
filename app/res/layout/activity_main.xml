@@ -99,5 +99,12 @@
             android:layout_height="wrap_content"
             android:text="🎮 手柄扫描(GATT 探测)"/>
 
+        <Button
+            android:id="@+id/vrctrl"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="🎮 手柄连接(3DoF 按键+姿态)"/>
+
 </LinearLayout>
 </ScrollView>

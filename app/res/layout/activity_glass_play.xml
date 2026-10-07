@@ -30,6 +30,22 @@
             android:text="退出"/>
     </LinearLayout>
 
+    <TextView
+        android:id="@+id/vrctrl"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:text="🎮 手柄未启用"
+        android:textColor="#ff9d3f"
+        android:textSize="12sp"
+        android:fontFamily="monospace"/>
+
+    <LinearLayout
+        android:id="@+id/panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -140,4 +156,6 @@
         android:textColor="#88ff9d3f"
         android:textSize="12sp"
         android:fontFamily="monospace"/>
+
+    </LinearLayout>
 </LinearLayout>

@@ -1,0 +1,347 @@
+package com.vrglass.glasstheater;
+
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
+import android.bluetooth.BluetoothGattService;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanResult;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.util.UUID;
+
+/**
+ * V3: 华为 VR 手柄(3DoF)接入。BLE 名过滤 → GATT 直连(免配对)→ 订阅 ffb4a651
+ * → 20 字节帧 @100Hz(协议钉死,见 docs/vrhandle_协议逆向.md §3.7):
+ *   [0]=按键掩码(基础 0xc0;bit0=触摸板 bit2=音量− bit3=音量+ bit4=Home bit5=返回)
+ *   [2..7]=accel xyz int16 LE(1g≈32650)  [8..13]=gyro xyz int16 LE
+ *   [16..19]=BE u32 时间戳(10µs tick)
+ * IMU 喂现有 AttitudeSolver(Mahony 6 轴)→ 四元数回调。
+ * 注意:禁用 lambda(构建器 ecj 编译 lambda 会失败),全部匿名内部类。
+ */
+public class VrController {
+    private static final String TAG = "VrCtrl";
+    private static final UUID UUID_SVC =
+            UUID.fromString("622f5b2a-60da-4484-929a-69e3a9140258");
+    private static final UUID UUID_FFB4 =
+            UUID.fromString("ffb4a651-c224-420b-a134-13d3aba313fb");
+    private static final UUID UUID_CCCD =
+            UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+
+    /** gyro 原始值→rad/s:量程未活体钉死,按同系列 ±2000dps 满量程 int16 取 2000/32768
+     *  (挥动 ±1300 ≈ 79dps,与抓包观感吻合);若实测转向过快/过慢,调这一个常数。 */
+    public static volatile float GYRO_DPS_PER_LSB = 2000f / 32768f;
+    /** accel 原始值→g:抓包实测 1g≈32650 */
+    public static final float ACCEL_LSB_PER_G = 32650f;
+
+    public interface Listener {
+        void onButton(int bit, boolean down);  // bit: 0/2/3/4/5
+        void onPose(float[] quat);            // {x,y,z,w}
+        void onState(String s);               // 连接状态文本
+    }
+
+    private static volatile VrController sInst;
+
+    private final Context mApp;
+    private final Handler mMain = new Handler(Looper.getMainLooper());
+    private final AttitudeSolver mSolver = new AttitudeSolver();
+    private volatile Listener mListener;
+    private BluetoothAdapter mAdapter;
+    private BluetoothLeScanner mScanner;
+    private BluetoothGatt mGatt;
+    private volatile boolean mStarted;    // start() 后为 true,stop() 后为 false
+    private volatile boolean mConnected;  // GATT 已连 + ffb4 CCCD 已写
+    private boolean mConnecting;          // 已发起 connectGatt(防重复连接)
+    private int mPrevKeys = -1;           // -1=尚未收到首帧(不做沿检测)
+    private long mPrevTs;                 // u32 10µs tick
+    private final float[] mQuat = new float[4];
+
+    /** 断线自动重连:2s 后重启扫描 */
+    private final Runnable mRescan = new Runnable() {
+        @Override public void run() { if (mStarted) startScan("断线重连扫描…"); }
+    };
+    /** 扫描 30s 兜底超时:省电 + 规避系统应用扫描限流 */
+    private final Runnable mScanTimeout = new Runnable() {
+        @Override public void run() {
+            if (mStarted && !mConnected && mScanner != null) {
+                stopScanQuiet();
+                state("未发现手柄(唤醒手柄后重试)");
+            }
+        }
+    };
+
+    private VrController(Context app) {
+        mApp = app;
+        BluetoothManager bm = (BluetoothManager) app.getSystemService(Context.BLUETOOTH_SERVICE);
+        if (bm != null) mAdapter = bm.getAdapter();
+        if (mAdapter != null) mScanner = mAdapter.getBluetoothLeScanner();
+    }
+
+    /* ---------------- 公共 API(静态) ---------------- */
+
+    public static void start(Context c, Listener l) {
+        VrController i = sInst;
+        if (i == null) { i = new VrController(c.getApplicationContext()); sInst = i; }
+        i.mListener = l;
+        i.mStarted = true;
+        i.begin();
+    }
+
+    public static void stop() {
+        VrController i = sInst;
+        if (i == null) return;
+        i.mStarted = false;
+        i.shutdown();
+        i.state("手柄未启用");
+    }
+
+    public static boolean isConnected() {
+        VrController i = sInst;
+        return i != null && i.mConnected;
+    }
+
+    /* ---------------- 生命周期 ---------------- */
+
+    private void begin() {
+        mMain.removeCallbacks(mRescan);
+        mMain.removeCallbacks(mScanTimeout);
+        if (mAdapter == null || !mAdapter.isEnabled()) {
+            state("蓝牙未开启");
+            return;
+        }
+        if (mApp.checkSelfPermission(android.Manifest.permission.BLUETOOTH_SCAN)
+                != PackageManager.PERMISSION_GRANTED
+                || mApp.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+            state("缺蓝牙运行时权限(先到「手柄扫描」页授权)");
+            return;
+        }
+        if (mConnected || mGatt != null) {
+            state("手柄已连接");
+            return;  // 已有连接(切换 Listener 场景),不动 GATT
+        }
+        startScan("扫描手柄中…");
+    }
+
+    private void startScan(String msg) {
+        if (mScanner == null || !mStarted) return;
+        mConnecting = false;
+        try {
+            mScanner.startScan(mScanCb);
+            state(msg);
+            mMain.removeCallbacks(mScanTimeout);
+            mMain.postDelayed(mScanTimeout, 30_000);
+            log("扫描开始");
+        } catch (Exception e) {
+            state("扫描失败: " + e);
+        }
+    }
+
+    private void stopScanQuiet() {
+        try { mScanner.stopScan(mScanCb); } catch (Exception ignored) { }
+    }
+
+    private void shutdown() {
+        mMain.removeCallbacks(mRescan);
+        mMain.removeCallbacks(mScanTimeout);
+        if (mScanner != null) stopScanQuiet();
+        if (mGatt != null) {
+            try { mGatt.disconnect(); } catch (Exception ignored) { }
+            try { mGatt.close(); } catch (Exception ignored) { }
+            mGatt = null;
+        }
+        mConnecting = false;
+        mConnected = false;
+        mPrevKeys = -1;
+        mPrevTs = 0;
+        mSolver.reset();
+    }
+
+    /* ---------------- 回调 ---------------- */
+
+    private final ScanCallback mScanCb = new ScanCallback() {
+        @Override public void onScanResult(int type, ScanResult r) {
+            try {
+                if (!mStarted || mConnecting || mConnected) return;
+                BluetoothDevice d = r.getDevice();
+                String name = d.getName();  // 需 BLUETOOTH_CONNECT,begin() 已把关
+                if (name == null) name = "";
+                String low = name.toLowerCase();
+                boolean hit = low.contains("cf20") || low.contains("controller")
+                        || low.contains("huawei") || name.contains("华为");
+                if (!hit) return;
+                mConnecting = true;
+                stopScanQuiet();
+                mMain.removeCallbacks(mScanTimeout);
+                state("发现手柄 " + name + ",连接中…");
+                log("发现目标: " + name + " " + d.getAddress());
+                mGatt = d.connectGatt(mApp, false, mGattCb);
+            } catch (Exception e) {
+                mConnecting = false;
+                state("连接发起失败: " + e);
+            }
+        }
+        @Override public void onScanFailed(int e) {
+            state("扫描失败: code=" + e);
+        }
+    };
+
+    private final BluetoothGattCallback mGattCb = new BluetoothGattCallback() {
+        @Override public void onConnectionStateChange(BluetoothGatt g, int st, int nw) {
+            log("连接状态: " + st + " → " + nw);
+            if (nw == BluetoothProfile.STATE_CONNECTED) {
+                state("GATT 已连,发现服务…");
+                try { g.discoverServices(); } catch (Exception e) { log("discoverServices: " + e); }
+            } else if (nw == BluetoothProfile.STATE_DISCONNECTED) {
+                boolean was = mConnected;
+                mConnected = false;
+                mConnecting = false;
+                try { g.close(); } catch (Exception ignored) { }
+                if (mGatt == g) mGatt = null;
+                mPrevKeys = -1;
+                mPrevTs = 0;
+                if (mStarted) {
+                    state(was ? "手柄已断开,自动重连…" : "连接断开(st=" + st + "),重试中…");
+                    mMain.removeCallbacks(mRescan);
+                    mMain.postDelayed(mRescan, 2_000);
+                } else {
+                    state("手柄已断开");
+                }
+            }
+        }
+
+        @Override public void onServicesDiscovered(BluetoothGatt g, int st) {
+            if (st != 0) { state("服务发现失败 st=" + st); return; }
+            BluetoothGattService svc = g.getService(UUID_SVC);
+            if (svc == null) { state("未发现华为私有服务"); return; }
+            BluetoothGattCharacteristic ch = svc.getCharacteristic(UUID_FFB4);
+            if (ch == null) { state("未发现 ffb4 特征"); return; }
+            try {
+                g.setCharacteristicNotification(ch, true);
+                BluetoothGattDescriptor ccc = ch.getDescriptor(UUID_CCCD);
+                if (ccc == null) { state("ffb4 无 CCCD"); return; }
+                ccc.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                if (!g.writeDescriptor(ccc)) state("CCCD 写入发起失败");
+            } catch (Exception e) {
+                state("订阅失败: " + e);
+            }
+        }
+
+        @Override public void onDescriptorWrite(BluetoothGatt g,
+                BluetoothGattDescriptor d, int st) {
+            if (!UUID_FFB4.equals(d.getCharacteristic().getUuid())) return;
+            if (st != 0) { state("CCCD 写失败 st=" + st); return; }
+            mConnected = true;
+            mPrevKeys = -1;
+            mPrevTs = 0;
+            mSolver.reset();
+            state("手柄已连接 ✓");
+            log("ffb4 订阅成功,数据流开始");
+        }
+
+        @Override public void onCharacteristicChanged(BluetoothGatt g,
+                BluetoothGattCharacteristic c, byte[] value) {
+            // targetSdk=33:框架只回调新签名重载,旧重载不会触发
+            if (value != null && UUID_FFB4.equals(c.getUuid())) onFrame(value);
+        }
+    };
+
+    /* ---------------- 帧解析(100Hz,Binder 线程) ---------------- */
+
+    private void onFrame(byte[] b) {
+        if (b.length < 14) return;
+        int keys = b[0] & 0xFF;
+
+        // 按键上升/下降沿(bit0/2/3/4/5)
+        if (mPrevKeys >= 0 && keys != mPrevKeys) {
+            int diff = keys ^ mPrevKeys;
+            for (int bit = 0; bit <= 5; bit++) {
+                if (bit == 1) continue;  // bit1=confirm,本手柄保留
+                if ((diff & (1 << bit)) != 0) {
+                    notifyButton(bit, (keys & (1 << bit)) != 0);
+                }
+            }
+        }
+        mPrevKeys = keys;
+
+        // accel(g)+ gyro(rad/s)
+        float ax = le16(b, 2) / ACCEL_LSB_PER_G;
+        float ay = le16(b, 4) / ACCEL_LSB_PER_G;
+        float az = le16(b, 6) / ACCEL_LSB_PER_G;
+        float k = GYRO_DPS_PER_LSB * (float) Math.PI / 180f;
+        float gx = le16(b, 8) * k;
+        float gy = le16(b, 10) * k;
+        float gz = le16(b, 12) * k;
+
+        // dt 用帧内 BE u32 时间戳(10µs tick),u32 回绕安全
+        long ts = 0;
+        if (b.length >= 20) {
+            ts = ((long) (b[16] & 0xFF) << 24) | ((long) (b[17] & 0xFF) << 16)
+                    | ((long) (b[18] & 0xFF) << 8) | (long) (b[19] & 0xFF);
+        }
+        if (mPrevTs == 0) {
+            // 首帧:先用重力初始化姿态,并把当前握姿定为正前方
+            mPrevTs = ts;
+            mSolver.update(0, 0, 0, ax, ay, az, 0, 0, 0, 0.001f);
+            mSolver.recenter();
+            mSolver.getPose(mQuat);
+            notifyPose(new float[]{mQuat[0], mQuat[1], mQuat[2], mQuat[3]});
+            return;
+        }
+        long dts = (ts - mPrevTs) & 0xFFFFFFFFL;
+        mPrevTs = ts;
+        float dt = dts * 1e-5f;
+        if (dt <= 0f || dt > 0.1f) dt = 0.0101f;  // 丢帧兜底,不喂野 dt
+
+        mSolver.update(gx, gy, gz, ax, ay, az, 0, 0, 0, dt);
+        mSolver.getPose(mQuat);
+        notifyPose(new float[]{mQuat[0], mQuat[1], mQuat[2], mQuat[3]});
+    }
+
+    private static short le16(byte[] b, int off) {
+        return (short) ((b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8));
+    }
+
+    /* ---------------- 主线程分发 ---------------- */
+
+    private void state(final String s) {
+        log(s);
+        mMain.post(new Runnable() {
+            @Override public void run() {
+                Listener l = mListener;
+                if (l != null) l.onState(s);
+            }
+        });
+    }
+
+    private void notifyButton(final int bit, final boolean down) {
+        mMain.post(new Runnable() {
+            @Override public void run() {
+                Listener l = mListener;
+                if (l != null) l.onButton(bit, down);
+            }
+        });
+    }
+
+    private void notifyPose(final float[] q) {
+        mMain.post(new Runnable() {
+            @Override public void run() {
+                Listener l = mListener;
+                if (l != null) l.onPose(q);
+            }
+        });
+    }
+
+    private static void log(String s) {
+        android.util.Log.i(TAG, s);
+    }
+}

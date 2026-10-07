@@ -1,0 +1,130 @@
+package com.vrglass.glasstheater;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.view.View;
+
+/**
+ * 眼镜待机交互页(V3 手柄版,替代待机场景的 SbsTestView;SbsTestView 本身不动,
+ * TestCardActivity 仍在用)。SBS-B 几何与 SbsTestView 一致:内容画在 1600x1600
+ * 逻辑坐标,左右半区 ±90° 旋转。指针与命中判定由 GlassService 驱动。
+ * 页面元素:标题 + 时钟 + 状态行 + 「🧪 测试」大按钮 + 手柄指针十字。
+ */
+public class StandbyView extends View {
+    public static final int S = 1600;
+    /** 测试按钮(内容坐标) */
+    private final RectF mBtn = new RectF(480, 1010, 1120, 1290);
+
+    private String mClock = "--:--:--";
+    private String[] mInfo = new String[0];
+    private float mPtrX = S / 2f, mPtrY = S / 2f;
+    private boolean mPtrOn, mPtrInBtn;
+    private long mFlashUntil;
+
+    private final Paint mTitle = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mBig = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mLine = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mBtnP = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mBtnTxt = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mPtr = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mTip = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    public StandbyView(Context c) {
+        super(c);
+        mTitle.setTextAlign(Paint.Align.CENTER);
+        mTitle.setColor(0xFFFF9D3F);
+        mTitle.setFakeBoldText(true);
+        mTitle.setTextSize(84);
+        mBig.setTextAlign(Paint.Align.CENTER);
+        mBig.setColor(0xFFFFFFFF);
+        mBig.setFakeBoldText(true);
+        mBig.setTextSize(230);
+        mLine.setTextAlign(Paint.Align.CENTER);
+        mLine.setColor(0xFFBBBBBB);
+        mLine.setTextSize(62);
+        mBtnTxt.setTextAlign(Paint.Align.CENTER);
+        mBtnTxt.setColor(0xFFFFFFFF);
+        mBtnTxt.setFakeBoldText(true);
+        mBtnTxt.setTextSize(118);
+        mPtr.setColor(0xFF40FF70);
+        mPtr.setStrokeWidth(8f);
+        mTip.setTextAlign(Paint.Align.CENTER);
+        mTip.setColor(0xFFFFD080);
+        mTip.setTextSize(52);
+    }
+
+    public void setClock(String s) { mClock = s; invalidate(); }
+
+    public void setInfo(String[] lines) { mInfo = lines; invalidate(); }
+
+    /** 指针更新(内容坐标);自动算按钮悬停高亮 */
+    public void setPointer(float x, float y, boolean on) {
+        mPtrX = x; mPtrY = y; mPtrOn = on;
+        mPtrInBtn = on && mBtn.contains(x, y);
+        invalidate();
+    }
+
+    /** 触摸板点击命中测试(内容坐标) */
+    public boolean hitTest(float x, float y) { return mBtn.contains(x, y); }
+
+    /** 点击成功闪烁 */
+    public void flashButton() {
+        mFlashUntil = android.os.SystemClock.uptimeMillis() + 350;
+        invalidate();
+        postInvalidateDelayed(400);
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        canvas.drawColor(0xFF000000);
+        int w = getWidth(), h = getHeight();
+        int half = w / 2;
+        float sz = Math.min(half, h) * 0.96f;
+        drawHalf(canvas, half / 2f, h / 2f, -90, sz);          // 左眼(SBS-B)
+        drawHalf(canvas, half + half / 2f, h / 2f, 90, sz);    // 右眼
+    }
+
+    private void drawHalf(Canvas c, float cx, float cy, float rot, float size) {
+        c.save();
+        c.translate(cx, cy);
+        c.rotate(rot);
+        float k = size / (float) S;
+        c.scale(k, k);
+        drawContent(c);
+        c.restore();
+    }
+
+    private void drawContent(Canvas c) {
+        boolean hot = mPtrInBtn;
+        boolean flash = android.os.SystemClock.uptimeMillis() < mFlashUntil;
+        c.drawText("GLASSTHEATER 待机", S / 2f, 200, mTitle);
+        c.drawText(mClock, S / 2f, 560, mBig);
+        float y = 700;
+        for (String l : mInfo) {
+            c.drawText(l, S / 2f, y, mLine);
+            y += 84;
+        }
+        mBtnP.setStyle(Paint.Style.FILL);
+        mBtnP.setColor(flash ? 0xFF7A3A00 : (hot ? 0xFF4A2400 : 0xFF2A1500));
+        c.drawRoundRect(mBtn, 40, 40, mBtnP);
+        mBtnP.setStyle(Paint.Style.STROKE);
+        mBtnP.setStrokeWidth(hot || flash ? 14f : 6f);
+        mBtnP.setColor(flash ? 0xFFFFD080 : (hot ? 0xFFFF9D3F : 0xFF8A5A2A));
+        c.drawRoundRect(mBtn, 40, 40, mBtnP);
+        c.drawText("🧪 测试", S / 2f, mBtn.centerY() + 42, mBtnTxt);
+        if (hot) {
+            c.drawText("触摸板确认", S / 2f, mBtn.top - 40, mTip);
+        } else if (flash) {
+            c.drawText("✓ 已进入", S / 2f, mBtn.top - 40, mTip);
+        }
+        if (mPtrOn) drawCross(c, mPtrX, mPtrY, mPtr);
+    }
+
+    static void drawCross(Canvas c, float x, float y, Paint p) {
+        c.drawLine(x - 70, y, x + 70, y, p);
+        c.drawLine(x, y - 70, x, y + 70, p);
+        c.drawCircle(x, y, 18, p);
+    }
+}

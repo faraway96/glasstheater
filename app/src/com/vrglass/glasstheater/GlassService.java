@@ -51,19 +51,134 @@ public class GlassService extends Service {
                     android.util.Log.i("GlassService", "reconcile: 收起待机页");
                     hideIdle();
                 }
-                if (mIdle != null && mSbs != null) {
-                    mSbs.setLines(new String[]{
-                            "GlassTheater 待机中",
-                            mFmt.format(new Date()),
-                            "在手机上选择内容播放",
-                            "display " + mGlassId + " · SBS-B"});
+                if (mIdle != null && !mTestMode) {
+                    updateStandbyInfo();   // 每秒刷时钟/状态行
                 }
             } catch (Throwable ignored) { }
             mHandler.postDelayed(this, 1000);
         }
     };
 
-    private SbsTestView mSbs;
+    /* ---- V3: 待机页手柄交互 ---- */
+    private static final int S = 1600;              // 内容逻辑坐标(与 StandbyView 一致)
+    private static final float PTR_PER_DEG = 18f;   // 每°像素(yaw/pitch→指针,±44°覆盖全屏)
+    /** 方向反转身开关(实测若左右/上下反了,置 1) */
+    public static volatile int PTR_INVERT_X = 0;
+    public static volatile int PTR_INVERT_Y = 0;
+
+    private StandbyView mStandby;
+    private TestPadView mTestPad;
+    private boolean mTestMode;
+    /** 待机页是否为 VrController 的启动者(hideIdle 时只停自己启的,防误杀播放页连接) */
+    private boolean mVrOwned;
+    private final int[] mCounts = new int[6];
+    private final boolean[] mPressed = new boolean[6];
+    private String mVrState = "未启用";
+    private float mPtrX = S / 2f, mPtrY = S / 2f;
+    private float mYaw, mPitch, mRoll;
+    private long mLastPoseMs;
+
+    private final VrController.Listener mVrListener = new VrController.Listener() {
+        @Override public void onButton(int bit, boolean down) { handleButton(bit, down); }
+        @Override public void onPose(float[] q) { handlePose(q); }
+        @Override public void onState(String s) {
+            mVrState = s;
+            if (!VrController.isConnected() && mStandby != null && !mTestMode) {
+                mStandby.setPointer(mPtrX, mPtrY, false);   // 断连即隐藏指针
+            }
+            updateStandbyInfo();
+        }
+    };
+
+    private static float clampf(float v, float lo, float hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    /** 姿态→内容坐标指针(yaw→x,pitch→y;与 DeskActivity 的 DeskActivity.PTR_PER_DEG 同思路) */
+    private void handlePose(float[] q) {
+        float x = q[0], y = q[1], z = q[2], w = q[3];
+        float fwx = -2f * (x * z + w * y);
+        float fwy = -2f * (y * z - w * x);
+        float fwz = -(1f - 2f * (x * x + y * y));
+        mYaw = (float) Math.toDegrees(Math.atan2(fwx, -fwz));
+        mPitch = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, fwy))));
+        float ry = 2f * (x * y + w * z);
+        mRoll = (float) Math.toDegrees(Math.atan2(ry,
+                (float) Math.sqrt(Math.max(1e-6f, 1f - ry * ry))));
+        float sx = PTR_INVERT_X != 0 ? -1f : 1f;
+        float sy = PTR_INVERT_Y != 0 ? -1f : 1f;
+        mPtrX = clampf(S / 2f + mYaw * PTR_PER_DEG * sx, 0, S - 1);
+        mPtrY = clampf(S / 2f - mPitch * PTR_PER_DEG * sy, 0, S - 1);
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - mLastPoseMs < 16) return;   // ~60Hz 节流
+        mLastPoseMs = now;
+        pushPose();
+    }
+
+    private void pushPose() {
+        if (mIdle == null) return;
+        if (mTestMode && mTestPad != null) {
+            mTestPad.update(mPressed, mCounts, mYaw, mPitch, mRoll,
+                    mPtrX, mPtrY, VrController.isConnected());
+        } else if (mStandby != null) {
+            mStandby.setPointer(mPtrX, mPtrY, VrController.isConnected());
+        }
+    }
+
+    private void handleButton(int bit, boolean down) {
+        if (bit < 0 || bit > 5) return;
+        mPressed[bit] = down;
+        if (!down) return;
+        mCounts[bit]++;
+        if (mTestMode) {
+            if (mTestPad != null) mTestPad.flash(bit);
+            if (bit == 5) {                       // 返回键=退出测试页
+                exitTest();
+            } else if (bit == 0 && mTestPad != null && mTestPad.hitExit(mPtrX, mPtrY)) {
+                exitTest();                       // 指针命中「退出测试」+触摸板
+            } else {
+                pushPose();                       // 立即刷新按下态
+            }
+        } else {
+            if (bit == 0 && mStandby != null && mStandby.hitTest(mPtrX, mPtrY)) {
+                mStandby.flashButton();
+                enterTest();                      // 指针命中「🧪 测试」+触摸板
+            }
+        }
+    }
+
+    private void enterTest() {
+        mTestMode = true;
+        if (mStandby != null) mStandby.setVisibility(View.GONE);
+        if (mTestPad != null) {
+            mTestPad.setVisibility(View.VISIBLE);
+            mTestPad.update(mPressed, mCounts, mYaw, mPitch, mRoll,
+                    mPtrX, mPtrY, VrController.isConnected());
+        }
+        android.util.Log.i("GlassService", "手柄: 进入测试页");
+    }
+
+    private void exitTest() {
+        mTestMode = false;
+        if (mTestPad != null) mTestPad.setVisibility(View.GONE);
+        if (mStandby != null) {
+            mStandby.setVisibility(View.VISIBLE);
+            updateStandbyInfo();
+            pushPose();
+        }
+        android.util.Log.i("GlassService", "手柄: 退出测试页");
+    }
+
+    private void updateStandbyInfo() {
+        if (mStandby == null) return;
+        mStandby.setClock(mFmt.format(new Date()));
+        boolean c = VrController.isConnected();
+        mStandby.setInfo(new String[]{
+                "GlassTheater 待机中",
+                "🎮 手柄: " + mVrState,
+                c ? "指向「🧪 测试」按钮,触摸板确认" : "等待手柄连接…",
+                "display " + mGlassId + " · SBS-B"});
+    }
 
     private final BroadcastReceiver mDetach = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
@@ -113,9 +228,15 @@ public class GlassService extends Service {
     private void showIdle(Display glass) {
         try {
             Presentation p = new Presentation(this, glass);
-            mSbs = new SbsTestView(this);
-            mSbs.setMode(2);  // SBS-B 实测正确几何
-            p.setContentView(mSbs, new ViewGroup.LayoutParams(
+            FrameLayout root = new FrameLayout(this);
+            mStandby = new StandbyView(this);
+            mTestPad = new TestPadView(this);
+            mTestPad.setVisibility(View.GONE);
+            root.addView(mStandby, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            root.addView(mTestPad, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            p.setContentView(root, new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             p.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT);
@@ -132,6 +253,12 @@ public class GlassService extends Service {
                             | View.SYSTEM_UI_FLAG_FULLSCREEN);
             p.show();
             mIdle = p;
+            mTestMode = false;
+            java.util.Arrays.fill(mCounts, 0);
+            java.util.Arrays.fill(mPressed, false);
+            mVrOwned = true;
+            VrController.start(this, mVrListener);   // 手柄一连,待机页即出指针
+            updateStandbyInfo();
         } catch (Throwable t) {
             android.util.Log.e("GlassService", "showIdle 失败", t);
             mIdle = null;
@@ -142,7 +269,14 @@ public class GlassService extends Service {
         if (mIdle != null) {
             try { mIdle.dismiss(); } catch (Throwable ignored) { }
             mIdle = null;
-            mSbs = null;
+            mStandby = null;
+            mTestPad = null;
+            mTestMode = false;
+            if (mVrOwned) {
+                mVrOwned = false;
+                // 播放页接管期间(sPlaying)连接归播放页管,不停
+                if (!sPlaying) VrController.stop();
+            }
         }
     }
 

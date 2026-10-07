@@ -92,6 +92,7 @@ public class StandbyView extends View {
         c.rotate(rot);
         float k = size / (float) S;
         c.scale(k, k);
+        c.translate(-S / 2f, -S / 2f);   // 内容(0..S)中心对准半区中心(同 SbsTestView 位图居中)
         drawContent(c);
         c.restore();
     }

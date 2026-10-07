@@ -111,6 +111,7 @@ public class TestPadView extends View {
         c.rotate(rot);
         float k = size / (float) S;
         c.scale(k, k);
+        c.translate(-S / 2f, -S / 2f);   // 内容(0..S)中心对准半区中心(同 StandbyView)
         drawContent(c);
         c.restore();
     }

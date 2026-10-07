@@ -45,6 +45,7 @@ public class VrController {
     public static volatile float GYRO_DPS_PER_LSB = 2000f / 32768f;
     /** accel 原始值→g:抓包实测 1g≈32650 */
     public static final float ACCEL_LSB_PER_G = 32650f;
+    private static final float RAD2DEG = 180f / (float) Math.PI;
     /** 轴向贴片预设 0..5(传感器轴→体轴 x右/y上/z后 的重映射),测试页可循环切换实时生效 */
     public static volatile int AXIS_PRESET = 0;
 
@@ -66,6 +67,18 @@ public class VrController {
 
     /** 手柄电量%(帧[17] 实时;-1=未知/未连接) */
     public static int getBattery() { return sBattery; }
+
+    /* 原始 IMU 诊断快照(体轴, post AXIS_PRESET; 供测试页自检) */
+    private static final float[] sGyroDps = new float[3];   // 陀螺 dps(未扣零偏)
+    private static final float[] sBiasDps = new float[3];   // 自动零偏 dps
+    private static final float[] sAccelG = new float[3];    // 加计 g
+
+    /** 诊断快照: gyroDps3(未扣零偏)/biasDps3(自动零偏)/accelG3(比力) */
+    public static void getImuSnapshot(float[] gyroDps3, float[] biasDps3, float[] accelG3) {
+        System.arraycopy(sGyroDps, 0, gyroDps3, 0, 3);
+        System.arraycopy(sBiasDps, 0, biasDps3, 0, 3);
+        System.arraycopy(sAccelG, 0, accelG3, 0, 3);
+    }
 
     private static volatile VrController sInst;
 
@@ -441,6 +454,19 @@ public class VrController {
             case 5: { float nx = -gy, ny = -gx, nz = -gz; gx = nx; gy = ny; gz = nz;
                       float mx = -ay, my = -ax, mz = -az; ax = mx; ay = my; az = mz; break; }
             default: break;
+        }
+
+        // 诊断快照(dps = rad/s × 180/π; 未扣零偏)
+        sGyroDps[0] = gx * RAD2DEG;
+        sGyroDps[1] = gy * RAD2DEG;
+        sGyroDps[2] = gz * RAD2DEG;
+        sAccelG[0] = ax;
+        sAccelG[1] = ay;
+        sAccelG[2] = az;
+        if (mBiasDone) {
+            sBiasDps[0] = mBiasGx * RAD2DEG;
+            sBiasDps[1] = mBiasGy * RAD2DEG;
+            sBiasDps[2] = mBiasGz * RAD2DEG;
         }
 
         // 启动静态零偏采样:原始计数幅度小=静止;采满 150 帧(~1.5s)得均值零偏

@@ -28,6 +28,8 @@ public class ControllerTestActivity extends Activity {
 
     private TextView mStatus, mTvYaw, mTvPitch, mTvRoll, mGyro, mCalibInfo;
     private TextView mTouch, mTrail, mBatt;
+    private TextView mRawGyro, mRawBias, mRawAccel;
+    private final float[] mG3 = new float[3], mB3 = new float[3], mA3 = new float[3];
     private Button mConnect, mCalib, mAxis, mPredict, mSmooth;
     /** 预测档位(ms)与平滑三档参数(低/中/高) */
     private static final int[] PREDICT_STEPS = {0, 20, 45, 70};
@@ -69,6 +71,15 @@ public class ControllerTestActivity extends Activity {
             mTvRoll.setText(String.format("roll  %+.1f°", mRoll));
             int pct = VrController.getBattery();
             mBatt.setText(pct >= 0 ? "电量: " + pct + "%" : "电量: --");
+            VrController.getImuSnapshot(mG3, mB3, mA3);
+            float mag = (float) Math.sqrt(mA3[0] * mA3[0] + mA3[1] * mA3[1] + mA3[2] * mA3[2]);
+            mRawGyro.setText(String.format("陀螺 dps: %+.1f / %+.1f / %+.1f",
+                    mG3[0], mG3[1], mG3[2]));
+            mRawBias.setText(String.format("自动零偏: %+.2f / %+.2f / %+.2f dps",
+                    mB3[0], mB3[1], mB3[2]));
+            mRawAccel.setText(String.format(
+                    "加计 g: %+.2f / %+.2f / %+.2f (模长 %.2f)",
+                    mA3[0], mA3[1], mA3[2], mag));
         }
         @Override public void onState(String s) {
             boolean c = VrController.isConnected();
@@ -102,6 +113,9 @@ public class ControllerTestActivity extends Activity {
         mTvRoll = (TextView) findViewById(R.id.att_roll);
         mGyro = (TextView) findViewById(R.id.gyro_val);
         mBatt = (TextView) findViewById(R.id.batt_val);
+        mRawGyro = (TextView) findViewById(R.id.raw_gyro);
+        mRawBias = (TextView) findViewById(R.id.raw_bias);
+        mRawAccel = (TextView) findViewById(R.id.raw_accel);
         mCalibInfo = (TextView) findViewById(R.id.calib_info);
         mConnect = (Button) findViewById(R.id.ctl_connect);
         mCalib = (Button) findViewById(R.id.btn_calib);

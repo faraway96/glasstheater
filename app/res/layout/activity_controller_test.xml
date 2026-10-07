@@ -140,6 +140,36 @@
             android:fontFamily="monospace"/>
 
         <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="原始 IMU(自检)"
+            android:textSize="13sp"
+            android:textStyle="bold"/>
+
+        <TextView
+            android:id="@+id/raw_gyro"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="陀螺 dps: -"
+            android:fontFamily="monospace"/>
+
+        <TextView
+            android:id="@+id/raw_bias"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="自动零偏: -"
+            android:fontFamily="monospace"/>
+
+        <TextView
+            android:id="@+id/raw_accel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="加计 g: -"
+            android:fontFamily="monospace"/>
+
+        <TextView
             android:id="@+id/touch_val"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

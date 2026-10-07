@@ -146,10 +146,77 @@ code != 100000            → 回调 p0.h.g(code, "device abnormal"),置 p=true(
 
 > 下行查询命令未在本 APK 内发现构造点(见 §4.5 推测)。
 
-### 3.7 ffb4a651 通道
+### 3.7 FFB4 帧布局(100Hz 实时 IMU+按键流)★活体抓包 2990 帧实测 + 静态交叉
 
-`M2` 中 src==2?? —— 不,ffb4 的 notify `arg1=2`,但 M2 只认 src 1/3;ffb4 数据经 `M2(info,len,data,1)`?——**存疑**:T1 里 ffb4 → `msg.arg1=2`,M2 的 source 参数直接用这个 arg1,而 M2 只处理 1/3,src==2 会落到"忽略"分支。
-**推测**:ffb4 当前固件未启用,或 arg1=2 在更早版本直通。活体抓包时留意该特征的 notify;若出现,格式未知(本 app 不解析)。
+**消费路径已钉死**:s5.T1(arg1=2) → M2(info,len,data,src=2) → **`f.j(...)` AIDL 直通 VR 应用 → native runtime 解析**。
+已穷尽手机侧四个 APK 的 Java(vrhandle jar 全量 / sdkserver dex / launcher dex / vscreen dex)+ 全部 native 库的 UUID 二进制搜索:**无任何 FFB4 解析代码**——按键/IMU 语义定义在手柄固件与眼镜端 runtime,手机上只有搬运工。
+
+| 偏移 | 类型 | 含义 | 置信度 |
+|---|---|---|---|
+| `[0]` | u8 | **按键掩码**:恒 `0xC0` 基础位 + bit5/4/3/2/0 = 5 个键;**位语义已由 SDK 框架层钉死**(见 §3.8):bit0=触摸板按下(trigger)、bit2=音量−、bit3=音量+、bit4=Home、bit5=返回;bit1=confirm(本手柄保留);bits6/7=恒定位(推测 valid/连接标志) | **高(实测+框架对照)** |
+| `[1]` | u8 | **温度 ×0.1°C**(实测 245–255 → 24.5–25.5°C 室温窄带)。静态侧无解析可对照 | 中(推测) |
+| `[2..3]` | int16 **LE** | accel X(1g ≈ 32650 → ±4g 量程) | 高(实测) |
+| `[4..5]` | int16 LE | accel Y | 高(实测) |
+| `[6..7]` | int16 LE | accel Z | 高(实测) |
+| `[8..9]` | int16 LE | gyro X | 高(实测) |
+| `[10..11]` | int16 LE | gyro Y | 高(实测) |
+| `[12..13]` | int16 LE | gyro Z | 高(实测) |
+| `[14..15]` | int16 | **未知,全范围波动**。候选:磁力计单轴 / yaw×100 回绕 / 原始传感器。静态无对照 | 低(推测) |
+| `[16..19]` | u32 **BE** | 时间戳 @10µs tick,每帧 +1001(≈100.1 Hz) | 高(实测) |
+
+**[1] 与 [14..15] 的静态验证结论**:四个 APK 的 Java 层与 sdkserver 全部 .so 均无 FFB4 字段解析 → 无法静态钉死。验证法:
+- [1] 温度:加热/冷藏手柄,看该字节是否以 0.1°C 梯度慢变(温度是慢变量,易与 accel/gyro 区分);
+- [14..15]:水平旋转 360° 看是否单调后回绕(yaw 类);靠近磁铁看跳变(mag 类);静置看是否低频噪声;
+- 按键对号:逐键按压记录 `[0]` 变化,建议顺序:触摸板按下 / Trigger / Home / Back / 音量,对齐 `0xC0|bit{5,4,3,2,0}` 五位。
+
+> **E5「零帧」答疑(静态铁证)**:E5 是事件驱动的管理通道,j1/a0 的全部下行命令集 = OTA 组 + 电量组 + 9/3 回显,**不存在"解锁数据流"的握手命令**。FFB4 的 100Hz 流在 CCCD 订阅后自动发出,无需任何 E4 命令。想让 E5 出数据:发 `09 09 01 01 01`(OTA 准备,看 `09 01` 能力应答)或 `09 06`(电量查询)。
+>
+> **按键相关代码不存在于手机 vrhandle 侧**(穷举验证):vrhandle jar 无按键类(E5 帧处理器只有 OTA/电量,9/3 已证明是 OTA ACK);sdkserver 的 `vrtouch` AIDL(`IInputEventListener.onKeyEvent/onPointerEvent`、`IVrTouchManager.setPhoneControllerMode`)是**手机屏当触摸板**通道,与手柄无关;launcher=Unity 宿主、vscreen=XR 渲染器,均无 GATT UUID。
+> ★**后续在 华为VR SDK服务 3.5.0.82 的 assets/hvrframework.dex 中找到框架层按键定义,见 §3.8。**
+
+### 3.8 ★SDK 框架层补漏(华为VR SDK服务_3.5.0.82.apk → assets/hvrframework.dex)
+
+用户提示后全量解包 hvrsdkserverapp 3.5.0.82(66.8MB),在 **`assets/hvrframework.dex`**(622KB,此前从未分析)发现**控制器框架**:
+
+```
+com/huawei/hwvrexternaldevice/interactive/controller/ButtonType   — 按键名常量表
+com/huawei/hwvrexternaldevice/interactive/controller/ControllerData — 标准手柄状态 Parcelable
+com/huawei/vrframework/DefaultController    — 默认手柄控制器(含 20 字节帧解析器!)
+com/huawei/vrframework/{PhoneController, ThirdPartyController, VrControllerManager}
+com/huawei/hwvrexternaldevice/interactive/IHWVRInteractiveDevice — 查询式 AIDL
+```
+
+**按键位语义(`DefaultController.extractRawData([B)` 203 条指令逐条还原)**——与 §3.7 实测 5 键完全对齐:
+
+| 帧[0] 位 | CtrlData 字段 | 语义(3DoF 手柄) |
+|---|---|---|
+| bit0 (`0x01`) | `trigger=1.0` | **触摸板按下** |
+| bit1 (`0x02`) | `confirm` + `thumbstick` | 本手柄未使用(6DoF 保留) |
+| bit2 (`0x04`) | `volumeDec` | **音量−** |
+| bit3 (`0x08`) | `volumeInc` | **音量+** |
+| bit4 (`0x10`) | `home` | **Home** |
+| bit5 (`0x20`) | `back` | **返回** |
+| bits6/7 (`0xC0`) | 未解析 | 恒 1,推测 data-valid/连接标志 |
+
+**`extractRawData` 解析的 20 字节"老格式"**(与 §3.7 的 FFB4 同为 20 字节但布局不同,应为 CV10/旧手柄的四元数已融合报告):
+
+| 偏移 | 类型 | 含义 |
+|---|---|---|
+| `[0]` | u8 | 按键掩码(上表) |
+| `[1..2]` | int16 **BE** | rotation_x = raw/32767 |
+| `[3..4]` | int16 BE, **取负** | rotation_y = −raw/32767 |
+| `[5..6]` | int16 BE, **取负** | rotation_w = −raw/32767 |
+| `[7..8]` | int16 BE | rotation_z = raw/32767 |
+| `[9..11]` | **int8**(带符号字节) | acc xyz = raw×16/127 (**±16 g**) |
+| `[12..14]` | int8 | gyro xyz = raw×2000/127 (**±2000 dps**) |
+| `[15]` | u8 | thumbstickX = raw/255 |
+| `[16]` | u8 | thumbstickY = raw/255;且 [15]==0&&[16]==0 → thumbstick_touched |
+| `[17]` | int8 | batteryLevel |
+| `[18..19]` | — | 未解析 |
+
+**数据链(bind action 铁证)**:框架 `bindService` 绑定 **action `com.huawei.vrhandle.service.vrdeviceservice`** → `IVRHandleServiceAidl.getControllerData(I)[B` 返回 20 字节帧 → `extractRawData` → `CtrlData`(四元数+IMU+按键)。**本机 vrhandle 10.0.1.345 无此接口**(dex 中无 `getControllerData`)→ 该闭环在**眼镜端 ROM 的 vrhandle** 上:FFB4 raw IMU(§3.7)→ 眼镜端服务(WalleAlg 融合,§6)→ 老格式 20 字节报告 → 框架。
+
+**结论**:两代硬件两种 20 字节报告。手机侧 vrhandle 10.0.1.345 的 FFB4 = **raw IMU 流**(自己融合);SDK 框架消费的是**融合后四元数报告**(眼镜端产出)。自研 App 读 FFB4 后需自行做 IMU 融合(或只做 3DoF 水平指向:accel 归一化 + gyro 积分,参 §6 libWalleAlg 思路)。
 
 ---
 
@@ -270,6 +337,15 @@ VRHandleService.Y2(int) → n1.z(int): 重置探测状态 (c=模式, g[]=false)
 **对手柄接入的含义**:3DoF 手柄的指向姿态**不走私有 GATT**。最可能路径:手柄作为 **BLE HID 设备**由 Android 系统接入(本 APK 与 sdkserver 的 so 里均未出现 622f/2338/ffb4 UUID 之外的 HID UUID 字符串,HID 处理在系统层);手柄内部固件自行融合 IMU(3DoF 只需 yaw),经 HID report 上报相对角度/按键/触摸。
 **推测,需验证**:活体抓包同时开 `adb shell getevent -l`,若手柄按键出现在 input 设备上即证实 HID 路径。
 
+**VrPoseJni 调用参数(字节码确认)**:
+- `VRHandleService.e3()` → `new VrPoseJni().helmetPoseStart()`;`f3()` → `phonePoseStart()`(无参,生命周期驱动);
+- `i1(String)` 字符串查询接口:按 `"helmetPose"`/`"phonePose"` 前缀分流 → `getHelmetPose()/getPhonePose()[F` → `Arrays.toString` 返回(调试/查询用,无算法参数);
+- **姿态算法输入不经过本 app**:四库从 hvrsdkserverapp 目录加载,传感器来自系统 HAL。
+
+**libipcclient.so 结论(收尾)**:本 APK 唯一 native 库,内容是 `dlopen("libipcserver.so")` 的壳(字符串证据:`gIpcServerLib`/dlopen 错误消息);**全 dex 无任何加载点(`System.loadLibrary("ipcclient")` 不存在)→ 本 APK 内死代码**(推测为 SDK 模板残留);其 IPC 对端 = sdkserver 进程的 libipcserver.so。vrhandle ↔ VR 应用/SDK 的真实 IPC 全部走 Android Binder AIDL(`com/huawei/vrhandle/{e,f,g,d,b,c}` + `IVRHandleServiceAidl`)。
+
+**按键相关代码穷举结论(回应"jar 里有没有按键")**:无。vrhandle jar 全量 .class 扫描(类名+常量池)只有 androidx UI 噪声;E5 帧处理器只有 OTA/电量(9/3 已证明是 OTA ACK);sdkserver 的 `vrtouch` AIDL(`IInputEventListener.onKeyEvent/onPointerEvent`、`IVrTouchManager.setPhoneControllerMode`)是**手机屏当触摸板**通道,与手柄按键无关;launcher=Unity 宿主、vscreen=XR 渲染器,均无 GATT UUID。→ 手柄按键掩码 `0xC0|bit{5,4,3,2,0}` 的语义映射只存在于手柄固件 HID 层 + 眼镜端 runtime,手机侧只能靠逐键实测对号。
+
 ---
 
 ## 7. Java 实现建议(App 端手柄接入)
@@ -288,21 +364,18 @@ class Frame {
     int svc, cmd;      // data[0], data[1] (无符号)
     byte[] tlv;        // data[2..]
 }
-// TLV 解析(严格按 §2,注意大端 varint 与 protobuf 相反!):
+// TLV 解析(严格按 §2,注意大端 varint 与 protobuf 相反!已 javap 交叉验证):
 List<Tlv> parse(byte[] buf) {
     List<Tlv> out = new ArrayList<>();
     int p = 0;
     while (p < buf.length) {
         int tag = buf[p++] & 0xFF;
-        long len = 0; int shift = 0, count = 0;
-        while (count < 4 && p < buf.length) {
+        long len = 0;
+        for (int i = 0; i < 4 && p < buf.length; i++) {   // 大端 varint: 先到的字节是高位组
             int b = buf[p++] & 0xFF;
-            len |= (long)(b & 0x7F) << shift;   // 注意: shift 从高位开始累加
-            shift += 7; count++;
+            len = len * 128 + (b & 0x7F);                 // 与 h5.d 完全一致
             if ((b & 0x80) == 0) break;
         }
-        // 上面的循环是"小端思路",正确的大端实现:
-        // 逐字节: len = len*128 + (b & 0x7F),MSB=0 时结束 —— 与 h5.d 一致
         byte[] val = Arrays.copyOfRange(buf, p, (int)(p + len)); p += len;
         if ((tag & 0x80) != 0) out.add(Tlv.nested(tag & 0x7F, parse(val)));
         else                   out.add(Tlv.leaf(tag & 0x7F, val));
@@ -310,6 +383,16 @@ List<Tlv> parse(byte[] buf) {
     return out;
 }
 // 多字节标量: new BigInteger(1, val).longValue()  (大端)
+
+// 2b) FFB4 实时帧解析(100Hz, 布局见 §3.7, 字节序混合: IME 小端 / 时间戳大端!)
+class Ffb4 {
+    int keys;        // (buf[0] & 0xFF)              按键掩码 0xC0|bit{5,4,3,2,0}
+    float tempC;     // ((buf[1] & 0xFF)) * 0.1f     温度(推测, 待验证)
+    float ax, ay, az // 各 int16 LE: (short)((buf[i]&0xFF) | (buf[i+1]<<8)); accel 1g≈32650
+    float gx, gy, gz // gyro 同上
+    short unk;       // [14..15] int16 LE, 语义未知
+    long tsUs10;     // [16..19] u32 大端: ((b16&0xFF)<<24)|... ; 单位 10µs
+}
 
 // 3) 分发
 switch (frame.cmd) {
@@ -346,14 +429,22 @@ int chunkLen = unitSize - 9;           // 与 L() 一致
 | [01][11]=电量百分比 | **高**(默认值10+存储字段) | 不同电量读帧;**下行查询命令未知**——推测由 sdkserver 经 IPC 下发,抓 write 流量找 [01 11] 模式 |
 | OTA 时序 ①~⑧ | 中-高 | 完整跑一次 OTA 抓全流量比对;esp32/Braktooth 侧模拟手柄最可靠 |
 | 09 09 01 01 01 语义 | 低(字节高/语义低) | 只发该帧观察手柄是否回 09 01/09 02 |
-| ffb4 通道未启用 | 低 | 抓 ffb4 notify |
-| USB=探测+直通,数据源=HID | 中 | 插 USB 抓 source=3 帧 + getevent 对拍 |
-| 姿态走系统 HID,非私有 GATT | 中 | getevent -l 看手柄输入设备;同时抓 622f notify 确认无 IMU 帧 |
+| E5 无"解锁"握手命令;FFB4 订阅即出流 | **高**(命令集穷举) | 已实测证实(2990 帧) |
+| FFB4 帧布局(IMU LE + 时间戳 BE) | **高**(2990 帧实测) | 已验证 |
+| **按键位 bit0=触摸板/bit2=音量−/bit3=音量+/bit4=Home/bit5=返回** | **高**(实测+SDK 框架 extractRawData 双重印证) | 逐键按压对号 |
+| FFB4[1]=温度×0.1°C | 中(推测) | 加热/冷藏看 0.1°C 梯度慢变 |
+| FFB4[14..15] 未知 int16 | 低 | 旋转360°/近磁铁/静置三法判别 |
+| USB=探测+直通,数据源=HID | 中(javap 复核 data[9]/[10]/[11] 与 source=3) | 插 USB 抓 source=3 帧 + getevent 对拍 |
+| 两代 20 字节报告:FFB4=raw IMU / 老格式=四元数(§3.8) | **高**(extractRawData 203 指令逐条) | 框架 CtrlData rotation 字段与手柄实转角度对比 |
+| 姿态融合在眼镜端(WalleAlg) | 中-高 | 眼镜端框显 vs FFB4 raw 数据对比 |
 
-## 9. 本次逆向新增脚本(可复用)
+## 9. 本次逆向新增脚本与解包(可复用)
 
 - `apk_work/rev/dumpdex.py` — 方法字节码 dump / 类列表 / 字段 / 字符串搜索(lxml 桩内置)
-- `apk_work/rev/xref.py` — 全 dex 指令级交叉引用(按方法/字段引用串过滤)
-- `apk_work/rev/apk_extract/` — 本 APK 的 lib/assets 解包(lib 仅 `libipcclient.so`)
+- `apk_work/rev/xref.py` — vrhandle dex 全指令交叉引用
+- `apk_work/rev/fwd.py` / `fwx.py` / `impl.py` — hvrframework.dex 的字段/方法/实现搜索
+- `apk_work/rev/jar/` — MT 转的 classes.jar 解压(用于 javap -c -p 交叉验证,7 处关键结论全部吻合)
+- `apk_work/rev/sdkserver_full/` — 华为VR SDK服务 3.5.0.82 全量解包(classes.dex + assets/hvrframework.dex)
+- `apk_work/rev/apk_extract/` — vrhandle 本体 APK 的 lib/assets 解包(lib 仅 `libipcclient.so`)
 
-(未改动 `app/`、`docs/` 下任何现有文件。)
+(未改动 `app/`、`docs/` 下任何既有文件;`docs/vrhandle_协议逆向.md` 为本轮新建/更新。)

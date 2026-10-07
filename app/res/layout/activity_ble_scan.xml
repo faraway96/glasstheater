@@ -12,13 +12,21 @@
         android:textColor="#ff9d3f"
         android:textSize="12sp"
         android:fontFamily="monospace"
-        android:text="V3 前哨: 扫描→点设备→拉服务"/>
+        android:text="V3 前哨: 扫描→点设备→拉服务→订阅抓包"
+        android:maxLines="18"
+        android:scrollbars="vertical"/>
 
     <Button
         android:id="@+id/ble_scan"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="开始扫描"/>
+
+    <Button
+        android:id="@+id/ble_sub"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="订阅数据(hex 抓包)"/>
 
     <ListView
         android:id="@+id/ble_list"

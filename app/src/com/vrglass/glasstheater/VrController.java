@@ -55,8 +55,8 @@ public class VrController {
         void onTouch(int x, int y, boolean contact);  // 触摸板触点 0..255
     }
 
-    /** 指针来源:0=3DoF 指向投影,1=触摸板拖动(触摸优先,抬手回落指向)。默认 1 */
-    public static volatile int POINTER_SRC = 1;
+    /** 指针来源:0=3DoF 指向投影(默认,指哪打哪),1=触摸板拖动(测试页可切) */
+    public static volatile int POINTER_SRC = 0;
 
     private static volatile int sBattery = -1;   // 电量%(帧[17];-1=未知)
 

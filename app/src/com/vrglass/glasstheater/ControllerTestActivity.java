@@ -1,0 +1,181 @@
+package com.vrglass.glasstheater;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.Button;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * V3: 手机端手柄测试页(与眼镜待机页并存)。
+ * 多监听器架构:onCreate addListener / onDestroy removeListener(不调 stop,
+ * 不杀眼镜侧连接;仅用户明确点「断开」才 stop)。
+ * 内容:5 键沿状态+计数、姿态角、90° 校准迷你向导、轴向预设循环。
+ */
+public class ControllerTestActivity extends Activity {
+    /** 显示顺序(与眼镜测试页一致):Home/返回/音量+/音量−/触摸板 */
+    private static final int[] ROW_BITS = {4, 5, 3, 2, 0};
+    private static final int[] ROW_STATE = {
+            R.id.st_home, R.id.st_back, R.id.st_volup, R.id.st_voldn, R.id.st_pad};
+    private static final int[] ROW_COUNT = {
+            R.id.ct_home, R.id.ct_back, R.id.ct_volup, R.id.ct_voldn, R.id.ct_pad};
+
+    private final int[] mCounts = new int[6];
+    private final boolean[] mPressed = new boolean[6];
+    private final TextView[] mStateTv = new TextView[5];
+    private final TextView[] mCountTv = new TextView[5];
+
+    private TextView mStatus, mTvYaw, mTvPitch, mTvRoll, mGyro, mCalibInfo;
+    private Button mConnect, mCalib, mAxis;
+    private boolean mStarted;         // 本页视角:控制器是否被要求运行
+    private int mCalibStep;           // 0=未开始 1=已记起点待终点
+    private float mCalibYaw1;
+    private float mYaw, mPitch, mRoll;
+    private long mLastUiMs;
+
+    private final VrController.Listener mListener = new VrController.Listener() {
+        @Override public void onButton(int bit, boolean down) {
+            if (bit < 0 || bit > 5) return;
+            mPressed[bit] = down;
+            if (down) mCounts[bit]++;
+            refreshRows();
+        }
+        @Override public void onPose(float[] q) {
+            float x = q[0], y = q[1], z = q[2], w = q[3];
+            float vx = -2f * (x * z + w * y);
+            float vy = -2f * (y * z - w * x);
+            float vz = -(1f - 2f * (x * x + y * y));
+            mYaw = (float) Math.toDegrees(Math.atan2(vx, -vz));
+            mPitch = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, vy))));
+            float ry = 2f * (x * y + w * z);
+            mRoll = (float) Math.toDegrees(Math.atan2(ry,
+                    (float) Math.sqrt(Math.max(1e-6f, 1f - ry * ry))));
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - mLastUiMs < 50) return;   // 文本 20Hz 足够,省电
+            mLastUiMs = now;
+            mTvYaw.setText(String.format("yaw   %+.1f°", mYaw));
+            mTvPitch.setText(String.format("pitch %+.1f°", mPitch));
+            mTvRoll.setText(String.format("roll  %+.1f°", mRoll));
+        }
+        @Override public void onState(String s) {
+            boolean c = VrController.isConnected();
+            mStatus.setText((c ? "✔ 手柄已连接 | " : "🎮 ") + s);
+            mStatus.setTextColor(c ? 0xff9dff9d : 0xffff9d3f);
+            refreshConnectBtn();
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        setContentView(R.layout.activity_controller_test);
+        mStatus = (TextView) findViewById(R.id.ctl_status);
+        mTvYaw = (TextView) findViewById(R.id.att_yaw);
+        mTvPitch = (TextView) findViewById(R.id.att_pitch);
+        mTvRoll = (TextView) findViewById(R.id.att_roll);
+        mGyro = (TextView) findViewById(R.id.gyro_val);
+        mCalibInfo = (TextView) findViewById(R.id.calib_info);
+        mConnect = (Button) findViewById(R.id.ctl_connect);
+        mCalib = (Button) findViewById(R.id.btn_calib);
+        mAxis = (Button) findViewById(R.id.btn_axis);
+        for (int i = 0; i < 5; i++) {
+            mStateTv[i] = (TextView) findViewById(ROW_STATE[i]);
+            mCountTv[i] = (TextView) findViewById(ROW_COUNT[i]);
+        }
+
+        mConnect.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (mStarted) {
+                    VrController.stop();          // 用户明确断开:双端一起停
+                    mStarted = false;
+                    toast("手柄已断开(眼镜侧指针同时失效)");
+                } else {
+                    VrController.start(ControllerTestActivity.this, mListener);
+                    mStarted = true;
+                    toast("手柄连接中…");
+                }
+                refreshConnectBtn();
+            }
+        });
+
+        mCalib.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (mCalibStep == 0) {
+                    mCalibYaw1 = mYaw;
+                    mCalibStep = 1;
+                    mCalib.setText("📐 90° 校准:② 转 90° 后记终点");
+                    mCalibInfo.setText("已记起点,沿桌边缓慢转 90° 后再按");
+                } else {
+                    float d = mYaw - mCalibYaw1;
+                    if (d > 180f) d -= 360f;
+                    if (d < -180f) d += 360f;
+                    d = Math.abs(d);
+                    mCalibStep = 0;
+                    mCalib.setText("📐 90° 校准:① 记起点");
+                    if (Math.abs(d - 90f) > 40f) {
+                        mCalibInfo.setText("失误:Δ=" + Math.round(d)
+                                + "°(需≈90°),未修改量程");
+                        toast("校准失误,未计入");
+                    } else {
+                        float factor = 90f / d;
+                        VrController.calibrateGyroScale(factor);
+                        mCalibInfo.setText("成功:Δ=" + Math.round(d) + "°,量程 ×"
+                                + String.format("%.2f", factor));
+                        refreshGyro();
+                        toast("量程校准成功,已持久化");
+                    }
+                }
+            }
+        });
+
+        mAxis.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                VrController.AXIS_PRESET = (VrController.AXIS_PRESET + 1) % 6;
+                VrController.resetAttitude();     // 轴向变了,姿态作废重初始化
+                refreshAxis();
+                toast("轴向预设 → " + VrController.AXIS_PRESET);
+            }
+        });
+
+        VrController.start(this, mListener);      // 确保连接运行 + 注册本页监听
+        mStarted = true;
+        refreshRows();
+        refreshGyro();
+        refreshAxis();
+        refreshConnectBtn();
+    }
+
+    @Override
+    protected void onDestroy() {
+        VrController.removeListener(mListener);   // 只注销,不 stop(眼镜侧继续用)
+        super.onDestroy();
+    }
+
+    private void refreshRows() {
+        for (int i = 0; i < 5; i++) {
+            int bit = ROW_BITS[i];
+            boolean lit = mPressed[bit];
+            mStateTv[i].setText(lit ? "● 按下" : "○");
+            mStateTv[i].setTextColor(lit ? 0xff40ff70 : 0xff888888);
+            mCountTv[i].setText("×" + mCounts[bit]);
+        }
+    }
+
+    private void refreshGyro() {
+        mGyro.setText(String.format("量程:%.4f dps/LSB", VrController.GYRO_DPS_PER_LSB));
+    }
+
+    private void refreshAxis() {
+        mAxis.setText("轴向: " + VrController.AXIS_PRESET
+                + (VrController.AXIS_PRESET == 0 ? "(默认)" : ""));
+    }
+
+    private void refreshConnectBtn() {
+        mConnect.setText(mStarted ? "断开手柄" : "连接手柄");
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+}

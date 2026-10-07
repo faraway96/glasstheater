@@ -75,6 +75,11 @@ public class MainActivity extends Activity {
         findViewById(R.id.vrctrl).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggleVrCtrl(); }
         });
+        findViewById(R.id.ctltest).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, ControllerTestActivity.class));
+            }
+        });
         findViewById(R.id.mirror).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 startActivity(new Intent(MainActivity.this, MirrorActivity.class));

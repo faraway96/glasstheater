@@ -106,5 +106,12 @@
             android:layout_marginTop="8dp"
             android:text="🎮 手柄连接(3DoF 按键+姿态)"/>
 
+        <Button
+            android:id="@+id/ctltest"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="🕹 手柄测试(手机)"/>
+
 </LinearLayout>
 </ScrollView>

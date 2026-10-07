@@ -19,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * V3: 华为 VR 手柄(3DoF)接入。BLE 名过滤 → GATT 直连(免配对)→ 订阅 ffb4a651
@@ -54,10 +55,13 @@ public class VrController {
 
     private static volatile VrController sInst;
 
+    /** 多监听:眼镜待机页/播放页/手机测试页并存;复制时遍历,注册去重 */
+    private static final CopyOnWriteArrayList<Listener> sListeners =
+            new CopyOnWriteArrayList<Listener>();
+
     private final Context mApp;
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private final AttitudeSolver mSolver = new AttitudeSolver();
-    private volatile Listener mListener;
     private BluetoothAdapter mAdapter;
     private BluetoothLeScanner mScanner;
     private BluetoothGatt mGatt;
@@ -99,9 +103,19 @@ public class VrController {
     public static void start(Context c, Listener l) {
         VrController i = sInst;
         if (i == null) { i = new VrController(c.getApplicationContext()); sInst = i; }
-        i.mListener = l;
+        addListener(l);
         i.mStarted = true;
         i.begin();
+    }
+
+    /** 注册监听(去重;不改变连接运行状态) */
+    public static void addListener(Listener l) {
+        if (l != null) sListeners.addIfAbsent(l);
+    }
+
+    /** 注销监听(不影响连接;手机页退出时用,勿调 stop) */
+    public static void removeListener(Listener l) {
+        if (l != null) sListeners.remove(l);
     }
 
     public static void stop() {
@@ -364,14 +378,15 @@ public class VrController {
         return (short) ((b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8));
     }
 
-    /* ---------------- 主线程分发 ---------------- */
+    /* ---------------- 主线程分发(遍历全部监听者,单个异常不互相影响) ---------------- */
 
     private void state(final String s) {
         log(s);
         mMain.post(new Runnable() {
             @Override public void run() {
-                Listener l = mListener;
-                if (l != null) l.onState(s);
+                for (Listener l : sListeners) {
+                    try { l.onState(s); } catch (Throwable ignored) { }
+                }
             }
         });
     }
@@ -379,8 +394,9 @@ public class VrController {
     private void notifyButton(final int bit, final boolean down) {
         mMain.post(new Runnable() {
             @Override public void run() {
-                Listener l = mListener;
-                if (l != null) l.onButton(bit, down);
+                for (Listener l : sListeners) {
+                    try { l.onButton(bit, down); } catch (Throwable ignored) { }
+                }
             }
         });
     }
@@ -388,8 +404,9 @@ public class VrController {
     private void notifyPose(final float[] q) {
         mMain.post(new Runnable() {
             @Override public void run() {
-                Listener l = mListener;
-                if (l != null) l.onPose(q);
+                for (Listener l : sListeners) {
+                    try { l.onPose(q); } catch (Throwable ignored) { }
+                }
             }
         });
     }

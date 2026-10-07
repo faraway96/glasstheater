@@ -18,14 +18,18 @@ public class TestPadView extends View {
             {"触摸板", "(保留)", "音量−", "音量+", "Home", "返回"};  // 下标=帧内 bit
     /** 显示顺序:Home / 返回 / 音量+ / 音量− / 触摸板 */
     private static final int[] ROW_BITS = {4, 5, 3, 2, 0};
-    private final RectF mExit = new RectF(500, 1300, 1100, 1500);
+    private final RectF mExit = new RectF(820, 1240, 1460, 1440);    // 退出测试(右下)
+    private final RectF mCalib = new RectF(140, 1240, 780, 1440);    // 量程校准(左下)
+    private final RectF mAxis = new RectF(1180, 60, 1500, 160);      // 轴向预设循环(右上,小)
 
     private final boolean[] mPressed = new boolean[6];
     private final int[] mCounts = new int[6];
     private final long[] mFlashUntil = new long[6];
     private float mYaw, mPitch, mRoll;
     private float mPtrX = S / 2f, mPtrY = S / 2f;
-    private boolean mPtrOn, mPtrInExit;
+    private boolean mPtrOn, mPtrInExit, mPtrInCalib, mPtrInAxis;
+    /** 校准向导横幅:0=无 1=第一步 2=第二步 4=失误提示 */
+    private int mCalibState;
 
     private final Paint mTitle = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mHint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -39,6 +43,8 @@ public class TestPadView extends View {
     private final Paint mPtr = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mRowBg = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mPtrDot = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mBanner = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mBtnSml = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public TestPadView(Context c) {
         super(c);
@@ -74,6 +80,12 @@ public class TestPadView extends View {
         mPtrDot.setColor(0xFF40FF70);
         mPtrDot.setStyle(Paint.Style.FILL);
         mRowBg.setStyle(Paint.Style.FILL);
+        mBanner.setTextAlign(Paint.Align.CENTER);
+        mBanner.setFakeBoldText(true);
+        mBanner.setTextSize(58);
+        mBtnSml.setTextAlign(Paint.Align.CENTER);
+        mBtnSml.setColor(0xFFCCCCCC);
+        mBtnSml.setTextSize(52);
     }
 
     /** 全量刷新(指针/姿态 60Hz 节流后推送;按键沿立即推送) */
@@ -85,8 +97,13 @@ public class TestPadView extends View {
         mYaw = yaw; mPitch = pitch; mRoll = roll;
         mPtrX = px; mPtrY = py; mPtrOn = ptrOn;
         mPtrInExit = ptrOn && mExit.contains(px, py);
+        mPtrInCalib = ptrOn && mCalib.contains(px, py);
+        mPtrInAxis = ptrOn && mAxis.contains(px, py);
         invalidate();
     }
+
+    /** 校准向导横幅状态(0=无 1=第一步 2=第二步 4=失误提示) */
+    public void setCalib(int state) { mCalibState = state; invalidate(); }
 
     /** 按键按下闪烁 */
     public void flash(int bit) {
@@ -98,6 +115,12 @@ public class TestPadView extends View {
 
     /** 退出按钮命中测试(内容坐标) */
     public boolean hitExit(float x, float y) { return mExit.contains(x, y); }
+
+    /** 量程校准按钮命中测试 */
+    public boolean hitCalib(float x, float y) { return mCalib.contains(x, y); }
+
+    /** 轴向预设小按钮命中测试 */
+    public boolean hitAxis(float x, float y) { return mAxis.contains(x, y); }
 
     @Override
     protected void onDraw(Canvas canvas) {
@@ -144,19 +167,50 @@ public class TestPadView extends View {
 
         c.drawText(String.format("yaw %+.1f°   pitch %+.1f°   roll %+.1f°",
                 mYaw, mPitch, mRoll), S / 2f, y + 60, mAtt);
-        c.drawText(String.format("指针 %d , %d", (int) mPtrX, (int) mPtrY),
+        c.drawText(String.format("指针 %d , %d   量程 %.4f dps/LSB",
+                (int) mPtrX, (int) mPtrY, VrController.GYRO_DPS_PER_LSB),
                 S / 2f, y + 128, mSmall);
 
-        boolean flashExit = now < mFlashUntil[5];
+        // 校准向导横幅
+        if (mCalibState != 0) {
+            mBanner.setColor(mCalibState == 4 ? 0xFFFF5252 : 0xFF40FF70);
+            String t = mCalibState == 1 ? "① 把任一条棱对准桌面边角 → 按触摸板"
+                    : mCalibState == 2 ? "② 沿桌面边缓慢转 90° → 到位按触摸板"
+                    : "Δ 偏差过大(>40°),未计入 · 再点「📐」重试";
+            c.drawText(t, S / 2f, 320, mBanner);
+        }
+
+        // 右上小按钮:轴向预设循环(实时生效)
         mBtnP.setStyle(Paint.Style.FILL);
-        mBtnP.setColor(flashExit ? 0xFF0A4A2A : (mPtrInExit ? 0xFF0E3320 : 0xFF0A2015));
-        c.drawRoundRect(mExit, 36, 36, mBtnP);
+        mBtnP.setColor(mPtrInAxis ? 0xFF203040 : 0xFF101820);
+        c.drawRoundRect(mAxis, 20, 20, mBtnP);
         mBtnP.setStyle(Paint.Style.STROKE);
-        mBtnP.setStrokeWidth(mPtrInExit || flashExit ? 14f : 6f);
-        mBtnP.setColor(flashExit ? 0xFF40FF70 : (mPtrInExit ? 0xFF40FF70 : 0xFF2A6A45));
-        c.drawRoundRect(mExit, 36, 36, mBtnP);
-        c.drawText("退出测试", S / 2f, mExit.centerY() + 34, mBtnTxt);
+        mBtnP.setStrokeWidth(mPtrInAxis ? 10f : 4f);
+        mBtnP.setColor(mPtrInAxis ? 0xFF9DB8FF : 0xFF3A5A7A);
+        c.drawRoundRect(mAxis, 20, 20, mBtnP);
+        c.drawText("轴向:" + VrController.AXIS_PRESET,
+                mAxis.centerX(), mAxis.centerY() + 18, mBtnSml);
+
+        // 底部双按钮:📐量程校准 / 退出测试
+        drawBigBtn(c, mCalib, mPtrInCalib, now < mFlashUntil[0],
+                "📐 量程校准", 0xFF2A1030, 0xFF4A2050, 0xFF5A2A6A, 0xFFFF9DE0);
+        drawBigBtn(c, mExit, mPtrInExit, now < mFlashUntil[5],
+                "退出测试", 0xFF0A2015, 0xFF0E3320, 0xFF2A6A45, 0xFF40FF70);
 
         if (mPtrOn) StandbyView.drawCross(c, mPtrX, mPtrY, mPtr, mPtrDot);
+    }
+
+    private void drawBigBtn(Canvas c, RectF r, boolean hot, boolean flash,
+                            String label, int fill, int fillHot,
+                            int stroke, int strokeHot) {
+        mBtnP.setStyle(Paint.Style.FILL);
+        mBtnP.setColor(flash ? 0xFF3A3A3A : (hot ? fillHot : fill));
+        c.drawRoundRect(r, 36, 36, mBtnP);
+        mBtnP.setStyle(Paint.Style.STROKE);
+        mBtnP.setStrokeWidth(hot || flash ? 14f : 6f);
+        mBtnP.setColor(flash ? strokeHot : (hot ? strokeHot : stroke));
+        c.drawRoundRect(r, 36, 36, mBtnP);
+        mBtnTxt.setTextSize(88);
+        c.drawText(label, r.centerX(), r.centerY() + 32, mBtnTxt);
     }
 }

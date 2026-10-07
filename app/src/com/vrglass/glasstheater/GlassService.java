@@ -21,6 +21,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -71,8 +72,9 @@ public class GlassService extends Service {
 
     /* ---- V3: 待机页手柄交互 ---- */
     private static final int S = 1600;              // 内容逻辑坐标(与 StandbyView 一致)
-    private static final float PTR_PER_DEG = 18f;   // 每°像素(yaw/pitch→指针,±44°覆盖全屏)
-    /** 方向反转身开关(实测若左右/上下反了,置 1) */
+    /** 透视系数:半屏 800px 对应 ±30° FOV → K=800/tan30°≈1386(指哪打哪的指向投影) */
+    public static volatile float PTR_K = 1386f;
+    /** 方向反转身开关(实测若左右/上下反了,置 1;作用于指向向量 vx/vy) */
     public static volatile int PTR_INVERT_X = 0;
     public static volatile int PTR_INVERT_Y = 0;
 
@@ -88,17 +90,15 @@ public class GlassService extends Service {
     private float mYaw, mPitch, mRoll;
     private long mLastPoseMs;
     private long mPoseN, mPoseNLast;   // 诊断:位姿回调计数
-    private float mYaw0, mPitch0;      // 指针参考朝向(长按 Home 回正)
-    private boolean mWasConn;
+    private int mCalibStep;            // 90° 校准向导:0=未进行 1=待记起点 2=待记终点
+    private float mCalibYaw1;
 
-    /** 长按 Home(0.6s)= 指针回正:把手柄当前朝向定义为屏幕中心 */
+    /** 长按 Home(0.6s)= 指针回正:重置 qRel 参考系,十字回到画面中心 */
     private final Runnable mRecenterRun = new Runnable() {
         @Override public void run() {
-            mYaw0 = mYaw;
-            mPitch0 = mPitch;
+            VrController.recenter();
             pushPose();
-            android.util.Log.i("GlassService", "手柄: 指针回正 yaw0=" + (int) mYaw0
-                    + " pitch0=" + (int) mPitch0);
+            android.util.Log.i("GlassService", "手柄: 指针回正");
         }
     };
 
@@ -107,12 +107,7 @@ public class GlassService extends Service {
         @Override public void onPose(float[] q) { handlePose(q); }
         @Override public void onState(String s) {
             mVrState = s;
-            boolean c = VrController.isConnected();
-            if (c && !mWasConn) {
-                mYaw0 = 0; mPitch0 = 0;   // 重连后求解器已重置回正,参考同步归零
-            }
-            mWasConn = c;
-            if (!c && mStandby != null && !mTestMode) {
+            if (!VrController.isConnected() && mStandby != null && !mTestMode) {
                 mStandby.setPointer(mPtrX, mPtrY, false);   // 断连即隐藏指针
             }
             updateStandbyInfo();
@@ -123,25 +118,27 @@ public class GlassService extends Service {
         return v < lo ? lo : (v > hi ? hi : v);
     }
 
-    /** 姿态→内容坐标指针(yaw→x,pitch→y;与 DeskActivity 的 DeskActivity.PTR_PER_DEG 同思路) */
+    /** 姿态→内容坐标指针:指向投影模型。回调四元数即 qRel(相对最近一次回正),
+     *  v = R(qRel)·(0,0,-1) 为指向单位向量,透视投影 px=800+(vx/−vz)·K,py=800−(vy/−vz)·K */
     private void handlePose(float[] q) {
         float x = q[0], y = q[1], z = q[2], w = q[3];
-        float fwx = -2f * (x * z + w * y);
-        float fwy = -2f * (y * z - w * x);
-        float fwz = -(1f - 2f * (x * x + y * y));
-        mYaw = (float) Math.toDegrees(Math.atan2(fwx, -fwz));
-        mPitch = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, fwy))));
+        float vx = -2f * (x * z + w * y);          // 指向向量(体前向 = -z)
+        float vy = -2f * (y * z - w * x);
+        float vz = -(1f - 2f * (x * x + y * y));   // 居中时 ≈ -1
+        float sx = PTR_INVERT_X != 0 ? -1f : 1f;
+        float sy = PTR_INVERT_Y != 0 ? -1f : 1f;
+        float tz = -vz;
+        if (tz < 0.35f) tz = 0.35f;                // 指向偏离 >≈70° 时钳位,防切线爆炸
+        float tx = clampf((vx * sx) / tz, -0.62f, 0.62f);
+        float ty = clampf((vy * sy) / tz, -0.62f, 0.62f);
+        mPtrX = clampf(S / 2f + tx * PTR_K, 120, S - 120);   // 钳在光学清晰区内
+        mPtrY = clampf(S / 2f - ty * PTR_K, 120, S - 120);
+        // 欧拉角(测试页显示,相对回正参考)
+        mYaw = (float) Math.toDegrees(Math.atan2(vx, -vz));
+        mPitch = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, vy))));
         float ry = 2f * (x * y + w * z);
         mRoll = (float) Math.toDegrees(Math.atan2(ry,
                 (float) Math.sqrt(Math.max(1e-6f, 1f - ry * ry))));
-        float sx = PTR_INVERT_X != 0 ? -1f : 1f;
-        float sy = PTR_INVERT_Y != 0 ? -1f : 1f;
-        float dyaw = mYaw - mYaw0;                // 相对参考朝向(±180° 回绕)
-        if (dyaw > 180f) dyaw -= 360f;
-        if (dyaw < -180f) dyaw += 360f;
-        float dpit = mPitch - mPitch0;
-        mPtrX = clampf(S / 2f + dyaw * PTR_PER_DEG * sx, 120, S - 120);   // 钳在光学清晰区内
-        mPtrY = clampf(S / 2f - dpit * PTR_PER_DEG * sy, 120, S - 120);
         mPoseN++;
         long now = android.os.SystemClock.uptimeMillis();
         if (now - mLastPoseMs < 16) return;   // ~60Hz 节流
@@ -170,12 +167,33 @@ public class GlassService extends Service {
         mCounts[bit]++;
         if (mTestMode) {
             if (mTestPad != null) mTestPad.flash(bit);
-            if (bit == 5) {                       // 返回键=退出测试页
-                exitTest();
-            } else if (bit == 0 && mTestPad != null && mTestPad.hitExit(mPtrX, mPtrY)) {
-                exitTest();                       // 指针命中「退出测试」+触摸板
+            if (bit == 5) {                                   // 返回键
+                if (mCalibStep != 0) cancelCalib();           // 校准中=取消向导
+                else exitTest();
+            } else if (bit == 0) {
+                if (mCalibStep == 1) {                        // 校准①:记起点
+                    mCalibYaw1 = mYaw;
+                    mCalibStep = 2;
+                    if (mTestPad != null) mTestPad.setCalib(2);
+                    toast("已记录起点,沿桌面边缓慢转 90°");
+                } else if (mCalibStep == 2) {                 // 校准②:记终点并折算
+                    finishCalib();
+                } else if (mTestPad != null && mTestPad.hitCalib(mPtrX, mPtrY)) {
+                    mCalibStep = 1;                           // 进入校准向导
+                    if (mTestPad != null) mTestPad.setCalib(1);
+                    toast("把任一条棱对准桌面边角,按触摸板开始");
+                } else if (mTestPad != null && mTestPad.hitAxis(mPtrX, mPtrY)) {
+                    VrController.AXIS_PRESET = (VrController.AXIS_PRESET + 1) % 6;
+                    VrController.resetAttitude();             // 轴向变了,姿态作废重初始化
+                    pushPose();
+                    toast("轴向预设 → " + VrController.AXIS_PRESET);
+                } else if (mTestPad != null && mTestPad.hitExit(mPtrX, mPtrY)) {
+                    exitTest();                               // 指针命中「退出测试」+触摸板
+                } else {
+                    pushPose();                               // 立即刷新按下态
+                }
             } else {
-                pushPose();                       // 立即刷新按下态
+                pushPose();
             }
         } else {
             if (bit == 0 && mStandby != null && mStandby.hitTest(mPtrX, mPtrY)) {
@@ -185,10 +203,43 @@ public class GlassService extends Service {
         }
     }
 
+    /** 校准终点:Δ=|yaw2−yaw1|,越接近 90° 越好;|Δ−90|>40° 判失误不计入 */
+    private void finishCalib() {
+        float d = mYaw - mCalibYaw1;
+        if (d > 180f) d -= 360f;
+        if (d < -180f) d += 360f;
+        d = Math.abs(d);
+        mCalibStep = 0;
+        if (Math.abs(d - 90f) > 40f) {
+            if (mTestPad != null) mTestPad.setCalib(4);
+            toast("校准失误:Δ=" + Math.round(d) + "°(需接近 90°),未修改量程,可重试");
+            android.util.Log.i("GlassService", "校准失败 Δ=" + d);
+        } else {
+            float factor = 90f / d;
+            VrController.calibrateGyroScale(factor);
+            if (mTestPad != null) mTestPad.setCalib(0);
+            toast("量程校准成功:Δ=" + Math.round(d) + "°,量程 ×"
+                    + String.format("%.2f", factor));
+        }
+        pushPose();
+    }
+
+    private void cancelCalib() {
+        mCalibStep = 0;
+        if (mTestPad != null) mTestPad.setCalib(0);
+        toast("校准已取消");
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
     private void enterTest() {
         mTestMode = true;
+        mCalibStep = 0;
         if (mStandby != null) mStandby.setVisibility(View.GONE);
         if (mTestPad != null) {
+            mTestPad.setCalib(0);
             mTestPad.setVisibility(View.VISIBLE);
             mTestPad.update(mPressed, mCounts, mYaw, mPitch, mRoll,
                     mPtrX, mPtrY, VrController.isConnected());
@@ -198,6 +249,7 @@ public class GlassService extends Service {
 
     private void exitTest() {
         mTestMode = false;
+        mCalibStep = 0;
         if (mTestPad != null) mTestPad.setVisibility(View.GONE);
         if (mStandby != null) {
             mStandby.setVisibility(View.VISIBLE);

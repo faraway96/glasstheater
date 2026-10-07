@@ -13,6 +13,7 @@ import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanResult;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -38,10 +39,12 @@ public class VrController {
             UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
 
     /** gyro 原始值→rad/s:量程未活体钉死,按同系列 ±2000dps 满量程 int16 取 2000/32768
-     *  (挥动 ±1300 ≈ 79dps,与抓包观感吻合);若实测转向过快/过慢,调这一个常数。 */
+     *  (挥动 ±1300 ≈ 79dps,与抓包观感吻合);可经 90° 校准向导实测修正(SharedPreferences 持久化)。 */
     public static volatile float GYRO_DPS_PER_LSB = 2000f / 32768f;
     /** accel 原始值→g:抓包实测 1g≈32650 */
     public static final float ACCEL_LSB_PER_G = 32650f;
+    /** 轴向贴片预设 0..5(传感器轴→体轴 x右/y上/z后 的重映射),测试页可循环切换实时生效 */
+    public static volatile int AXIS_PRESET = 0;
 
     public interface Listener {
         void onButton(int bit, boolean down);  // bit: 0/2/3/4/5
@@ -81,6 +84,11 @@ public class VrController {
 
     private VrController(Context app) {
         mApp = app;
+        try {
+            SharedPreferences sp = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            float v = sp.getFloat("gyro_dps_per_lsb", -1f);
+            if (v > 0.001f && v < 1f) GYRO_DPS_PER_LSB = v;
+        } catch (Exception ignored) { }
         BluetoothManager bm = (BluetoothManager) app.getSystemService(Context.BLUETOOTH_SERVICE);
         if (bm != null) mAdapter = bm.getAdapter();
         if (mAdapter != null) mScanner = mAdapter.getBluetoothLeScanner();
@@ -107,6 +115,37 @@ public class VrController {
     public static boolean isConnected() {
         VrController i = sInst;
         return i != null && i.mConnected;
+    }
+
+    private static final String PREFS = "vrctrl";
+
+    /** 指针回正:当前手柄朝向定义为正前方(qRel 参考系重置) */
+    public static void recenter() {
+        VrController i = sInst;
+        if (i != null) i.mSolver.recenter();
+    }
+
+    /** 姿态重置(轴向预设切换后调用;下一帧自动从重力重初始化并回正) */
+    public static void resetAttitude() {
+        VrController i = sInst;
+        if (i != null) i.mSolver.reset();
+    }
+
+    /** 90° 校准向导回调:按实测 Δ 折算量程修正系数,立即生效并持久化 */
+    public static void calibrateGyroScale(float factor) {
+        if (!(factor > 0.2f) || factor > 5f) return;   // 荒谬系数拒收
+        float v = GYRO_DPS_PER_LSB * factor;
+        if (v < 0.004f) v = 0.004f;
+        if (v > 0.4f) v = 0.4f;
+        GYRO_DPS_PER_LSB = v;
+        log("量程校准: ×" + factor + " → " + v + " dps/LSB");
+        VrController i = sInst;
+        if (i != null) {
+            try {
+                i.mApp.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                        .edit().putFloat("gyro_dps_per_lsb", v).apply();
+            } catch (Exception ignored) { }
+        }
     }
 
     /* ---------------- 生命周期 ---------------- */
@@ -281,6 +320,20 @@ public class VrController {
         float gx = le16(b, 8) * k;
         float gy = le16(b, 10) * k;
         float gz = le16(b, 12) * k;
+
+        // 轴向贴片预设(传感器轴→体轴 x右/y上/z后;全部为 det=+1 的 Proper Rotation)
+        switch (AXIS_PRESET) {
+            case 1: { float nx = gy,  ny = gx,  nz = -gz; gx = nx; gy = ny; gz = nz;
+                      float mx = ay,  my = ax,  mz = -az; ax = mx; ay = my; az = mz; break; }
+            case 2: { float nx = gx,  ny = gz,  nz = -gy; gx = nx; gy = ny; gz = nz;
+                      float mx = ax,  my = az,  mz = -ay; ax = mx; ay = my; az = mz; break; }
+            case 3: { float nx = gz,  ny = gy,  nz = -gx; gx = nx; gy = ny; gz = nz;
+                      float mx = az,  my = ay,  mz = -ax; ax = mx; ay = my; az = mz; break; }
+            case 4: { gx = -gx; gy = gy;  gz = -gz;  ax = -ax; ay = ay;  az = -az; break; }
+            case 5: { float nx = -gy, ny = -gx, nz = -gz; gx = nx; gy = ny; gz = nz;
+                      float mx = -ay, my = -ax, mz = -az; ax = mx; ay = my; az = mz; break; }
+            default: break;
+        }
 
         // dt 用帧内 BE u32 时间戳(10µs tick),u32 回绕安全
         long ts = 0;

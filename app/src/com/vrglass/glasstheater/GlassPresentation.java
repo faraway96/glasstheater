@@ -65,13 +65,20 @@ public class GlassPresentation extends Presentation {
         mGl = new VrGlRenderer();
         mGl.start(out, new VrGlRenderer.Host() {
             @Override public void onInputSurface(Surface s) {
+                mGlInput = s;
                 if (mCb != null) mCb.onGlassSurface(s);
             }
         });
         mGl.setMode(mSbsMode);
         mGl.setFill(mFill);
+        if (m3dofOn) mGl.set3dof(true);
+        if (mSbs3dOn) mGl.setSbs3d(true);
         if (mVideoW > 0) mGl.setVideoSize(mVideoW, mVideoH);
     }
+
+    /** GL 渲染器的输入面(1280x720):外部内容源(虚拟屏桌面)可直接挂上 */
+    public Surface glInputSurface() { return mGlInput; }
+    private Surface mGlInput;
 
     private void stopGl() {
         if (mGl != null) {
@@ -101,6 +108,31 @@ public class GlassPresentation extends Presentation {
 
     public void setMirrorMode(int m) {
         if (mGl != null) mGl.setMirrorMode(m);
+    }
+
+    /** V2: 3DoF 开关(记录状态,重建 GL 后仍生效) */
+    public void set3dof(boolean on) {
+        m3dofOn = on;
+        if (mGl != null) mGl.set3dof(on);
+    }
+
+    public boolean is3dof() { return mGl != null && m3dofOn; }
+    private volatile boolean m3dofOn;
+
+    /** V2: SBS 左右 3D 分目(左眼左半/右眼右半) */
+    public void setSbs3d(boolean on) {
+        mSbs3dOn = on;
+        if (mGl != null) mGl.setSbs3d(on);
+    }
+    private volatile boolean mSbs3dOn;
+
+    /** IMU 位姿(x,y,z,w 回正后);GL 线程每圈取用 */
+    public void setPose(float x, float y, float z, float w) {
+        if (mGl != null) mGl.setPose(x, y, z, w);
+    }
+
+    public void setScreenParams(float distM, float horizDeg) {
+        if (mGl != null) mGl.setScreenParams(distM, horizDeg);
     }
 
     public void setScale(float f) {

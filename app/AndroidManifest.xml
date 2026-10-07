@@ -15,6 +15,7 @@
 
     <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
 
+        <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
     <application
         android:label="GlassTheater"
         android:theme="@style/AppTheme"
@@ -51,9 +52,45 @@
         <activity android:name=".TestCardActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>
+
+        <activity android:name=".ImuTestActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>
+
+        <activity android:name=".DeskActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>
+
+        <activity android:name=".DeskHomeActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>
+
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
+        <service android:name=".DeskKeepService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback"/>
+
+        <activity android:name=".PermActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>
         <activity android:name=".GlassPlayActivity"
             android:exported="false"
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="com.vrglass.glasstheater.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
     </application>
+<queries>
+    <package android:name="moe.shizuku.privileged.api"/>
+</queries>
 </manifest>

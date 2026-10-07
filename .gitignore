@@ -10,3 +10,10 @@ __pycache__/
 # 临时
 *.log
 .lastbuild*
+
+# 工具链中间产物(可重建)
+tools/*.deb
+tools/data.tar
+tools/alib_tmp/
+tools/adb_new
+tools/adb_real

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FF101010"
+    android:gravity="center"
+    android:orientation="vertical">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="🖥️ 眼镜桌面运行中"
+        android:textColor="#FFFFFFFF"
+        android:textSize="44sp"/>
+
+    <TextView
+        android:id="@+id/deskhome_info"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp"
+        android:text="owner 自举成功:此 Activity 正运行在虚拟屏上"
+        android:textColor="#FF9CDCFE"
+        android:textSize="22sp"/>
+</LinearLayout>

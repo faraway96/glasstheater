@@ -1,6 +1,7 @@
 package com.vrglass.glasstheater;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -51,6 +52,13 @@ public class GlassPlayActivity extends Activity {
     private AudioDeviceInfo mGlassAudio;
     private boolean mFinished;
 
+    /* ---- V2: 3DoF 头动巨幕 ---- */
+    private static final String ACT_USB_PERM = "com.vrglass.glasstheater.USB_PERM";
+    private ImuReader mImu;
+    private boolean m3dofOn;
+    private boolean mSbs3dOn;
+    private Button mBtn3dof;
+
     private final Runnable mPoll = new Runnable() {
         @Override public void run() {
             if (mPlayer != null && mPrepared) {
@@ -64,9 +72,28 @@ public class GlassPlayActivity extends Activity {
                 } catch (IllegalStateException ignored) { }
             }
             mHandler.postDelayed(this, 500);
+            if (mImu != null) {
+                ImuReader.Stats s = mImu.stats();
+                float[] eu = new float[3];
+                mImu.getEulerDeg(eu);
+                mInfo.setText(String.format(
+                        "IMU %s | %dHz f=%d e=%d | yaw%.0f° pitch%.0f° roll%.0f°",
+                        s.running ? s.ifaceDesc : s.phase,
+                        s.hz, s.frames, s.errs, eu[0], eu[1], eu[2]));
+            }
         }
     };
     private boolean mSeekDragging;
+
+    /** USB 权限弹窗结果 → 开 IMU */
+    private final BroadcastReceiver mUsbPerm = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            UsbDevice d = (UsbDevice) i.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+            boolean ok = i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+            if (ok && d != null && m3dofOn) startImu();
+            else if (!ok) toast("USB 权限被拒,3DoF 不可用");
+        }
+    };
 
     private final BroadcastReceiver mUsbDetach = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
@@ -152,6 +179,26 @@ public class GlassPlayActivity extends Activity {
                 }
             }
         });
+        mBtn3dof = (Button) findViewById(R.id.btn3dof);
+        mBtn3dof.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggle3dof(); }
+        });
+        final Button btn3d = (Button) findViewById(R.id.btn3d);
+        btn3d.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                mSbs3dOn = !mSbs3dOn;
+                btn3d.setText(mSbs3dOn ? "3D:SBS" : "3D:关");
+                if (mPres != null) mPres.setSbs3d(mSbs3dOn);
+                toast(mSbs3dOn ? "SBS 左右 3D:请播左右格式的 3D 片源"
+                               : "3D 关闭:双眼同画面");
+            }
+        });
+        findViewById(R.id.btncenter).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (mImu != null) { mImu.recenter(); toast("已回正"); }
+                else toast("先开 3DoF");
+            }
+        });
         mSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) { }
             @Override public void onStartTrackingTouch(SeekBar sb) { mSeekDragging = true; }
@@ -162,6 +209,7 @@ public class GlassPlayActivity extends Activity {
         });
 
         registerReceiver(mUsbDetach, new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED));
+        registerReceiver(mUsbPerm, new IntentFilter(ACT_USB_PERM));
         mDm.registerDisplayListener(mDispListener, null);
 
         initSession();
@@ -216,6 +264,7 @@ public class GlassPlayActivity extends Activity {
             }
         });
         if (mVideoW > 0) mPres.setVideoSize(mVideoW, mVideoH);
+        if (m3dofOn) mPres.set3dof(true);
         try {
             mPres.show();
             mInfo.setText("眼镜屏 [" + mGlassDisplayId + "] 已接管");
@@ -373,6 +422,66 @@ public class GlassPlayActivity extends Activity {
         else if (mPlayer != null && mPrepared) mPlayer.seekTo(0);
     }
 
+    /* ---- V2: 3DoF 开关与 IMU 生命周期 ---- */
+    private void toggle3dof() {
+        m3dofOn = !m3dofOn;
+        mBtn3dof.setText(m3dofOn ? "3DoF:开" : "3DoF:关");
+        if (mPres != null) mPres.set3dof(m3dofOn);
+        if (m3dofOn) {
+            UsbManager um = (UsbManager) getSystemService(USB_SERVICE);
+            UsbDevice d = ImuReader.findDevice(um);
+            if (d == null) {
+                toast("未找到眼镜 IMU(12d1:107E),插好眼镜再试");
+                m3dofOn = false;
+                mBtn3dof.setText("3DoF:关");
+                if (mPres != null) mPres.set3dof(false);
+                return;
+            }
+            if (!um.hasPermission(d)) {
+                try {
+                    Intent pi = new Intent(ACT_USB_PERM).setPackage(getPackageName());
+                    PendingIntent p = PendingIntent.getBroadcast(this, 0, pi,
+                            PendingIntent.FLAG_MUTABLE);
+                    um.requestPermission(d, p);
+                    toast("请允许访问 USB 设备");
+                } catch (Exception e) {
+                    toast("权限请求失败: " + e);
+                    m3dofOn = false;
+                    mBtn3dof.setText("3DoF:关");
+                    if (mPres != null) mPres.set3dof(false);
+                }
+                return;
+            }
+            startImu();
+        } else {
+            stopImu();
+        }
+    }
+
+    private void startImu() {
+        if (mImu != null) return;
+        UsbManager um = (UsbManager) getSystemService(USB_SERVICE);
+        UsbDevice d = ImuReader.findDevice(um);
+        if (d == null || !um.hasPermission(d)) return;
+        mImu = new ImuReader();
+        mImu.setPoseSink(new ImuReader.PoseSink() {
+            @Override public void onPose(float x, float y, float z, float w) {
+                if (m3dofOn && mPres != null) mPres.setPose(x, y, z, w);
+            }
+        });
+        mImu.setListener(new ImuReader.Listener() {
+            @Override public void onImuEvent(String what) { toast("IMU: " + what); }
+        }, new Handler(Looper.getMainLooper()));
+        mImu.start(um, d);
+    }
+
+    private void stopImu() {
+        if (mImu != null) {
+            mImu.stop();
+            mImu = null;
+        }
+    }
+
     private void fail(String msg) {
         toast("播放失败: " + msg);
         mInfo.setText(msg);
@@ -420,8 +529,10 @@ public class GlassPlayActivity extends Activity {
         super.onDestroy();
         GlassService.sPlaying = false;
         mFinished = true;
+        stopImu();
         mHandler.removeCallbacks(mPoll);
         unregisterReceiver(mUsbDetach);
+        unregisterReceiver(mUsbPerm);
         mDm.unregisterDisplayListener(mDispListener);
         releasePlayer();
         if (mPres != null) {

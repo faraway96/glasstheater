@@ -34,6 +34,16 @@ public class VrGlRenderer {
     private final Object mLock = new Object();
     private android.os.HandlerThread mCbThread;
 
+    /* ---- V2: 3DoF 头动追踪巨幕(docs/02 落地路径第 4 步) ---- */
+    private volatile boolean m3dof;
+    private volatile float mDist = 3.0f;       // 巨幕距离(米)
+    private volatile float mScreenDeg = 62f;   // 巨幕水平张角(度)
+    private volatile boolean mSbs3d;           // SBS 左右 3D 分目
+    private final Object mPoseLock = new Object();
+    private final float[] mQ = {0, 0, 0, 1};   // 显示位姿 x,y,z,w(回正后,IMU 世界系)
+    private volatile long mPoseMs;             // 0=尚无数据
+    private long mLastQLog;                    // 渲染侧诊断日志节流
+
     public void start(Surface out, Host host) {
         mHost = host;
         mPendingOut = out;
@@ -66,6 +76,28 @@ public class VrGlRenderer {
     public void setFill(boolean f) { mFill = f; mFrameDirty = true; kick(); }
     public void setMirrorMode(int m) { mMirror = m; mFrameDirty = true; kick(); }
     public void setScale(float f) { mScale = f; mFrameDirty = true; kick(); }
+
+    /** SBS 左右 3D:左眼取左半幅、右眼取右半幅(双眼视差→立体感) */
+    public void setSbs3d(boolean on) { mSbs3d = on; mFrameDirty = true; kick(); }
+
+    /** 3DoF 开关:开=连续渲染+四元数旋转巨幕(世界锚定);关=原 2D SBS 管道 */
+    public void set3dof(boolean on) {
+        m3dof = on;
+        if (!on) mPoseMs = 0;
+        mFrameDirty = true;
+        kick();
+    }
+
+    /** IMU 线程投喂位姿(x,y,z,w,回正后) */
+    public void setPose(float x, float y, float z, float w) {
+        synchronized (mPoseLock) {
+            mQ[0] = x; mQ[1] = y; mQ[2] = z; mQ[3] = w;
+        }
+        mPoseMs = android.os.SystemClock.uptimeMillis();
+    }
+    public void setScreenParams(float distM, float horizDeg) {
+        mDist = distM; mScreenDeg = horizDeg; mFrameDirty = true; kick();
+    }
 
     private void kick() { synchronized (mLock) { mLock.notifyAll(); } }
 
@@ -111,6 +143,15 @@ public class VrGlRenderer {
         int uST = GLES20.glGetUniformLocation(prog, "uST");
         int uTex = GLES20.glGetUniformLocation(prog, "uTex");
 
+        /* 3DoF 透视管线 */
+        int prog3 = buildProgram3();
+        int aPos3 = GLES20.glGetAttribLocation(prog3, "aPos3");
+        int aUV = GLES20.glGetAttribLocation(prog3, "aUV");
+        int uMVP = GLES20.glGetUniformLocation(prog3, "uMVP");
+        int uCrop3 = GLES20.glGetUniformLocation(prog3, "uCrop");
+        int uST3 = GLES20.glGetUniformLocation(prog3, "uST");
+        int uTex3 = GLES20.glGetUniformLocation(prog3, "uTex");
+
         final Object frameLock = new Object();
         st.setOnFrameAvailableListener(new SurfaceTexture.OnFrameAvailableListener() {
             @Override public void onFrameAvailable(SurfaceTexture s) {
@@ -119,25 +160,28 @@ public class VrGlRenderer {
             }
         }, cbh);
         float[] xform = new float[16];
+        long mLastTexLog = 0;
         long lastRender = 0;
         int lastW = 0, lastH = 0;
 
         while (mRunning) {
             synchronized (frameLock) {
-                try { frameLock.wait(50); } catch (InterruptedException ignored) { }
+                try { frameLock.wait(m3dof ? 6 : 50); } catch (InterruptedException ignored) { }
             }
             if (!mRunning) break;
             long nowN = System.nanoTime();
             if (nowN - lastRender > 100_000_000L) mFrameDirty = true;  /* 100ms 兜底 */
-            if (!mFrameDirty) continue;
+            if (!mFrameDirty && !m3dof) continue;   /* 3DoF=头在动,每圈都画(swap 阻塞到 90Hz) */
             lastRender = nowN;
-            try {
-                st.updateTexImage();
-            } catch (Exception e) {
-                continue;
+            if (mFrameDirty) {
+                try {
+                    st.updateTexImage();
+                } catch (Exception e) {
+                    if (!m3dof) continue;
+                }
+                mFrameDirty = false;
+                st.getTransformMatrix(xform);
             }
-            mFrameDirty = false;
-            st.getTransformMatrix(xform);
 
             int[] sz = new int[2];
             EGL14.eglQuerySurface(disp, eglOut, EGL14.EGL_WIDTH, sz, 0);
@@ -153,6 +197,14 @@ public class VrGlRenderer {
                 try { st.setDefaultBufferSize(vw, vh); } catch (Exception ignored) { }
                 lastW = vw; lastH = vh;
                 mFrameDirty = true;
+            }
+
+            /* 桌面链路遥测:texTs=0 ⇒ VD 从未产出帧(内容源问题);非 0 ⇒ 帧已进纹理(绘制侧问题) */
+            if (nowN - mLastTexLog > 5000) {
+                mLastTexLog = nowN;
+                android.util.Log.i("Desk", "GL循环 W=" + W + " H=" + H
+                        + " mode=" + mode + " texTs=" + st.getTimestamp()
+                        + " videoWH=" + mVideoW + "x" + mVideoH);
             }
             /* 裁切窗(uv)与有效内容尺寸 */
             float cx0 = 0f, cy0 = 0f, cx1 = 1f, cy1 = 1f;
@@ -175,13 +227,38 @@ public class VrGlRenderer {
             GLES20.glUniformMatrix4fv(uST, 1, false, xform, 0);
 
             GLES20.glUniform4f(uCrop, cx0, cy0, cx1, cy1);
-            if (mode == 0) {
+            float midX = cx0 + (cx1 - cx0) * 0.5f;          // SBS 3D:左右半幅分界
+            int eyeW = mSbs3d ? Math.max(1, vw2 / 2) : vw2; // SBS 时单眼内容宽=整幅一半(修正宽高比)
+            if (m3dof) {
+                /* SBS 双视口,左右眼同姿(3DoF);roll 对齐面板几何(SBS-B: 左+90/右-90)。
+                 * SBS 3D:左眼取左半幅、右眼取右半幅(uCrop 半窗),宽高比按单眼内容算 */
+                int rL = ((mode == 1) ? -90 : 90) + rotX;
+                int rR = ((mode == 1) ? 90 : -90) + rotX;
+                if (mSbs3d) {
+                    drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
+                            xform, cx0, cy0, midX, cy1, 0, 0, W / 2, H, eyeW, vh2b, rL);
+                    drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
+                            xform, midX, cy0, cx1, cy1, W / 2, 0, W / 2, H, eyeW, vh2b, rR);
+                } else {
+                    drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
+                            xform, cx0, cy0, cx1, cy1, 0, 0, W / 2, H, vw2, vh2b, rL);
+                    drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
+                            xform, cx0, cy0, cx1, cy1, W / 2, 0, W / 2, H, vw2, vh2b, rR);
+                }
+            } else if (mode == 0) {
                 drawViewport(aPos, uXform, 0, 0, W, H, vw2, vh2b, rotX, mFill, mScale);
             } else {
                 int rL = ((mode == 1) ? -90 : 90) + rotX;
                 int rR = ((mode == 1) ? 90 : -90) + rotX;
-                drawViewport(aPos, uXform, 0, 0, W / 2, H, vw2, vh2b, rL, mFill, mScale);
-                drawViewport(aPos, uXform, W / 2, 0, W / 2, H, vw2, vh2b, rR, mFill, mScale);
+                if (mSbs3d) {
+                    GLES20.glUniform4f(uCrop, cx0, cy0, midX, cy1);
+                    drawViewport(aPos, uXform, 0, 0, W / 2, H, eyeW, vh2b, rL, mFill, mScale);
+                    GLES20.glUniform4f(uCrop, midX, cy0, cx1, cy1);
+                    drawViewport(aPos, uXform, W / 2, 0, W / 2, H, eyeW, vh2b, rR, mFill, mScale);
+                } else {
+                    drawViewport(aPos, uXform, 0, 0, W / 2, H, vw2, vh2b, rL, mFill, mScale);
+                    drawViewport(aPos, uXform, W / 2, 0, W / 2, H, vw2, vh2b, rR, mFill, mScale);
+                }
             }
             EGL14.eglSwapBuffers(disp, eglOut);
         }
@@ -190,10 +267,147 @@ public class VrGlRenderer {
         try { in.release(); st.release(); } catch (Exception ignored) { }
         mInput = null;
         GLES20.glDeleteProgram(prog);
+        GLES20.glDeleteProgram(prog3);
         GLES20.glDeleteTextures(1, tex, 0);
         EGL14.eglMakeCurrent(disp, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
         EGL14.eglDestroySurface(disp, eglOut);
         EGL14.eglDestroyContext(disp, ctx);
+    }
+
+    /**
+     * V2 3DoF 单眼:透视投影 + 四元数视图,巨幕 quad 世界锚定。
+     * 约定:G = A ⊗ Q ⊗ B,Q=显示位姿(回正后 identity);
+     *   A=Rx(-90°) IMU世界(ẑ=上)→GL世界(+Y=上);B=Rx(+90°) 头体系约定(forward=+Y,up=+Z)。
+     *   回正时 A⊗B=I → 相机正对 (0,0,-dist) 的巨幕。rollImg 对齐面板几何(图像+θ ⟺ 相机 roll -θ)。
+     */
+    private void drawEye3d(int prog, int aPos, int aUV, int uMVP, int uST, int uCrop, int uTex,
+            float[] xform, float cx0, float cy0, float cx1, float cy1,
+            int vx, int vy, int vpw, int vph, int contW, int contH, int rollImg) {
+        GLES20.glUseProgram(prog);
+        GLES20.glUniformMatrix4fv(uST, 1, false, xform, 0);
+        GLES20.glUniform4f(uCrop, cx0, cy0, cx1, cy1);
+        GLES20.glUniform1i(uTex, 0);
+
+        float[] q = new float[4];
+        synchronized (mPoseLock) { System.arraycopy(mQ, 0, q, 0, 4); }
+        /* G = Q 直接用(2026-10-06 实测定案):Q 的数值系=回正体轴(x右/y上/z后),
+         * 与 GL 相机静止系一一对应(ŷ_b↦+Y上、-ẑ_b↦-Z视线、x̂_b↦+X右),无需任何固定共轭。
+         * 旧写法 A⊗Q⊗conj(A) 会把 yaw(绕ŷ_b)共轭到视轴 roll、roll(绕ẑ_b)共轭到 yaw
+         * ——实测症状"低头抬头正确、摇头屏幕跟着移动和旋转"完全吻合。 */
+        float[] G = q;
+
+        /* 诊断:每秒一条渲染侧位姿(与 ImuReader 的 流/gyro窗 行并排对比,定位投递链路) */
+        long nowMs = android.os.SystemClock.uptimeMillis();
+        if (nowMs - mLastQLog >= 1000) {
+            mLastQLog = nowMs;
+            android.util.Log.i("ImuReader", String.format(
+                    "渲染侧Q q=[%.3f %.3f %.3f %.3f] age=%dms G=[%.3f %.3f %.3f %.3f]",
+                    q[0], q[1], q[2], q[3], nowMs - mPoseMs, G[0], G[1], G[2], G[3]));
+        }
+
+        /* 巨幕 quad(世界系,z 轴负方向) */
+        float d = mDist;
+        float halfW = d * (float) Math.tan(Math.toRadians(mScreenDeg) / 2f) * Math.max(0.2f, mScale);
+        float aspect = contH > 0 ? contW / (float) contH : 16f / 9f;
+        float halfH = halfW / aspect;
+
+        float[] V = rotMatFromQuat(new float[]{-G[0], -G[1], -G[2], G[3]});  // R(G)ᵀ
+        float[] proj = new float[16];
+        Matrix.perspectiveM(proj, 0, FOV_Y, vpw / (float) vph, 0.05f, 200f);
+        float[] Rcam = new float[16];
+        Matrix.setIdentityM(Rcam, 0);
+        Matrix.rotateM(Rcam, 0, rollImg, 0, 0, 1);       // 相机 roll +rollImg(实测:-号会 180° 颠倒)
+        float[] Veye = new float[16];
+        Matrix.multiplyMM(Veye, 0, Rcam, 0, V, 0);
+        float[] mvp = new float[16];
+        Matrix.multiplyMM(mvp, 0, proj, 0, Veye, 0);
+        GLES20.glUniformMatrix4fv(uMVP, 1, false, mvp, 0);
+
+        mQuadPos.position(0);
+        mQuadPos.put(new float[]{
+                -halfW, -halfH, -d,
+                 halfW, -halfH, -d,
+                -halfW,  halfH, -d,
+                 halfW,  halfH, -d}).position(0);
+        mQuadUV.position(0);
+        mQuadUV.put(new float[]{0, 0, 1, 0, 0, 1, 1, 1}).position(0);
+
+        GLES20.glViewport(vx, vy, vpw, vph);
+        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 0, mQuadPos);
+        GLES20.glEnableVertexAttribArray(aPos);
+        GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 0, mQuadUV);
+        GLES20.glEnableVertexAttribArray(aUV);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    private static final float[] AX_A = qFromAxisAngle(1, 0, 0, -90);  // ẑ上→+Y
+    private static final float[] AX_B = qFromAxisAngle(1, 0, 0, 90);   // 体轴约定 fwd=+Y,up=+Z
+    private static final float FOV_Y = 78f;
+    private final FloatBuffer mQuadPos = ByteBuffer.allocateDirect(12 * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer();
+    private final FloatBuffer mQuadUV = ByteBuffer.allocateDirect(8 * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer();
+
+    /** 哈密顿积 (x,y,z,w) */
+    private static float[] quatMul(float[] a, float[] b, float[] out) {
+        float ax = a[0], ay = a[1], az = a[2], aw = a[3];
+        float bx = b[0], by = b[1], bz = b[2], bw = b[3];
+        float[] r = out != null ? out : new float[4];
+        r[0] = aw * bx + ax * bw + ay * bz - az * by;
+        r[1] = aw * by - ax * bz + ay * bw + az * bx;
+        r[2] = aw * bz + ax * by - ay * bx + az * bw;
+        r[3] = aw * bw - ax * bx - ay * by - az * bz;
+        return r;
+    }
+
+    private static float[] qFromAxisAngle(int x, int y, int z, float deg) {
+        float h = (float) Math.toRadians(deg) / 2f;
+        float s = (float) Math.sin(h);
+        return new float[]{x * s, y * s, z * s, (float) Math.cos(h)};
+    }
+
+    /** 单位四元数 → 旋转矩阵(列主序) */
+    private static float[] rotMatFromQuat(float[] q) {
+        float x = q[0], y = q[1], z = q[2], w = q[3];
+        float xx = x * x, yy = y * y, zz = z * z;
+        float xy = x * y, xz = x * z, yz = y * z;
+        float wx = w * x, wy = w * y, wz = w * z;
+        return new float[]{
+                1 - 2 * (yy + zz), 2 * (xy + wz), 2 * (xz - wy), 0,
+                2 * (xy - wz), 1 - 2 * (xx + zz), 2 * (yz + wx), 0,
+                2 * (xz + wy), 2 * (yz - wx), 1 - 2 * (xx + yy), 0,
+                0, 0, 0, 1};
+    }
+
+    private static int buildProgram3() {
+        String vs = "attribute vec3 aPos3;\n"
+                + "attribute vec2 aUV;\n"
+                + "uniform mat4 uMVP;\n"
+                + "uniform mat4 uST;\n"
+                + "uniform vec4 uCrop;\n"
+                + "varying vec2 vTC;\n"
+                + "void main(){ gl_Position = uMVP * vec4(aPos3,1.0);"
+                + " vTC = (uST * vec4(mix(uCrop.xy, uCrop.zw, aUV),0.0,1.0)).xy; }";
+        String fs = "#extension GL_OES_EGL_image_external : require\n"
+                + "precision mediump float;\n"
+                + "uniform samplerExternalOES uTex;\n"
+                + "varying vec2 vTC;\n"
+                + "void main(){ gl_FragColor = texture2D(uTex, vTC); }";
+        int[] ok = new int[1];
+        int v = GLES20.glCreateShader(GLES20.GL_VERTEX_SHADER);
+        GLES20.glShaderSource(v, vs);
+        GLES20.glCompileShader(v);
+        int f = GLES20.glCreateShader(GLES20.GL_FRAGMENT_SHADER);
+        GLES20.glShaderSource(f, fs);
+        GLES20.glCompileShader(f);
+        int p = GLES20.glCreateProgram();
+        GLES20.glAttachShader(p, v);
+        GLES20.glAttachShader(p, f);
+        GLES20.glLinkProgram(p);
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0);
+        GLES20.glDeleteShader(v);
+        GLES20.glDeleteShader(f);
+        return p;
     }
 
     private static void drawViewport(int aPos, int uXform,

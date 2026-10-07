@@ -16,14 +16,16 @@ aapt package -f -m -M "$ROOT/AndroidManifest.xml" -S "$ROOT/res" \
     -I "$SDK" -J "$WORK/gen" --min-sdk-version 33 --target-sdk-version 33
 
 echo "[2/6] ecj 编译 Java"
+LIBS="$ROOT/libs/api-13.1.5.jar:$ROOT/libs/provider-13.1.5.jar:$ROOT/libs/runtime-3.1.1.jar"
 java -jar "$HOME/ecj/ecj.jar" -source 1.8 -target 1.8 -encoding UTF-8 \
-    -bootclasspath "$SDK" -nowarn -proc:none \
+    -bootclasspath "$SDK" -classpath "$LIBS" -nowarn -proc:none \
     -d "$WORK/classes" \
     $(find "$ROOT/src" "$WORK/gen" -name '*.java')
 
 echo "[3/6] d8 转 dex"
 d8 --release --lib "$SDK" --min-api 33 \
-    --output "$WORK" $(find "$WORK/classes" -name '*.class')
+    --output "$WORK" $(find "$WORK/classes" -name '*.class') \
+    "$ROOT/libs/api-13.1.5.jar" "$ROOT/libs/provider-13.1.5.jar" "$ROOT/libs/runtime-3.1.1.jar"
 test -f "$WORK/classes.dex"
 
 echo "[4/6] 打包资源"

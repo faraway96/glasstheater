@@ -1,64 +1,97 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="12dp">
-
-    <TextView
-        android:id="@+id/status"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:textColor="#ff9d3f"
-        android:textSize="13sp"
-        android:fontFamily="monospace"/>
+    android:fillViewport="true">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:layout_marginTop="8dp">
+        android:orientation="vertical"
+        android:padding="12dp">
 
-        <Button
-            android:id="@+id/refresh"
-            android:layout_width="wrap_content"
+        <TextView
+            android:id="@+id/status"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="刷新媒体库"/>
-
-        <EditText
-            android:id="@+id/url"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:layout_marginStart="8dp"
-            android:hint="视频 URL 或文件路径"
+            android:textColor="#ff9d3f"
             android:textSize="13sp"
-            android:singleLine="true"/>
+            android:fontFamily="monospace"/>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="8dp">
+
+            <Button
+                android:id="@+id/refresh"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="刷新媒体库"/>
+
+            <EditText
+                android:id="@+id/url"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="8dp"
+                android:hint="视频 URL 或文件路径"
+                android:textSize="13sp"
+                android:singleLine="true"/>
+
+            <Button
+                android:id="@+id/play_url"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="播放"/>
+        </LinearLayout>
 
         <Button
-            android:id="@+id/play_url"
-            android:layout_width="wrap_content"
+            android:id="@+id/mirror"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="播放"/>
+            android:text="📱 手机画面投眼镜(矫正镜像)"/>
+
+        <Button
+            android:id="@+id/testcard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="📺 眼镜测试卡(显示文字)"/>
+
+        <Button
+            android:id="@+id/imutest"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="🧭 IMU 测试(956Hz 头动追踪)"/>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="8dp">
+
+            <Button
+                android:id="@+id/desk"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="🖥️ 巨幕桌面"/>
+
+            <Button
+                android:id="@+id/perm"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="🔐 权限管理"/>
+        </LinearLayout>
+
+        <ListView
+            android:id="@+id/list"
+            android:layout_width="match_parent"
+            android:layout_height="300dp"
+            android:layout_marginTop="8dp"/>
     </LinearLayout>
-
-    <Button
-        android:id="@+id/mirror"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="📱 手机画面投眼镜(矫正镜像)"/>
-
-    <Button
-        android:id="@+id/testcard"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="📺 眼镜测试卡(显示文字)"/>
-
-    <ListView
-        android:id="@+id/list"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:layout_marginTop="8dp"/>
-</LinearLayout>
+</ScrollView>

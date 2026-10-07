@@ -76,6 +76,21 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(MainActivity.this, TestCardActivity.class));
             }
         });
+        findViewById(R.id.imutest).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, ImuTestActivity.class));
+            }
+        });
+        findViewById(R.id.desk).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, DeskActivity.class));
+            }
+        });
+        findViewById(R.id.perm).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, PermActivity.class));
+            }
+        });
         findViewById(R.id.play_url).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 String u = mUrl.getText().toString().trim();

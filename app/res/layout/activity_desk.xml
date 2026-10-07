@@ -58,6 +58,13 @@
             android:layout_marginTop="6dp"
             android:text="自举测试(owner Activity→虚拟屏)"/>
 
+        <Button
+            android:id="@+id/btn_ptr"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="🕹 手柄指针(3DoF 指向+触摸板确认)"/>
+
         <TextView
             android:id="@+id/tip"
             android:layout_width="match_parent"

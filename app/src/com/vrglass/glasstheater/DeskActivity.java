@@ -11,6 +11,7 @@ import android.view.Display;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.TextView;
@@ -48,6 +49,134 @@ public class DeskActivity extends Activity {
 
     private final Handler mUi = new Handler(Looper.getMainLooper());
 
+    /* ---- V3: 手柄指针(3DoF 指向虚拟屏 + 触摸板确认) ---- */
+    private static final float PTR_PER_DEG = 18f;   // 每°像素(±35.5°→全宽/±20°→全高)
+    private boolean mPtrOn;
+    private float mPtrX, mPtrY;                     // 指针位置(桌面 1280x720 坐标)
+    private long mLastPtrMs;
+    private PointerPres mPtrPres;
+
+    /** 透明覆盖层:画在虚拟屏上的指针(不动 GL 渲染路径) */
+    private class PointerPres extends android.app.Presentation {
+        final TextView mDot;
+        PointerPres(Display d) {
+            super(DeskActivity.this, d);
+            android.widget.FrameLayout root = new android.widget.FrameLayout(getContext());
+            mDot = new TextView(getContext());
+            mDot.setText("🎯");
+            mDot.setTextSize(28f);
+            root.addView(mDot, new android.widget.FrameLayout.LayoutParams(
+                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
+            setContentView(root);
+            Window w = getWindow();
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT);
+            w.setBackgroundDrawable(
+                    new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+            w.setFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        }
+        void move(float x, float y) {
+            mDot.setX(x - 20f);
+            mDot.setY(y - 20f);
+        }
+    }
+
+    private static float clampf(float v, float lo, float hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    /** 手柄回调(VrController 保证主线程):姿态→桌面坐标,触摸板=确认,返回=关指针 */
+    private final VrController.Listener mPtrListener = new VrController.Listener() {
+        @Override public void onButton(int bit, boolean down) {
+            if (!down || !mPtrOn) return;
+            if (bit == 0 && sDeskId > 0) {          // 触摸板按下=确认
+                shellExecQuiet("input -d " + sDeskId + " tap "
+                        + (int) mPtrX + " " + (int) mPtrY);
+            } else if (bit == 5) {                  // 返回=关指针
+                togglePointer();
+            }
+        }
+        @Override public void onPose(float[] q) {
+            float x = q[0], y = q[1], z = q[2], w = q[3];
+            // 前向向量(与 AttitudeSolver.getEulerDeg 同约定)→ yaw/pitch
+            float fwx = -2f * (x * z + w * y);
+            float fwy = -2f * (y * z - w * x);
+            float fwz = -(1f - 2f * (x * x + y * y));
+            float yawDeg = (float) Math.toDegrees(Math.atan2(fwx, -fwz));
+            float pitchDeg = (float) Math.toDegrees(Math.asin(
+                    Math.max(-1f, Math.min(1f, fwy))));
+            mPtrX = clampf(DESK_W / 2f + yawDeg * PTR_PER_DEG, 0, DESK_W - 1);
+            mPtrY = clampf(DESK_H / 2f - pitchDeg * PTR_PER_DEG, 0, DESK_H - 1);
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - mLastPtrMs < 16) return;      // ~60Hz 节流
+            mLastPtrMs = now;
+            if (mPtrPres != null) mPtrPres.move(mPtrX, mPtrY);
+        }
+        @Override public void onState(String s) {
+            say("🕹 指针 | " + s);
+        }
+    };
+
+    private void togglePointer() {
+        if (sDeskId < 0) { say("🕹 手柄指针:先创建虚拟屏"); return; }
+        mPtrOn = !mPtrOn;
+        ((Button) findViewById(R.id.btn_ptr)).setText(mPtrOn ? "🕹 指针:开" : "🕹 手柄指针(3DoF 指向+触摸板确认)");
+        if (mPtrOn) {
+            VrController.start(this, mPtrListener);
+            if (sShellDesk) {
+                // 受信屏(shell uid 建)不允许本 App 加窗口(实测 InvalidDisplayException)
+                // → 迁移为应用自建屏(PUBLIC+TOUCH,自举组合已验证),再挂指针层
+                Surface s = mPres != null ? mPres.glInputSurface() : null;
+                if (s == null) {
+                    say("🕹 眼镜未接管,无法迁移,指针未开");
+                    mPtrOn = false;
+                    VrController.stop();
+                    ((Button) findViewById(R.id.btn_ptr)).setText("🕹 手柄指针(3DoF 指向+触摸板确认)");
+                    return;
+                }
+                say("🕹 受信屏不支持指针层,迁移为应用屏…");
+                releaseDeskQuiet();
+                sVariant = 1;               // 跳过受信档,直接应用屏档
+                createDesk(s);
+                mUi.postDelayed(new Runnable() { @Override public void run() {
+                    if (mPtrOn && sDeskId > 0) showPointerPres();
+                }}, 1800);
+            } else {
+                showPointerPres();
+            }
+        } else {
+            hidePointerPres();
+            VrController.stop();
+            say("🕹 手柄指针已关");
+        }
+    }
+
+    private void showPointerPres() {
+        hidePointerPres();
+        Display d = mDm.getDisplay(sDeskId);
+        if (d == null) { say("🕹 虚拟屏 " + sDeskId + " 不可见"); return; }
+        mPtrPres = new PointerPres(d);
+        try {
+            mPtrPres.show();
+            Log.i(TAG, "PointerPres shown on display " + sDeskId);
+        } catch (Exception e) {
+            say("🕹 指针层启动失败: " + e);
+            Log.w(TAG, "PointerPres show fail", e);
+            mPtrPres = null;
+        }
+    }
+
+    private void hidePointerPres() {
+        if (mPtrPres != null) {
+            try { mPtrPres.dismiss(); } catch (Exception ignored) { }
+            mPtrPres = null;
+        }
+    }
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -66,6 +195,9 @@ public class DeskActivity extends Activity {
         });
         ((Button) findViewById(R.id.btn_selfboot)).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { selfboot(); }
+        });
+        ((Button) findViewById(R.id.btn_ptr)).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { togglePointer(); }
         });
         ((Button) findViewById(R.id.btn_browser)).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -111,6 +243,8 @@ public class DeskActivity extends Activity {
     /** 页面退出不释放 VD(静态存活);真正销毁(任务移除)才收 */
     @Override
     protected void onDestroy() {
+        hidePointerPres();
+        if (mPtrOn) { mPtrOn = false; VrController.stop(); }
         if (isFinishing()) releaseDesk("页面销毁");
         if (mPres != null) { try { mPres.dismiss(); } catch (Exception ignored) { } mPres = null; }
         super.onDestroy();
@@ -146,6 +280,7 @@ public class DeskActivity extends Activity {
         @Override public void onDisplayRemoved(int id) {
             if (id == mGlassDisplayId) {
                 mUi.post(new Runnable() { @Override public void run() {
+                    hidePointerPres();
                     releaseDesk("眼镜移除");
                     if (mPres != null) { try { mPres.dismiss(); } catch (Exception ignored) { } }
                     mPres = null; mGlassDisplayId = -1;
@@ -294,6 +429,9 @@ public class DeskActivity extends Activity {
     }
 
     private void releaseDesk(String why) {
+        hidePointerPres();
+        if (mPtrOn) { mPtrOn = false; VrController.stop(); }
+        ((Button) findViewById(R.id.btn_ptr)).setText("🕹 手柄指针(3DoF 指向+触摸板确认)");
         releaseDeskQuiet();
         stopService(new Intent(this, DeskKeepService.class));
         Log.i(TAG, "VD released: " + why);

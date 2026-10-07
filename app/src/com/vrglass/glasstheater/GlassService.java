@@ -373,6 +373,8 @@ public class GlassService extends Service {
             else if ("standby".equals(cmd)) exitTest();
             else if ("calon".equals(cmd)) { VrController.CAL_LOG = true; toast("标定日志: 开"); }
             else if ("caloff".equals(cmd)) { VrController.CAL_LOG = false; toast("标定日志: 关"); }
+            else if ("rawon".equals(cmd)) { VrController.LOG_RAW = true; toast("原始帧日志: 开"); }
+            else if ("rawoff".equals(cmd)) { VrController.LOG_RAW = false; toast("原始帧日志: 关"); }
         }
         return START_STICKY;
     }

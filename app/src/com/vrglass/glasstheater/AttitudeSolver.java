@@ -57,7 +57,12 @@ public class AttitudeSolver {
         float halfex = 0, halfey = 0, halfez = 0;
         float qa, qb, qc;
 
-        if (!((ax == 0) && (ay == 0) && (az == 0))) {
+        // 加速度门限(§14):IMU 动态换量程时 |a| 会掉到 0.2-0.7g,
+        // 此时不让 accel 参与重力修正(自动退化为纯陀螺积分, 不发散)
+        float an2 = ax * ax + ay * ay + az * az;
+        boolean accelTrusted = an2 > 0.81f && an2 < 1.21f;   // |a| ∈ 0.9..1.1g
+
+        if (accelTrusted) {
             recipNorm = invSqrt(ax * ax + ay * ay + az * az);
             ax *= recipNorm; ay *= recipNorm; az *= recipNorm;
 

@@ -182,12 +182,6 @@ public class GlassService extends Service {
             float dx = Math.abs(x / 255f * S - mTouchDownX / 255f * S);
             float dy = Math.abs(y / 255f * S - mTouchDownY / 255f * S);
             mTouchMaxDisp = Math.max(mTouchMaxDisp, Math.max(dx, dy));
-        } else if (mTouchOn) {                       // bit1 下降沿 = 抬手
-            if (mTouchMaxDisp < 40f) {
-                android.util.Log.i("GlassService", "手柄: 触摸轻点 ("
-                        + mTouchX + "," + mTouchY + ") disp=" + (int) mTouchMaxDisp);
-                handlePrimaryDown();
-            }
         }
         mTouchOn = contact;
         if (contact) { mTouchX = x; mTouchY = y; }
@@ -246,6 +240,11 @@ public class GlassService extends Service {
         }
         if (!down) return;
         mCounts[bit]++;
+        if (bit == 1 && mTouchOn && mTouchMaxDisp < 40f) {
+            android.util.Log.i("GlassService", "手柄: 触摸按压点击 ("
+                    + mTouchX + "," + mTouchY + ") disp=" + (int) mTouchMaxDisp);
+            handlePrimaryDown();   // 按压触摸板 = 点击(位移小才有效)
+        }
         if (mTestMode) {
             if (mTestPad != null) mTestPad.flash(bit);
             if (bit == 5) {                                   // 返回键

@@ -49,7 +49,7 @@ public class VrController {
     public static volatile int AXIS_PRESET = 0;
 
     public interface Listener {
-        void onButton(int bit, boolean down);  // bit: 0扳机/2/3/4/5
+        void onButton(int bit, boolean down);  // bit: 1触摸板按压/0扳机/2/3/4/5
         void onPose(float[] quat);            // {x,y,z,w}
         void onState(String s);               // 连接状态文本
         void onTouch(int x, int y, boolean contact);  // 触摸板触点 0..255
@@ -371,8 +371,8 @@ public class VrController {
         if (b.length >= 17) {
             int tx = b[15] & 0xFF;   // X(左右滑扫掠实测)
             int ty = b[16] & 0xFF;   // Y(上下滑扫掠实测)
-            // 接触状态只信 bit1(抬手后坐标清零, 无保持)
-            boolean tc = (keys & 0x02) != 0;
+            // 轻触判定 = 坐标流(0,0=无触摸);bit1=按压(点击), 走 onButton 沿
+            boolean tc = (tx != 0 || ty != 0);
             boolean contactChanged = tc != mPrevTouchOn;
             boolean moved = Math.abs(tx - mPrevTouchX) >= 2
                     || Math.abs(ty - mPrevTouchY) >= 2;
@@ -397,11 +397,10 @@ public class VrController {
             }
         }
 
-        // 按键上升/下降沿(bit0/2/3/4/5;bit1=触摸接触位,走 onTouch)
+        // 按键上升/下降沿(bit0=扳机/1=触摸板按压/2音量-/3音量+/4Home/5返回)
         if (mPrevKeys >= 0 && keys != mPrevKeys) {
             int diff = keys ^ mPrevKeys;
             for (int bit = 0; bit <= 5; bit++) {
-                if (bit == 1) continue;
                 if ((diff & (1 << bit)) != 0) {
                     notifyButton(bit, (keys & (1 << bit)) != 0);
                 }

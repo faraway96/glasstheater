@@ -18,6 +18,7 @@ import java.nio.FloatBuffer;
 /** GL 双视口渲染器: 输入=MediaPlayer SurfaceTexture, 输出=眼镜屏 Surface
  *  模式: 0=平铺 1=SBS-A(左半区逆90/右半区顺90) 2=SBS-B(反向) */
 public class VrGlRenderer {
+    private static final String TAG = "VrGlRenderer";
     public interface Host { void onInputSurface(Surface s); }
 
     /* ---- 3D 桌面场景钩子(docs/06 §1):null=纯巨幕(原行为, 零回归);
@@ -148,23 +149,62 @@ public class VrGlRenderer {
 
     private void kick() { synchronized (mLock) { mLock.notifyAll(); } }
 
+    /* ---- DEV-T1 帧时间统计: GL 线程写/任意线程经只读方法读(不新增 public static 可变字段——刹车令);
+     *   只加 long 计数与 SystemClock 计时, 渲染逻辑零改动, 无每帧堆分配 ---- */
+    private static final long SLOW_FRAME_NS = 11_000_000L;   // 90Hz 帧预算 ≈11.1ms
+    private static volatile long sFramesRendered;            // 已渲染帧数(全实例累计)
+    private static volatile long sFramesSlow;                // 单帧耗时 >11ms 的慢帧数
+
+    /** 已渲染总帧数(诊断只读; 自进程起含全部渲染器实例) */
+    public static long statFrames() { return sFramesRendered; }
+
+    /** >11ms 慢帧数(诊断只读; 换算慢帧率请与 statFrames 同时刻取样) */
+    public static long statSlowFrames() { return sFramesSlow; }
+
     private void loop() {
+        /* DEV-T1(R3): EGL 初始化失败路径逐级释放已分配资源并记日志后退出(原五处静默裸退);
+         * happy path(全部成功)路径与渲染行为零改动。roll/FOV/轴系/投影数学未触碰。 */
         EGLDisplay disp = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
         int[] ver = new int[2];
-        if (!EGL14.eglInitialize(disp, ver, 0, ver, 1)) return;
+        if (!EGL14.eglInitialize(disp, ver, 0, ver, 1)) {          // R3-①: 尚无资源可释, 记日志即退
+            android.util.Log.w(TAG, "EGL eglInitialize 失败, 渲染线程退出 disp=" + disp);
+            return;
+        }
         int[] cfgAttr = {EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
                 EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
                 EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_NONE};
         int[] num = new int[1];
         EGLConfig[] cfg = new EGLConfig[1];
         EGL14.eglChooseConfig(disp, cfgAttr, 0, cfg, 0, 1, num, 0);
-        if (num[0] == 0) return;
+        if (num[0] == 0) {                                         // R3-②: display 已初始化 → terminate
+            android.util.Log.w(TAG, "EGL 无可用 config, 渲染线程退出");
+            EGL14.eglTerminate(disp);
+            return;
+        }
         int[] ctxAttr = {EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE};
         EGLContext ctx = EGL14.eglCreateContext(disp, cfg[0], EGL14.EGL_NO_CONTEXT, ctxAttr, 0);
-        if (ctx == EGL14.EGL_NO_CONTEXT) return;
+        if (ctx == EGL14.EGL_NO_CONTEXT) {                         // R3-③: 同上
+            android.util.Log.w(TAG, "EGL createContext 失败 err=0x"
+                    + Integer.toHexString(EGL14.eglGetError()));
+            EGL14.eglTerminate(disp);
+            return;
+        }
         EGLSurface eglOut = EGL14.eglCreateWindowSurface(disp, cfg[0], mPendingOut, new int[]{EGL14.EGL_NONE}, 0);
-        if (eglOut == EGL14.EGL_NO_SURFACE) return;
-        if (!EGL14.eglMakeCurrent(disp, eglOut, eglOut, ctx)) return;
+        if (eglOut == EGL14.EGL_NO_SURFACE) {                      // R3-④: 补删 context
+            android.util.Log.w(TAG, "EGL createWindowSurface 失败 err=0x"
+                    + Integer.toHexString(EGL14.eglGetError()));
+            EGL14.eglDestroyContext(disp, ctx);
+            EGL14.eglTerminate(disp);
+            return;
+        }
+        if (!EGL14.eglMakeCurrent(disp, eglOut, eglOut, ctx)) {    // R3-⑤: 补删 surface+context
+            android.util.Log.w(TAG, "EGL makeCurrent 失败 err=0x"
+                    + Integer.toHexString(EGL14.eglGetError()));
+            EGL14.eglDestroySurface(disp, eglOut);
+            EGL14.eglDestroyContext(disp, ctx);
+            EGL14.eglTerminate(disp);
+            return;
+        }
 
         int[] tex = new int[1];
         GLES20.glGenTextures(1, tex, 0);
@@ -220,6 +260,7 @@ public class VrGlRenderer {
             if (nowN - lastRender > 100_000_000L) mFrameDirty = true;  /* 100ms 兜底 */
             if (!mFrameDirty && !m3dof) continue;   /* 3DoF=头在动,每圈都画(swap 阻塞到 90Hz) */
             lastRender = nowN;
+            long fStartNs = android.os.SystemClock.elapsedRealtimeNanos();   // DEV-T1: 帧计时起点(long 原语, 无堆分配)
             if (mFrameDirty) {
                 try {
                     st.updateTexImage();
@@ -329,6 +370,10 @@ public class VrGlRenderer {
                 }
             }
             EGL14.eglSwapBuffers(disp, eglOut);
+            if (android.os.SystemClock.elapsedRealtimeNanos() - fStartNs > SLOW_FRAME_NS) {
+                sFramesSlow++;                       // DEV-T1: >11ms 慢帧计数(含 swap 等 vsync 阻塞)
+            }
+            sFramesRendered++;                       // DEV-T1: 渲染帧总数
         }
 
         try { st.setOnFrameAvailableListener(null); } catch (Exception ignored) { }

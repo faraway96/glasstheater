@@ -27,7 +27,7 @@ public class ControllerTestActivity extends Activity {
     private final TextView[] mCountTv = new TextView[5];
 
     private TextView mStatus, mTvYaw, mTvPitch, mTvRoll, mGyro, mCalibInfo;
-    private TextView mTouch, mTrail, mBatt;
+    private TextView mTouch, mTrail, mBatt, mGlFrames;   // mGlFrames: DEV-T1 GL 帧统计行
     private TextView mRawGyro, mRawBias, mRawAccel;
     private final float[] mG3 = new float[3], mB3 = new float[3], mA3 = new float[3];
     private final float[] mT3 = new float[3];
@@ -76,6 +76,7 @@ public class ControllerTestActivity extends Activity {
             mRawAccel.setText(String.format(
                     "加计 g: %+.2f / %+.2f / %+.2f (模长 %.2f)",
                     mA3[0], mA3[1], mA3[2], mag));
+            refreshGlFrames();                       // DEV-T1: 帧统计随 20Hz 文本刷新
         }
         @Override public void onState(String s) {
             boolean c = VrController.isConnected();
@@ -112,6 +113,7 @@ public class ControllerTestActivity extends Activity {
         mRawGyro = (TextView) findViewById(R.id.raw_gyro);
         mRawBias = (TextView) findViewById(R.id.raw_bias);
         mRawAccel = (TextView) findViewById(R.id.raw_accel);
+        mGlFrames = (TextView) findViewById(R.id.gl_frames);   // DEV-T1: GL 帧统计(VrGlRenderer 只读查询)
         mCalibInfo = (TextView) findViewById(R.id.calib_info);
         mConnect = (Button) findViewById(R.id.ctl_connect);
         mCalib = (Button) findViewById(R.id.btn_calib);
@@ -211,6 +213,7 @@ public class ControllerTestActivity extends Activity {
         refreshGyro();
         refreshAxis();
         refreshBatt();
+        refreshGlFrames();                           // DEV-T1: 进页先给一次初值
         refreshConnectBtn();
         mPredict.setText("预测: " + VrController.PREDICT_MS + "ms");
         mSmooth.setText("平滑: " + SMOOTH_NAMES[mSmoothIdx]);
@@ -239,6 +242,12 @@ public class ControllerTestActivity extends Activity {
     private void refreshBatt() {
         int pct = VrController.getBattery();
         mBatt.setText(pct >= 0 ? "电量: " + pct + "%" : "电量: --");
+    }
+
+    /** DEV-T1: GL 帧统计一行显示(静态只读查询; VrGlRenderer 计数经方法暴露, 无 public static 可变字段) */
+    private void refreshGlFrames() {
+        mGlFrames.setText(String.format("GL帧: %d (慢帧>11ms: %d)",
+                VrGlRenderer.statFrames(), VrGlRenderer.statSlowFrames()));
     }
 
     private void refreshAxis() {

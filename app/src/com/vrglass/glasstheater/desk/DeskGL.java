@@ -1,6 +1,8 @@
 package com.vrglass.glasstheater.desk;
 
 import android.graphics.Bitmap;
+import android.opengl.EGL14;
+import android.opengl.EGLContext;
 import android.opengl.GLES20;
 
 import java.nio.ByteBuffer;
@@ -22,6 +24,30 @@ final class DeskGL {
     private static int sProgOes;                        // ViewPanel 专用(samplerExternalOES)
     private static int sOPos = -1, sOUV = -1, sOMVP = -1, sOTex = -1, sOTint = -1;
     private static final List<Integer> sDeleteQ = new ArrayList<Integer>();
+    /** DEV-T1(R2): 当前程序缓存所属 EGLContext(EGLObjectHandle.equals 按原生句柄比对;
+     *  注意 eglGetCurrentContext 每次返回新包装对象, 必须用 equals 而非引用比较) */
+    private static EGLContext sCtx;
+
+    /**
+     * DEV-T1(R2): per-context 程序缓存换建。program/texture id 是 per-context(per share-group)
+     * 资源——GlassService 桌面与 DeskPreviewActivity 预览各建独立 EGLContext(docs/06 §9.7),
+     * 旧单例缓存在另一 context 下语义无效(花屏/空绘)。检测当前 context 与缓存归属不一致即整体
+     * 作废重建; 旧 id 不跨 context 删(防误删新 context 复用的同名 id), 随旧 context 销毁由驱动回收
+     * (本工程每个 VrGlRenderer context 以 EGL_NO_CONTEXT 独享 share group, 最后 context 销毁即全释放)。
+     * GlassService 主路径(单活动 context)每次仅一次 handle 比对, 行为零变化; 预览路径经此处隔离。
+     * 须在 DeskGL 类锁内调用(program/programOes/consumeDeletes 均 static synchronized)。
+     */
+    private static void ensureCtx() {
+        EGLContext cur = EGL14.eglGetCurrentContext();
+        if (cur == null || cur.equals(EGL14.EGL_NO_CONTEXT)) return;   // 无当前 context: 维持原状(GL 调用自会失败)
+        if (sCtx != null && cur.equals(sCtx)) return;
+        sProg = 0;
+        sAPos = -1; sAUV = -1; sUMVP = -1; sUTex = -1; sUTint = -1;
+        sProgOes = 0;
+        sOPos = -1; sOUV = -1; sOMVP = -1; sOTex = -1; sOTint = -1;
+        synchronized (sDeleteQ) { sDeleteQ.clear(); }   // 待删纹理属旧 context, 不跨 context 删
+        sCtx = cur;
+    }
 
     /** 共享顶点缓冲:单位四边形 TRIANGLE_STRIP(pos3+uv2), 中心在原点 */
     static FloatBuffer unitQuad() {
@@ -37,6 +63,7 @@ final class DeskGL {
 
     /** 惰性建程序;返回程序 id(0=失败, 调用方跳过绘制) */
     static synchronized int program() {
+        ensureCtx();                                    // DEV-T1(R2): context 换建检测
         if (sProg != 0) return sProg;
         String vs = "attribute vec3 aPos3;\n"
                 + "attribute vec2 aUV;\n"
@@ -80,6 +107,7 @@ final class DeskGL {
 
     /** OES 程序(ViewPanel 专用, 与 sampler2D 分程序防状态泄漏, docs/06 §7) */
     static synchronized int programOes() {
+        ensureCtx();                                    // DEV-T1(R2): context 换建检测
         if (sProgOes != 0) return sProgOes;
         String vs = "#extension GL_OES_EGL_image_external : require\n"
                 + "attribute vec3 aPos3;\n"
@@ -152,6 +180,7 @@ final class DeskGL {
     }
 
     static synchronized void consumeDeletes() {
+        ensureCtx();                                    // DEV-T1(R2): 帧头先做 context 换建检测(队列已在换建时清空)
         synchronized (sDeleteQ) {
             for (Integer t : sDeleteQ) {
                 try { GLES20.glDeleteTextures(1, new int[]{t}, 0); } catch (Throwable ignored) { }

@@ -29,8 +29,8 @@ public class DeskMedia {
     private final String[] mPaths = new String[MAX_ITEMS];
     private int mCount, mIndex;
     private MediaPlayer mPlayer;
-    private Surface mSurface;
-    private boolean mWantPlay;
+    private volatile Surface mSurface;              // DEV-T1(N4/C3): GL 线程写(attach)/主线程读写(detach/attachInner/open)
+    private volatile boolean mWantPlay;             // DEV-T1(N4/C3): 同上, 保主线程读到最新意图防误跳起播
     private boolean mScanned;
     private int mFailRun;                           // 连续失败计数(全库失败防打环)
     private final Handler mMain = new Handler(Looper.getMainLooper());

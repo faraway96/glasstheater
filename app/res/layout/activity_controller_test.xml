@@ -169,6 +169,17 @@
             android:text="加计 g: -"
             android:fontFamily="monospace"/>
 
+        <!-- DEV-T1: GL 帧统计一行(VrGlRenderer 渲染循环 >11ms 慢帧计数, 静态只读查询) -->
+        <TextView
+            android:id="@+id/gl_frames"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="GL帧: 0 (慢帧>11ms: 0)"
+            android:textColor="#9dff9d"
+            android:textSize="12sp"
+            android:fontFamily="monospace"/>
+
         <TextView
             android:id="@+id/touch_val"
             android:layout_width="match_parent"

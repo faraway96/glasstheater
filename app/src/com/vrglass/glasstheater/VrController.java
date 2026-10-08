@@ -89,8 +89,8 @@ public class VrController {
     private final Handler mMain = new Handler(Looper.getMainLooper());
     /* 倾斜姿态解(加计绝对, 无积分零漂): FFB4 无陀螺源, [8..13] 实为磁力计(受扰不可靠) */
     private static final float TILT_ALPHA = 0.25f;   // 加计低通系数
-    private float mTiltPitch, mTiltRoll;             // 绝对倾斜(度, 平滑后)
-    private float mPitch0, mRoll0;                   // 回正参考(=躯干方向, 躯干跟随会缓移)
+    private volatile float mTiltPitch, mTiltRoll;    // 绝对倾斜(度, 平滑后); DEV-T1(B4/N1): binder 线程写(onFrame)/主线程读(getTilt)
+    private volatile float mPitch0, mRoll0;          // 回正参考(=躯干方向, 躯干跟随会缓移); DEV-T1(B4/N1) 同上
     private boolean mTiltInit;
     private float mTiltPitchPrev, mTiltRollPrev;     // 帧间差 → 角速度
 
@@ -98,8 +98,8 @@ public class VrController {
     public static volatile int MAG_INV_X = 0;   // 磁轴取反(方向不符时逐轴切换)
     public static volatile int MAG_INV_Y = 0;
     public static volatile int MAG_INV_Z = 0;
-    private float mYawAbs;                // 绝对磁航向(度, 平滑后)
-    private float mYaw0;                  // 回正参考
+    private volatile float mYawAbs;       // 绝对磁航向(度, 平滑后); DEV-T1(B4/N1): binder 写/主线程读(getTilt)
+    private volatile float mYaw0;         // 回正参考; DEV-T1(B4/N1) 同上
     private boolean mYawInit;
 
     /* ---- 躯干跟随软回正(docs/09 §3.2-① 官方参数移植, 倾斜空间适配) ----

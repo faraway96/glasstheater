@@ -72,29 +72,32 @@ public class DeskScene {
     private boolean mHasHit;
     private Panel mHover, mPendingHover;
     private long mPendingSince;
-    private long mActiveUntil;
+    /* ---- DEV-T1(A1) 跨线程字段族: 主线程(service)与 GL 线程双向读写, volatile 保可见性与
+     *   引用/32 位写的原子性(mActiveUntil 为 volatile long, JLS 17.7 保 64 位原子)。
+     *   注意: volatile 只解决可见性, 不做复合操作互斥——动画态的 RMW 竞窗与既有行为同级, 见 DEV-T1 报告。 ---- */
+    private volatile long mActiveUntil;                // 主线程写(onButton 闪亮窗)/GL 读写(updateRayAndHover)
 
     /* ---- 组纹理(预构建;P3 起右面板为 ViewPanel, 组纹理仅左面板) ---- */
     private final int[] mTexL = new int[4];
     private volatile boolean mRelibPending;            // 媒体库到位重建
     private volatile boolean mResetPending;            // 设置面板重绘(控制源轮换)
-    private String[] mLibTitles;
+    private volatile String[] mLibTitles;              // DEV-T1(A1): 主线程写(setLibrary)/GL 读(sideBitmapFor)
     /* ---- P3: 应用网格 + 电量 HUD ---- */
-    private String[] mAppNames, mAppPkgs;
-    private android.graphics.Bitmap[] mAppIcons;
+    private volatile String[] mAppNames, mAppPkgs;     // DEV-T1(A1 同类): 主线程写(setApps)/GL 读(drawAppsGrid/maxAppPage)
+    private volatile android.graphics.Bitmap[] mAppIcons;   // DEV-T1(N3): 图标线程写/GL 读, 仅 mAppsPending volatile 不保数组引用可见
     private volatile boolean mAppsPending;             // 图标线程装载完成 → 重建 HOME 左
     private volatile String mHudText = "…";
     private volatile boolean mHudPending;
-    private boolean mVpPressed;                        // ViewPanel 触控按压中
+    private volatile boolean mVpPressed;               // DEV-T1(A1): 主线程写(onButton)/GL 读(maybeVpMove)
     private long mLastVpMoveMs;
     /* ---- P4: 开机动画 + 组切换渐变 + 应用翻页 ---- */
-    private BootAnimPlayer mBoot;
+    private volatile BootAnimPlayer mBoot;             // DEV-T1(A4/N2): GL 线程建(ensureLoaded)/主线程读(onButton)
     private volatile int mBootRoll;                    // 本眼 boot roll(渲染器按 rL/rR 注入)
-    private int mAnimPhase;                            // 0 无 1 淡出 2 淡入
-    private float mGroupAlpha = 1f;
-    private int mPendingGroup = -1;
+    private volatile int mAnimPhase;                   // DEV-T1(A1): 0 无 1 淡出 2 淡入; 主线程写(switchGroup/onTouch)/GL 读写(stepGroupAnim)
+    private volatile float mGroupAlpha = 1f;           // DEV-T1(A1): 主线程写(onTouch)/GL 读写(stepGroupAnim/drawEye)
+    private volatile int mPendingGroup = -1;           // DEV-T1(A1): 主线程写(switchGroup)/GL 读写(stepGroupAnim)
     private long mLastFrameNs;
-    private int mAppPage;
+    private volatile int mAppPage;                     // DEV-T1(A1): 主线程写(onTouch/setApps)/GL 读(drawAppsGrid)
     private int mLastTouchX = -1;
     private long mLastFlipMs;
 
@@ -127,8 +130,9 @@ public class DeskScene {
 
     /** 手柄按键(docs/07 §4:bit0 触摸板/bit1 扳机=确认, bit5 返回) */
     public void onButton(int bit, boolean down) {
-        if (mBoot != null && mBoot.isActive()) {     // P4: 开机动画任意键跳过
-            if (down) mBoot.skip();
+        BootAnimPlayer boot = mBoot;                 // DEV-T1(A4): volatile 读快照 + 空判守卫, 读处不再二次解引用
+        if (boot != null && boot.isActive()) {       // P4: 开机动画任意键跳过
+            if (down) boot.skip();
             return;
         }
         if (!down) {                                 // 释放:ViewPanel 拖动收尾(滑条)
@@ -423,8 +427,9 @@ public class DeskScene {
                 float cx = cw * (i % 2) + cw / 2f;
                 float cy = top + rh * (i / 2) + rh / 2f - 22f;
                 boolean has = idx < mAppNames.length;
-                android.graphics.Bitmap ic = has && mAppIcons != null
-                        && idx < mAppIcons.length ? mAppIcons[idx] : null;
+                android.graphics.Bitmap[] icons = mAppIcons;   // DEV-T1(N3): 单次 volatile 读快照, 防图标线程/主线程中途换数组致 NPE
+                android.graphics.Bitmap ic = has && icons != null
+                        && idx < icons.length ? icons[idx] : null;
                 if (ic != null) {
                     c.drawBitmap(ic, null, new RectF(cx - 58f, cy - 58f, cx + 58f, cy + 58f),
                             new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));

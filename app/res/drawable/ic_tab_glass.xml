@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DES-03 §3.6: tab 图标——眼镜(双圆角镜片 + 鼻梁)。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M4,10.5 h2.5 a1.5,1.5 0 0 1 1.5,1.5 v2 a1.5,1.5 0 0 1 -1.5,1.5 h-2.5 a1.5,1.5 0 0 1 -1.5,-1.5 v-2 a1.5,1.5 0 0 1 1.5,-1.5 z"
+        android:strokeColor="#FFFFFF" android:strokeWidth="1.5" android:strokeLineJoin="round" android:fillColor="#00000000"/>
+    <path android:pathData="M17.5,10.5 h2.5 a1.5,1.5 0 0 1 1.5,1.5 v2 a1.5,1.5 0 0 1 -1.5,1.5 h-2.5 a1.5,1.5 0 0 1 -1.5,-1.5 v-2 a1.5,1.5 0 0 1 1.5,-1.5 z"
+        android:strokeColor="#FFFFFF" android:strokeWidth="1.5" android:strokeLineJoin="round" android:fillColor="#00000000"/>
+    <path android:pathData="M8,12 c1,-1.25 7,-1.25 8,0"
+        android:strokeColor="#FFFFFF" android:strokeWidth="1.5" android:strokeLineCap="round" android:fillColor="#00000000"/>
+</vector>

@@ -10,7 +10,7 @@
         android:id="@+id/tc_status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="#ff9d3f"
+        android:textColor="@color/gt_accent"
         android:textSize="14sp"
         android:fontFamily="monospace"/>
 

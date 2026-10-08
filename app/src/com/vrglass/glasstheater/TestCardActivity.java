@@ -72,7 +72,7 @@ public class TestCardActivity extends Activity {
         Display glass = findGlassDisplay();
         if (glass == null) {
             Toast.makeText(this, "未检测到眼镜屏 — 请插上 VR Glass", Toast.LENGTH_LONG).show();
-            mStatus.setText("✘ 未检测到眼镜屏 (HUAWEIAV03)");
+            mStatus.setText("未检测到眼镜屏 (HUAWEIAV03)");
             return;
         }
         mGlassId = glass.getDisplayId();
@@ -105,7 +105,7 @@ public class TestCardActivity extends Activity {
         try {
             p.show();
             mPres = p;
-            mStatus.setText("✔ 测试卡显示在眼镜 [" + mGlassId + "]\n"
+            mStatus.setText("测试卡显示在眼镜 [" + mGlassId + "]\n"
                     + "点「切换显示模式」直到眼镜里文字正立居中");
             mClock.run();
         } catch (Exception e) {
@@ -117,7 +117,7 @@ public class TestCardActivity extends Activity {
         int m = mSbs.getMode();
         mModeBtn.setText("模式" + m + ": " + MODE_NAMES[m]);
         if (mStatus != null && mGlassId >= 0) {
-            mStatus.setText("✔ 测试卡显示中 [" + mGlassId + "]  当前: " + MODE_NAMES[m]
+            mStatus.setText("测试卡显示中 [" + mGlassId + "]  当前: " + MODE_NAMES[m]
                     + "\n切到文字正立居中的模式后告诉我模式号");
         }
     }

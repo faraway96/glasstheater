@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- DEV-UIR(DES-03 §4.8): 播放控制条——两排钮 GT.Button.Secondary,退出升 Danger,
+     vrctrl/info 样式交还代码与 token,时间码保留 monospace,删全部 alpha 弱化与 emoji。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="@dimen/space_screen">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -13,18 +15,17 @@
 
         <TextView
             android:id="@+id/title"
+            style="@style/GT.Body"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:textColor="#ffffff"
-            android:textSize="16sp"
-            android:textStyle="bold"
             android:singleLine="true"
             android:ellipsize="marquee"
             android:marqueeRepeatLimit="marquee_forever"/>
 
         <Button
             android:id="@+id/exit"
+            style="@style/GT.Button.Danger"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:minHeight="48dp"
@@ -33,13 +34,11 @@
 
     <TextView
         android:id="@+id/vrctrl"
+        style="@style/GT.Footnote"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
-        android:text="🎮 手柄未启用"
-        android:textColor="#ff9d3f"
-        android:textSize="12sp"
-        android:fontFamily="monospace"/>
+        android:text="手柄未连接"/>
 
     <LinearLayout
         android:id="@+id/panel"
@@ -51,43 +50,48 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:layout_marginTop="6dp">
+        android:layout_marginTop="8dp">
 
         <Button
             android:id="@+id/prev"
+            style="@style/GT.Button.Secondary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:minHeight="48dp"
-            android:text="◀◀ 上集"/>
+            android:text="上一集"/>
 
         <Button
             android:id="@+id/toggle"
+            style="@style/GT.Button.Secondary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:minHeight="48dp"
             android:minWidth="48dp"
-            android:text="⏸"/>
+            android:text="暂停"/>
 
         <Button
             android:id="@+id/next"
+            style="@style/GT.Button.Secondary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:minHeight="48dp"
-            android:text="下集 ▶▶"/>
+            android:text="下一集"/>
 
         <Button
             android:id="@+id/rotate"
+            style="@style/GT.Button.Secondary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:minHeight="48dp"
-            android:text="旋转0°"/>
+            android:text="显示 · 平铺"/>
 
         <Button
             android:id="@+id/stretch"
+            style="@style/GT.Button.Secondary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
@@ -99,26 +103,29 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:layout_marginTop="6dp">
+        android:layout_marginTop="8dp">
 
         <Button
             android:id="@+id/btn3dof"
+            style="@style/GT.Button.Secondary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:minHeight="48dp"
-            android:text="3DoF:关"/>
+            android:text="3DoF · 关"/>
 
         <Button
             android:id="@+id/btn3d"
+            style="@style/GT.Button.Secondary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:minHeight="48dp"
-            android:text="3D:关"/>
+            android:text="3D · 关"/>
 
         <Button
             android:id="@+id/btncenter"
+            style="@style/GT.Button.Secondary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
@@ -131,14 +138,14 @@
         android:layout_height="wrap_content"
         android:orientation="horizontal"
         android:gravity="center_vertical"
-        android:layout_marginTop="6dp">
+        android:layout_marginTop="8dp">
 
         <TextView
             android:id="@+id/cur"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="0:00"
-            android:textColor="#cccccc"
+            android:textColor="@color/gt_text_tertiary"
             android:fontFamily="monospace"/>
 
         <SeekBar
@@ -154,27 +161,24 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="0:00"
-            android:textColor="#cccccc"
+            android:textColor="@color/gt_text_tertiary"
             android:fontFamily="monospace"/>
     </LinearLayout>
 
     <TextView
         android:id="@+id/info"
+        style="@style/GT.Mono"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:textColor="#88ff9d3f"
-        android:textSize="12sp"
-        android:fontFamily="monospace"/>
+        android:layout_marginTop="4dp"/>
 
-    <!-- P1-8: 音量/手柄手势提示行(DES-02 §1.2 P1「上/下集快捷 + 音量手势提示」) -->
+    <!-- P1-8: 音量/手柄手势提示行(DES-02 §1.2;样式 GT.Caption,删 alpha) -->
     <TextView
+        style="@style/GT.Caption"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:text="音量:手机/手柄音量键 · Home=暂停 · 返回=退出 · 触摸板=面板显隐 · 双击触摸板=回正"
-        android:textSize="11sp"
-        android:alpha="0.5"/>
+        android:text="音量:手机/手柄音量键 · Home=暂停 · 返回=退出 · 触摸板=面板显隐 · 双击触摸板=回正"/>
 
     </LinearLayout>
 </LinearLayout>

@@ -80,8 +80,8 @@ public class ControllerTestActivity extends Activity {
         }
         @Override public void onState(String s) {
             boolean c = VrController.isConnected();
-            mStatus.setText((c ? "✔ 手柄已连接 | " : "🎮 ") + s);
-            mStatus.setTextColor(c ? 0xff9dff9d : 0xffff9d3f);
+            mStatus.setText((c ? "手柄 · " : "") + s);   // DEV-UIR(毯式规则:去 emoji)
+            mStatus.setTextColor(c ? 0xFF30D158 : 0xFF8E8E93);   // gt_success / gt_text_tertiary
             refreshConnectBtn();
         }
         @Override public void onTouch(int x, int y, boolean contact) {
@@ -230,7 +230,7 @@ public class ControllerTestActivity extends Activity {
             int bit = ROW_BITS[i];
             boolean lit = mPressed[bit];
             mStateTv[i].setText(lit ? "● 按下" : "○");
-            mStateTv[i].setTextColor(lit ? 0xff40ff70 : 0xff888888);
+            mStateTv[i].setTextColor(lit ? 0xFF30D158 : 0xFF8E8E93);   /* DEV-UIR: 语义色对齐 */
             mCountTv[i].setText("×" + mCounts[bit]);
         }
     }

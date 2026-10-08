@@ -9,7 +9,7 @@
         android:id="@+id/ble_info"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="#ff9d3f"
+        android:textColor="@color/gt_accent"
         android:textSize="12sp"
         android:fontFamily="monospace"
         android:text="V3 前哨: 扫描→点设备→拉服务→订阅抓包"

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DES-03 §3.5: 主按钮(胶囊填充 gt_accent,文字黑)。每屏最多一个。 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#33000000">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/gt_accent"/>
+            <corners android:radius="@dimen/radius_button"/>
+        </shape>
+    </item>
+</ripple>

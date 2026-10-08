@@ -28,14 +28,15 @@ import android.widget.ViewFlipper;
 import java.util.ArrayList;
 
 /**
- * DEV-V1UX(P0-1): 单 Activity + ViewFlipper 4 tab 改版(DES-02 §2)。
- * 影院/眼镜/手柄/设置;现有按钮 id 全部保留,回调逻辑零改动,仅两处设计定稿调整:
- * 「3D desk on glasses」→ 引导卡 VR 按钮(仍调 enable3dDesk),「🖥️ 巨幕桌面」→ 设置 tab 开发者折叠区。
- * P0-7: 媒体权限从「启动即弹」改为「切进影院 tab 时申请」+ 常驻权限条(DES-01 §3.2)。
- * P1-12: POST_NOTIFICATIONS 一次性申请(manifest 已声明,失败不阻塞)。
- * P1-9/10: 媒体库本地过滤 + 继续观看置顶。
- * 注: 修复既有缺陷 —— 原 ArrayAdapter 未传数据也未重写 getCount(),列表恒为 0 项;
- * 现经过滤索引表 mShown 驱动 getCount/getView(搜索/历史依赖可显示的列表)。
+ * DEV-UIR(DES-03 §8): IA 重构 3 tab(影院/设备/设置) + 全局环境条 + 空态三则。
+ * - nav 4→3(手柄 tab 撤销,vrctrl 迁入设备 tab 手柄区;nav_glass id 保留仅 label 改「设备」);
+ * - 环境条 bindAmbient() 只读状态机(findGlassDisplay/currentMode/isUsbGranted/hasImuDevice/
+ *   VrController.isConnected/getBattery),由 bindGlassCard() 末尾驱动,零新增事件源;
+ * - 空态:权限卡 / list_empty 空库卡 / 无历史整节隐藏;
+ * - 红线:GlassService 协议面(sPlaying/sDeskMode/reconcile)只读不写;DES-01 进场链路语义零改动
+ *   (引导卡仍走 pickMode → enable3dDesk/disable3dDesk,4s 稳定窗提示语义不变);
+ * - 6 个工具入口(testcard/imutest/ctltest/ble_scan/standby_preview/desk)删除,收纳诊断与工具中心。
+ * 既有回调逻辑零改动,仅按 DES-03 §5.1 替换文案字面量与 §4.3 选中态样式。
  */
 public class MainActivity extends Activity {
     private static final int REQ_MEDIA = 1;
@@ -44,7 +45,8 @@ public class MainActivity extends Activity {
 
     private DisplayManager mDm;
     private ViewFlipper mFlipper;
-    private final Button[] mNavs = new Button[4];
+    private final TextView[] mNavs = new TextView[3];
+    private final android.widget.ImageView[] mNavIcons = new android.widget.ImageView[3];
     private TextView mStatus;
     private TextView mGlassCard;
     private EditText mUrl;
@@ -56,7 +58,9 @@ public class MainActivity extends Activity {
     private CheckBox mRemember;
     private LinearLayout mUsbRow;
     private View mTechStatus;      // 技术明细折叠容器(status TextView)
-    private View mDevBox;
+    // DEV-UIR: 全局环境条(DES-03 第二部分)
+    private View mDotGlass, mDotPad;
+    private TextView mAmbientGlass, mAmbientPad;
 
     private final ArrayList<String> mPaths = new ArrayList<>();
     private final ArrayList<String> mNames = new ArrayList<>();
@@ -84,7 +88,12 @@ public class MainActivity extends Activity {
         mModeVr = (Button) findViewById(R.id.mode_vr);
         mRemember = (CheckBox) findViewById(R.id.mode_remember);
         mUsbRow = (LinearLayout) findViewById(R.id.usb_row);
-        mDevBox = findViewById(R.id.dev_box);
+        mDotGlass = findViewById(R.id.dot_glass);
+        mDotPad = findViewById(R.id.dot_pad);
+        mAmbientGlass = (TextView) findViewById(R.id.ambient_glass);
+        mAmbientPad = (TextView) findViewById(R.id.ambient_pad);
+        // DEV-UIR: 空库卡(DES-03 空态总表;FrameLayout 内叠放,setEmptyView 两行)
+        mList.setEmptyView(findViewById(R.id.list_empty));
 
         ArrayAdapter<String> ad = new ArrayAdapter<String>(
                 this, android.R.layout.simple_list_item_2, android.R.id.text1) {
@@ -133,47 +142,23 @@ public class MainActivity extends Activity {
         findViewById(R.id.perm_bar_go).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { ensureMediaPerm(); }
         });
-        findViewById(R.id.ble_scan).setOnClickListener(new View.OnClickListener() {
+        // DEV-UIR(DES-03 §9): 6 个散落工具入口删除,收纳诊断与工具中心;设置页新增唯一入口。
+        findViewById(R.id.diag).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                startActivity(new Intent(MainActivity.this, BleScanActivity.class));
+                startActivity(new Intent(MainActivity.this, DiagnosticsActivity.class));
             }
         });
         findViewById(R.id.vrctrl).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggleVrCtrl(); }
-        });
-        findViewById(R.id.ctltest).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                startActivity(new Intent(MainActivity.this, ControllerTestActivity.class));
-            }
         });
         findViewById(R.id.mirror).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 startActivity(new Intent(MainActivity.this, MirrorActivity.class));
             }
         });
-        findViewById(R.id.testcard).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                startActivity(new Intent(MainActivity.this, TestCardActivity.class));
-            }
-        });
-        findViewById(R.id.imutest).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                startActivity(new Intent(MainActivity.this, ImuTestActivity.class));
-            }
-        });
-        findViewById(R.id.desk).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                startActivity(new Intent(MainActivity.this, DeskActivity.class));
-            }
-        });
         findViewById(R.id.perm).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 startActivity(new Intent(MainActivity.this, PermActivity.class));
-            }
-        });
-        findViewById(R.id.standby_preview).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                startActivity(new Intent(MainActivity.this, StandbyPreviewActivity.class));
             }
         });
         findViewById(R.id.play_url).setOnClickListener(new View.OnClickListener() {
@@ -206,39 +191,39 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { requestGlassUsb(); }
         });
 
-        // 折叠区: 技术明细 / 开发者(DES-02 §2)
+        // 折叠区: 技术明细(DES-03 §4.4:页内折叠区保留设备 tab;箭头字符删除,展开/收起即状态反馈)
         findViewById(R.id.tech_toggle).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 boolean show = mStatus.getVisibility() != View.VISIBLE;
                 mStatus.setVisibility(show ? View.VISIBLE : View.GONE);
                 if (show) updateStatus();
-                ((Button) v).setText(show ? "技术状态明细 ▴" : "技术状态明细 ▸");
-            }
-        });
-        findViewById(R.id.dev_toggle).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                boolean show = mDevBox.getVisibility() != View.VISIBLE;
-                mDevBox.setVisibility(show ? View.VISIBLE : View.GONE);
-                ((Button) v).setText(show ? "开发者 ▴" : "开发者 ▸");
+                ((Button) v).setText("技术明细");
             }
         });
 
-        // P0-1: 底部导航
-        mNavs[0] = (Button) findViewById(R.id.nav_cinema);
-        mNavs[1] = (Button) findViewById(R.id.nav_glass);
-        mNavs[2] = (Button) findViewById(R.id.nav_pad);
-        mNavs[3] = (Button) findViewById(R.id.nav_set);
-        mNavs[0].setOnClickListener(new View.OnClickListener() {
+        // DEV-UIR: 底部导航 3 格(§4.1;图标 + 文字,tintNav 统一染色)
+        // mNavs 绑 label TextView(染色对象),监听挂在整个 cell 容器上(§4.1「label/icon 持新 id」)
+        mNavs[0] = (TextView) findViewById(R.id.nav_label_cinema);
+        mNavs[1] = (TextView) findViewById(R.id.nav_label_glass);
+        mNavs[2] = (TextView) findViewById(R.id.nav_label_set);
+        mNavIcons[0] = (android.widget.ImageView) findViewById(R.id.nav_icon_cinema);
+        mNavIcons[1] = (android.widget.ImageView) findViewById(R.id.nav_icon_glass);
+        mNavIcons[2] = (android.widget.ImageView) findViewById(R.id.nav_icon_set);
+        View navCinema = findViewById(R.id.nav_cinema);
+        navCinema.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { switchTab(0); }
         });
-        mNavs[1].setOnClickListener(new View.OnClickListener() {
+        View navGlass = findViewById(R.id.nav_glass);
+        navGlass.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { switchTab(1); }
         });
-        mNavs[2].setOnClickListener(new View.OnClickListener() {
+        View navSet = findViewById(R.id.nav_set);
+        navSet.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { switchTab(2); }
         });
-        mNavs[3].setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { switchTab(3); }
+        // DEV-UIR: 环境条点按 → 设备 tab(DES-03 第二部分)
+        findViewById(R.id.ambient_bar).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { switchTab(1); }
         });
         initTabs();   // 启动落影院 tab:不弹权限窗,只显示权限条(DES-01 §3.2 定稿流)
 
@@ -263,20 +248,28 @@ public class MainActivity extends Activity {
         }
     }
 
-    /* ---- P0-1: tab 切换 ---- */
+    /* ---- P0-1: tab 切换(DEV-UIR: 3 tab + tintNav 图标/文字统一染色,§4.1) ---- */
+
+    private static final int NAV_ACTIVE = 0xFFFF9D3F;     // gt_accent
+    private static final int NAV_INACTIVE = 0xFF8E8E93;   // gt_text_tertiary
+
+    private void tintNav(int active) {
+        for (int k = 0; k < mNavs.length; k++) {
+            mNavs[k].setTextColor(k == active ? NAV_ACTIVE : NAV_INACTIVE);
+            mNavIcons[k].setImageTintList(
+                    android.content.res.ColorStateList.valueOf(
+                            k == active ? NAV_ACTIVE : NAV_INACTIVE));
+        }
+    }
 
     private void initTabs() {
         mFlipper.setDisplayedChild(0);
-        for (int k = 0; k < mNavs.length; k++) {
-            mNavs[k].setTextColor(k == 0 ? 0xFFFF9D3F : 0xFFCCCCCC);
-        }
+        tintNav(0);
     }
 
     private void switchTab(int i) {
         mFlipper.setDisplayedChild(i);
-        for (int k = 0; k < mNavs.length; k++) {
-            mNavs[k].setTextColor(k == i ? 0xFFFF9D3F : 0xFFCCCCCC);
-        }
+        tintNav(i);
         if (i == 0 && !mMediaPermAsked) ensureMediaPerm();   // P0-7: 首次主动进影院 tab
         if (i == 1) bindGlassCard();
     }
@@ -328,9 +321,16 @@ public class MainActivity extends Activity {
     }
 
     private void refreshGuideCard() {
+        // DEV-UIR(§5.1): 去符号前缀;(§4.3 P1)选中态 = 琥珀 16% 底 + 描边,未选中 = Secondary
         int saved = ModePrefs.mode(this);
-        mModeStd.setText((saved == 0 ? "✔ " : "") + "标准模式 —— 2D 巨幕 · 省电稳定(推荐)");
-        mModeVr.setText((saved == 1 ? "✔ " : "") + "VR 模式 —— 3D 桌面 · 头动追踪");
+        mModeStd.setText("标准模式 · 2D 巨幕（推荐）");
+        mModeVr.setText("VR 模式 · 3D 桌面");
+        mModeStd.setBackgroundResource(saved == 0
+                ? R.drawable.btn_mode_active : R.drawable.btn_secondary);
+        mModeStd.setTextColor(saved == 0 ? NAV_ACTIVE : 0xFFFFFFFF);
+        mModeVr.setBackgroundResource(saved == 1
+                ? R.drawable.btn_mode_active : R.drawable.btn_secondary);
+        mModeVr.setTextColor(saved == 1 ? NAV_ACTIVE : 0xFFFFFFFF);
         mRemember.setChecked(ModePrefs.remembered(this));
         boolean needUsb = GlassService.hasImuDevice(this) && !GlassService.isUsbGranted(this);
         mUsbRow.setVisibility(saved == 1 && needUsb ? View.VISIBLE : View.GONE);
@@ -372,7 +372,7 @@ public class MainActivity extends Activity {
     }
     private static final int REQ_USB_FALLBACK = 12;
 
-    /* ---- P0-2: 眼镜状态卡(四行) ---- */
+    /* ---- P0-2: 眼镜状态卡(四行;DEV-UIR §5.1 灰阶文案,彩色只留语义) ---- */
 
     private void bindGlassCard() {
         if (mGlassCard == null) return;
@@ -381,24 +381,66 @@ public class MainActivity extends Activity {
         if (g != null) {
             android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
             g.getRealMetrics(dm);
-            sb.append("眼镜屏  ✔ 已连接\n  ").append(g.getName()).append(" ")
+            sb.append("眼镜屏 · 已连接\n  ").append(g.getName()).append(" ")
               .append(dm.widthPixels).append("x").append(dm.heightPixels)
               .append(" @").append(String.format("%.0f", g.getRefreshRate())).append("Hz");
         } else {
-            sb.append("眼镜屏  ✘ 未检测到眼镜(插入 VR Glass)");
+            sb.append("眼镜屏 · 未检测到");
         }
-        sb.append("\nUSB 授权  ");
+        sb.append("\nUSB · ");
         if (!GlassService.hasImuDevice(this)) sb.append("—(眼镜未插入)");
-        else sb.append(GlassService.isUsbGranted(this) ? "✔ 已授权" : "✘ 未授权(VR 头动需要)");
-        sb.append("\n当前模式  ").append(GlassService.currentMode());
+        else sb.append(GlassService.isUsbGranted(this) ? "已授权" : "未授权");
+        sb.append("\n当前模式 · ").append(GlassService.currentMode());
         if (VrController.isConnected()) {
             int b = VrController.getBattery();
-            sb.append("\n手柄  ✔ 已连接").append(b >= 0 ? " 🔋" + b + "%" : "");
+            sb.append("\n手柄 · 已连接").append(b >= 0 ? " " + b + "%" : "");
         } else {
-            sb.append("\n手柄  ✘ 未连接(唤醒手柄自动重连)");
+            sb.append("\n手柄 · 未连接");
         }
         mGlassCard.setText(sb.toString());
         refreshGuideCard();
+        bindAmbient();      // DEV-UIR: 环境条随同一只读数据源刷新,零新增事件源
+        refreshPadState();  // DEV-UIR(§4.4 P1): 手柄状态行
+    }
+
+    /**
+     * DEV-UIR(第二部分·环境条): 三态圆点状态机——数据源全部只读(兼容性红线 2)。
+     * dot_off 未连接 / dot_on 已连接(非 VR ∥ USB 已授权) / dot_warn 已连接+VR+待授权。
+     */
+    private void bindAmbient() {
+        if (mDotGlass == null) return;
+        Display g = findGlassDisplay();
+        boolean vr = GlassService.currentMode().startsWith("VR");
+        if (g == null) {
+            mDotGlass.setBackgroundResource(R.drawable.dot_off);
+            mAmbientGlass.setText("眼镜未连接");
+        } else if (vr && GlassService.hasImuDevice(this) && !GlassService.isUsbGranted(this)) {
+            mDotGlass.setBackgroundResource(R.drawable.dot_warn);
+            mAmbientGlass.setText("眼镜 USB 待授权");
+        } else {
+            mDotGlass.setBackgroundResource(R.drawable.dot_on);
+            mAmbientGlass.setText("眼镜已连接 · " + (vr ? "VR 模式" : "标准模式"));
+        }
+        if (VrController.isConnected()) {
+            int b = VrController.getBattery();
+            mDotPad.setBackgroundResource(R.drawable.dot_on);
+            mAmbientPad.setText(b >= 0 ? "手柄 " + b + "%" : "手柄已连接");
+        } else {
+            mDotPad.setBackgroundResource(R.drawable.dot_off);
+            mAmbientPad.setText("手柄未连接");
+        }
+    }
+
+    /** DEV-UIR(§4.4 P1): 手柄状态行(pad_state)——与状态卡同一只读刷新路径,不改既有回调 */
+    private void refreshPadState() {
+        TextView pad = (TextView) findViewById(R.id.pad_state);
+        if (pad == null) return;
+        if (VrController.isConnected()) {
+            int b = VrController.getBattery();
+            pad.setText(b >= 0 ? "已连接 · 电量 " + b + "%" : "已连接");
+        } else {
+            pad.setText("未连接 · 唤醒后自动重连");
+        }
     }
 
     /** V3: 手柄连接开关(扫描+自动连接,状态走 toast) */
@@ -422,10 +464,10 @@ public class MainActivity extends Activity {
                 }
                 @Override public void onTouch(int x, int y, boolean c) { }
             });
-            b.setText("🎮 手柄断开");
+            b.setText("断开手柄");   // DEV-UIR(§5.1)
         } else {
             VrController.stop();
-            b.setText("🎮 手柄连接(3DoF 按键+姿态)");
+            b.setText("连接手柄");
         }
     }
 
@@ -484,14 +526,11 @@ public class MainActivity extends Activity {
         mHistBox.removeAllViews();
         String[][] h = PlayHistory.latest(this, 5);
         if (h.length == 0) {
-            TextView t = new TextView(this);
-            t.setText("暂无播放记录(播放后自动记录断点)");
-            t.setTextSize(12);
-            t.setAlpha(0.5f);
-            t.setPadding(0, 6, 0, 6);
-            mHistBox.addView(t);
+            // DEV-UIR(空态三则): 无播放记录整节隐藏(连标题),留白即空态
+            findViewById(R.id.hist_title).setVisibility(View.GONE);
             return;
         }
+        findViewById(R.id.hist_title).setVisibility(View.VISIBLE);
         for (int i = 0; i < h.length; i++) {
             final String path = h[i][0];
             final String title = h[i][1];
@@ -501,14 +540,19 @@ public class MainActivity extends Activity {
             String stateTxt = (dur > 0 && pos >= dur - 3000) ? "已看完"
                     : "看到 " + fmtMs(pos);
             Button b = new Button(this);
-            b.setText("▶ " + title + "\n" + stateTxt + (dur > 0 ? " / " + fmtMs(dur) : ""));
+            b.setText(title + "\n" + stateTxt + (dur > 0 ? " / " + fmtMs(dur) : ""));
             b.setTextSize(13);
             b.setAllCaps(false);
-            b.setPadding(8, 4, 8, 4);
+            // DEV-UIR(§4.2 P0 快捷): 历史行卡片化(bg_card + 16dp/12dp 近似内距),行距 8dp,去符号前缀
+            b.setBackgroundResource(R.drawable.bg_card);
+            b.setPadding(48, 28, 48, 28);
             b.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { playPath(path, title); }
             });
-            mHistBox.addView(b);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.topMargin = 8;
+            mHistBox.addView(b, lp);
         }
     }
 
@@ -590,7 +634,7 @@ public class MainActivity extends Activity {
     private void updateStatus() {
         StringBuilder sb = new StringBuilder();
         Display g = findGlassDisplay();
-        sb.append(g != null ? "✔ 眼镜屏已连接" : "✘ 未检测到眼镜(插入 VR Glass)");
+        sb.append(g != null ? "已连接：眼镜屏" : "未检测到眼镜屏");
         sb.append("\n");
         for (Display dp : mDm.getDisplays()) {
             android.util.DisplayMetrics dm = new android.util.DisplayMetrics();

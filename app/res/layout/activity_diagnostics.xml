@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DES-03a: 诊断与工具中心(§9)。纯静态行,无 adapter;行 id 见 §9.2 表。 -->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="@dimen/space_screen">
+
+        <TextView style="@style/GT.LargeTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="诊断与工具"/>
+
+        <TextView style="@style/GT.SectionHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_section"
+            android:layout_marginBottom="@dimen/space_item_gap"
+            android:text="眼镜"/>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="@drawable/bg_card">
+
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_testcard">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="眼镜测试卡"/>
+                    <TextView style="@style/GT.Caption"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="SBS 几何与色彩验证"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
+
+            <View style="@style/GT.Hairline"/>
+
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_imu">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="IMU 测试"/>
+                    <TextView style="@style/GT.Caption"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="头动追踪 · 956Hz"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
+
+            <View style="@style/GT.Hairline"/>
+
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_standby">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="待机页预览"/>
+                    <TextView style="@style/GT.Caption"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="无眼镜自测 · 2D 巨幕"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
+
+            <View style="@style/GT.Hairline"/>
+
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_deskprev">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="桌面预览"/>
+                    <TextView style="@style/GT.Caption"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="无眼镜自测 · 3D 桌面"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView style="@style/GT.SectionHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_section"
+            android:layout_marginBottom="@dimen/space_item_gap"
+            android:text="手柄"/>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="@drawable/bg_card">
+
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_ctltest">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="手柄测试"/>
+                    <TextView style="@style/GT.Caption"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="按键 · 姿态 · 90° 校准"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
+
+            <View style="@style/GT.Hairline"/>
+
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_ble">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="BLE 扫描"/>
+                    <TextView style="@style/GT.Caption"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="GATT 探测 · 开发者"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

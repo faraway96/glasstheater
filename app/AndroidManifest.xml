@@ -62,14 +62,8 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>
 
-        <activity android:name=".DeskActivity"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>
-
-        <activity android:name=".DeskHomeActivity"
-            android:exported="false"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>
+        <!-- DES-03a §9.5: 诊断与工具中心(6 工具页统一入口) -->
+        <activity android:name=".DiagnosticsActivity" android:exported="false"/>
 
         <activity android:name=".ControllerTestActivity"
             android:exported="false"
@@ -87,10 +81,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-
-        <service android:name=".DeskKeepService"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback"/>
 
         <activity android:name=".PermActivity"
             android:exported="false"

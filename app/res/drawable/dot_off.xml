@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DES-03 第二部分·环境条: 6dp 状态圆点——未连接静默态(dot_off,三级灰保证 ≥3:1)。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="@color/gt_text_tertiary"/>
+</shape>

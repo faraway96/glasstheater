@@ -1,0 +1,27 @@
+package com.vrglass.glasstheater;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.view.View;
+
+/** DES-03a: 诊断与工具中心——6 个工具页统一入口(§9)。纯静态行,零业务逻辑。 */
+public class DiagnosticsActivity extends Activity {
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        setContentView(R.layout.activity_diagnostics);
+        bind(R.id.diag_testcard, TestCardActivity.class);
+        bind(R.id.diag_imu,      ImuTestActivity.class);
+        bind(R.id.diag_standby,  StandbyPreviewActivity.class);
+        bind(R.id.diag_deskprev, DeskPreviewActivity.class);
+        bind(R.id.diag_ctltest,  ControllerTestActivity.class);
+        bind(R.id.diag_ble,      BleScanActivity.class);
+    }
+    private void bind(int id, final Class<?> target) {
+        findViewById(id).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(DiagnosticsActivity.this, target));
+            }
+        });
+    }
+}

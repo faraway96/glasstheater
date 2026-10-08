@@ -14,10 +14,10 @@
             android:id="@+id/ctl_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:textColor="#ff9d3f"
+            android:textColor="@color/gt_accent"
             android:textSize="13sp"
             android:fontFamily="monospace"
-            android:text="🎮 手柄:未连接"/>
+            android:text="手柄 · 未连接"/>
 
         <Button
             android:id="@+id/ctl_connect"

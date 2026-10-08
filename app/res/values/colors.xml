@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DES-03 §3.1/§1.1: 色彩 token(前缀 gt_)。深色提纯;彩色只留交互(琥珀)与状态(三语义色)。 -->
+<resources>
+    <color name="gt_bg_base">#000000</color>
+    <color name="gt_bg_card">#1C1C1E</color>
+    <color name="gt_bg_card_alt">#2C2C2E</color>
+    <color name="gt_divider">#38383A</color>
+    <color name="gt_text_primary">#FFFFFF</color>
+    <color name="gt_text_secondary">#AEAEB2</color>
+    <color name="gt_text_tertiary">#8E8E93</color>
+    <color name="gt_accent">#FF9D3F</color>
+    <color name="gt_accent_soft">#29FF9D3F</color>
+    <color name="gt_on_accent">#000000</color>
+    <color name="gt_success">#30D158</color>
+    <color name="gt_warning">#FFD60A</color>
+    <color name="gt_danger">#FF453A</color>
+</resources>

@@ -1,11 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- DEV-V1UX(P0-1): 单 Activity + ViewFlipper 4 tab 改版(DES-02 §2 信息架构树)。
-     现有 12 个按钮原样搬入各 tab、id 不变、逻辑零改动;仅两处设计定稿调整:
-     「3D desk on glasses」→ 引导卡 VR 按钮(同调 enable3dDesk),「🖥️ 巨幕桌面」→ 设置 tab 开发者折叠区。 -->
+<!-- DEV-UIR(DES-03 §8-3/§8-4): IA 重构定稿——3 tab(影院/设备/设置) + 全局环境条 ambient_bar。
+     变更:ViewFlipper 4→3(手柄子页撤销,vrctrl 迁入设备 tab 手柄区);导航 4→3 图标化(原第 4 格撤销,
+     nav_glass id 保留仅 label 改「设备」);影院页空态三则(权限卡/空库卡 list_empty/无历史整节隐藏由代码控制);
+     设备页=状态卡+引导卡(DES-01 壳语义零改动)+手柄区+技术明细;设置页=授权管理+诊断与工具+版本行。
+     红线:既有按钮 id 全保留(仅撤销格除外),GlassService 协议面只读。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical">
+
+    <!-- ═══ 全局环境条(DES-03 第二部分:32dp 一行,彩色只在 6dp 圆点,点按进设备 tab) ═══ -->
+    <LinearLayout
+        android:id="@+id/ambient_bar"
+        android:layout_width="match_parent"
+        android:layout_height="32dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingLeft="@dimen/space_screen"
+        android:paddingRight="@dimen/space_screen"
+        android:background="?android:attr/selectableItemBackground">
+
+        <View android:id="@+id/dot_glass"
+            android:layout_width="6dp" android:layout_height="6dp"
+            android:background="@drawable/dot_off"/>
+        <TextView android:id="@+id/ambient_glass"
+            style="@style/GT.Footnote"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginLeft="6dp" android:text="眼镜未连接"/>
+
+        <View android:layout_width="0dp" android:layout_height="1dp"
+            android:layout_weight="1"/>
+
+        <TextView android:id="@+id/ambient_pad"
+            style="@style/GT.Footnote"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginRight="6dp" android:text="手柄未连接"/>
+        <View android:id="@+id/dot_pad"
+            android:layout_width="6dp" android:layout_height="6dp"
+            android:background="@drawable/dot_off"/>
+    </LinearLayout>
 
     <ViewFlipper
         android:id="@+id/flipper"
@@ -13,7 +46,7 @@
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <!-- ═══ Tab1 影院 ═══ -->
+        <!-- ═══ Tab0 影院(首页,G1:打开即片库,两步上墙) ═══ -->
         <ScrollView
             android:layout_width="match_parent"
             android:layout_height="match_parent"
@@ -23,26 +56,29 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="12dp">
+                android:padding="@dimen/space_screen">
 
+                <!-- 空态一:权限卡(仅未授权时;bg_card 容器,提示归灰阶,动作归琥珀 ghost) -->
                 <LinearLayout
                     android:id="@+id/perm_bar"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="horizontal"
                     android:gravity="center_vertical"
+                    android:background="@drawable/bg_card"
+                    android:padding="@dimen/space_card_pad"
                     android:visibility="gone">
 
                     <TextView
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="需要读取视频列表才能扫描本地影片(拒绝仍可用链接播放)"
-                        android:textSize="12sp"
-                        android:textColor="#ff9d3f"/>
+                        style="@style/GT.Footnote"
+                        android:text="需要媒体权限才能读取本地影片。链接播放不受影响。"/>
 
                     <Button
                         android:id="@+id/perm_bar_go"
+                        style="@style/GT.Button.Ghost"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="去授权"/>
@@ -52,39 +88,69 @@
                     android:id="@+id/search"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:hint="🔍 搜索片名(本地过滤)"
+                    android:layout_marginTop="@dimen/space_item_gap"
+                    android:background="@drawable/bg_input"
+                    android:gravity="center_vertical"
+                    android:minHeight="48dp"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="12dp"
+                    android:hint="搜索片名"
                     android:textSize="13sp"
                     android:singleLine="true"/>
 
                 <TextView
                     android:id="@+id/hist_title"
+                    style="@style/GT.SectionHeader"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="▶ 继续观看"
-                    android:textSize="14sp"
-                    android:textStyle="bold"/>
+                    android:layout_marginTop="@dimen/space_section"
+                    android:text="继续观看"/>
 
                 <LinearLayout
                     android:id="@+id/hist_box"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_item_gap"
                     android:orientation="vertical"/>
 
-                <ListView
-                    android:id="@+id/list"
+                <!-- 空态二:媒体库为空 → list_empty 空态卡(FrameLayout 叠放于列表卡内,代码 setEmptyView) -->
+                <FrameLayout
                     android:layout_width="match_parent"
                     android:layout_height="300dp"
-                    android:layout_marginTop="8dp"/>
+                    android:layout_marginTop="@dimen/space_item_gap">
 
+                    <ListView
+                        android:id="@+id/list"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:padding="8dp"
+                        android:background="@drawable/bg_card"
+                        android:divider="@color/gt_divider"
+                        android:dividerHeight="1px"/>
+
+                    <TextView
+                        android:id="@+id/list_empty"
+                        style="@style/GT.Footnote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center"
+                        android:gravity="center"
+                        android:padding="24dp"
+                        android:visibility="gone"
+                        android:text="媒体库为空。可在下方粘贴链接播放，或将视频拷入手机。"/>
+                </FrameLayout>
+
+                <!-- 链接播放行:刷新 Secondary / 输入框 / 播放 Primary(本页唯一 amber) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="horizontal"
-                    android:layout_marginTop="8dp">
+                    android:gravity="center_vertical"
+                    android:layout_marginTop="@dimen/space_card_gap">
 
                     <Button
                         android:id="@+id/refresh"
+                        style="@style/GT.Button.Secondary"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="刷新媒体库"/>
@@ -95,27 +161,36 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:layout_marginStart="8dp"
+                        android:layout_marginLeft="8dp"
+                        android:background="@drawable/bg_input"
+                        android:gravity="center_vertical"
+                        android:minHeight="48dp"
+                        android:paddingLeft="12dp"
+                        android:paddingRight="12dp"
                         android:hint="视频 URL 或文件路径"
                         android:textSize="13sp"
                         android:singleLine="true"/>
 
                     <Button
                         android:id="@+id/play_url"
+                        style="@style/GT.Button.Primary"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="播放"/>
                 </LinearLayout>
 
+                <!-- G2 入口 -->
                 <Button
                     android:id="@+id/mirror"
+                    style="@style/GT.Button.Secondary"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="📱 手机画面投眼镜(矫正镜像)"/>
+                    android:layout_marginTop="@dimen/space_card_gap"
+                    android:text="手机投眼镜"/>
             </LinearLayout>
         </ScrollView>
 
-        <!-- ═══ Tab2 眼镜 ═══ -->
+        <!-- ═══ Tab1 设备(原「眼镜」tab 扩容更名;G3 壳 + G4 显性面) ═══ -->
         <ScrollView
             android:layout_width="match_parent"
             android:layout_height="match_parent"
@@ -125,74 +200,73 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="12dp">
+                android:padding="@dimen/space_screen">
 
-                <!-- P0-2 眼镜状态卡:眼镜屏/USB 授权/当前模式/手柄 四行 -->
+                <!-- 眼镜状态卡(§4.3 P0 单 TextView 快改;文案由代码按 §5.1 灰阶/语义色表驱动) -->
                 <TextView
                     android:id="@+id/glass_card"
+                    style="@style/GT.Body"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:background="#141414"
-                    android:padding="10dp"
-                    android:textColor="#ff9d3f"
-                    android:textSize="13sp"
-                    android:fontFamily="monospace"/>
+                    android:background="@drawable/bg_card"
+                    android:padding="@dimen/space_card_pad"/>
 
-                <!-- P0-3 插入引导卡:标准/VR 二选一 + 记住偏好 -->
+                <!-- 插入引导卡(DES-01 壳:二选一 + 记住偏好 + usb_row;语义零改动) -->
                 <LinearLayout
                     android:id="@+id/guide_card"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
-                    android:background="#1a1a1a"
-                    android:padding="10dp"
-                    android:layout_marginTop="10dp">
+                    android:background="@drawable/bg_card"
+                    android:padding="@dimen/space_card_pad"
+                    android:layout_marginTop="@dimen/space_card_gap">
 
                     <TextView
                         android:id="@+id/guide_title"
+                        style="@style/GT.Title"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="插入引导 · 选择模式"
-                        android:textSize="15sp"
-                        android:textStyle="bold"/>
+                        android:text="插入引导"/>
 
                     <TextView
+                        style="@style/GT.Footnote"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="眼镜插入后显示哪种桌面(随时可改):"
-                        android:textSize="12sp"
-                        android:alpha="0.6"/>
+                        android:layout_marginTop="4dp"
+                        android:text="眼镜插入后显示哪种桌面(随时可改):"/>
 
                     <Button
                         android:id="@+id/mode_std"
+                        style="@style/GT.Button.Secondary"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
+                        android:layout_marginTop="8dp"
                         android:minHeight="48dp"
-                        android:text="标准模式 —— 2D 巨幕 · 省电稳定(推荐)"/>
+                        android:text="标准模式 · 2D 巨幕（推荐）"/>
 
                     <Button
                         android:id="@+id/mode_vr"
+                        style="@style/GT.Button.Secondary"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
                         android:minHeight="48dp"
-                        android:text="VR 模式 —— 3D 桌面 · 头动追踪"/>
+                        android:text="VR 模式 · 3D 桌面"/>
 
                     <CheckBox
                         android:id="@+id/mode_remember"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:minHeight="48dp"
-                        android:text="记住我的选择(下次插入自动用)"
-                        android:textSize="13sp"/>
+                        android:textSize="13sp"
+                        android:text="记住我的选择(下次插入自动用)"/>
 
                     <TextView
+                        style="@style/GT.Caption"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="提示:眼镜每次重新插入会自动尝试免弹窗授权,通常无感完成"
-                        android:textSize="11sp"
-                        android:alpha="0.55"/>
+                        android:layout_marginTop="8dp"
+                        android:text="提示:眼镜每次重新插入会自动尝试免弹窗授权,通常无感完成"/>
 
                     <LinearLayout
                         android:id="@+id/usb_row"
@@ -200,204 +274,155 @@
                         android:layout_height="wrap_content"
                         android:orientation="horizontal"
                         android:gravity="center_vertical"
+                        android:layout_marginTop="8dp"
                         android:visibility="gone">
 
                         <TextView
                             android:id="@+id/usb_row_text"
+                            style="@style/GT.Footnote"
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="VR 头动需要眼镜授权"
-                            android:textSize="12sp"
-                            android:textColor="#ff9d3f"/>
+                            android:textColor="@color/gt_warning"
+                            android:text="VR 头动需要眼镜授权"/>
 
                         <Button
                             android:id="@+id/usb_row_go"
+                            style="@style/GT.Button.Ghost"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="一键授权"/>
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- 现状测试入口收纳(DES-02 §2 Tab2) -->
-                <Button
-                    android:id="@+id/testcard"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:text="📺 眼镜测试卡(显示文字)"/>
-
-                <Button
-                    android:id="@+id/imutest"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="🧭 IMU 测试(956Hz 头动追踪)"/>
-
-                <!-- 现状 updateStatus 技术明细,折叠收纳(DES-02 §2 Tab2) -->
-                <Button
-                    android:id="@+id/tech_toggle"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:textSize="12sp"
-                    android:text="技术状态明细 ▸"/>
-
-                <TextView
-                    android:id="@+id/status"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:visibility="gone"
-                    android:textColor="#ff9d3f"
-                    android:textSize="12sp"
-                    android:fontFamily="monospace"/>
-            </LinearLayout>
-        </ScrollView>
-
-        <!-- ═══ Tab3 手柄 ═══ -->
-        <ScrollView
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:fillViewport="true">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="12dp">
-
-                <Button
-                    android:id="@+id/vrctrl"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="56dp"
-                    android:textSize="15sp"
-                    android:text="🎮 手柄连接(3DoF 按键+姿态)"/>
-
-                <Button
-                    android:id="@+id/ctltest"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="🕹 手柄测试(手机)"/>
-
-                <Button
-                    android:id="@+id/ble_scan"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="🎮 手柄扫描(GATT 探测)"/>
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:text="手柄唤醒即自动重连;双击触摸板=回正;10 分钟未连接自动停扫,点上方按钮重新开启"
-                    android:textSize="12sp"
-                    android:alpha="0.6"/>
-            </LinearLayout>
-        </ScrollView>
-
-        <!-- ═══ Tab4 设置 ═══ -->
-        <ScrollView
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:fillViewport="true">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="12dp">
-
-                <Button
-                    android:id="@+id/perm"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="🔐 授权管理"/>
-
-                <Button
-                    android:id="@+id/standby_preview"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="🖥 待机页预览(无眼镜自测)"/>
-
-                <Button
-                    android:id="@+id/dev_toggle"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:textSize="12sp"
-                    android:text="开发者 ▸"/>
-
+                <!-- 手柄区(自原手柄 tab 并入;本 tab 唯一 amber 主操作) -->
                 <LinearLayout
-                    android:id="@+id/dev_box"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
-                    android:visibility="gone">
+                    android:background="@drawable/bg_card"
+                    android:padding="@dimen/space_card_pad"
+                    android:layout_marginTop="@dimen/space_card_gap">
 
-                    <!-- P2/红线#5:旧 V2.5 巨幕桌面入口收纳至此,不删代码(docs/06 §9.6 警告勿与预览混跑) -->
                     <Button
-                        android:id="@+id/desk"
+                        android:id="@+id/vrctrl"
+                        style="@style/GT.Button.Primary"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="🖥️ 巨幕桌面(V2.5 旧版·勿与预览混跑)"/>
+                        android:minHeight="56dp"
+                        android:text="连接手柄"/>
+
+                    <TextView
+                        android:id="@+id/pad_state"
+                        style="@style/GT.Caption"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="未连接 · 唤醒后自动重连"/>
+
+                    <TextView
+                        style="@style/GT.Caption"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="手柄唤醒即自动重连;双击触摸板=回正;10 分钟未连接自动停扫。"/>
                 </LinearLayout>
 
-                <TextView
+                <!-- 技术明细折叠(页内内容,不移诊断中心;§4.4) -->
+                <Button
+                    android:id="@+id/tech_toggle"
+                    style="@style/GT.Button.Secondary"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
-                    android:text="GlassTheater V1 · DEV-V1UX · 2026-10-08"
-                    android:textSize="12sp"
-                    android:alpha="0.5"/>
+                    android:layout_marginTop="@dimen/space_card_gap"
+                    android:text="技术明细"/>
+
+                <TextView
+                    android:id="@+id/status"
+                    style="@style/GT.Mono"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_item_gap"
+                    android:background="@drawable/bg_card"
+                    android:padding="@dimen/space_card_pad"
+                    android:visibility="gone"/>
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- ═══ Tab2 设置(§4.6:授权管理 / 诊断与工具 / 版本行;配置页无 amber) ═══ -->
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="@dimen/space_screen">
+
+                <Button
+                    android:id="@+id/perm"
+                    style="@style/GT.Button.Secondary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="授权管理"/>
+
+                <Button
+                    android:id="@+id/diag"
+                    style="@style/GT.Button.Secondary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="诊断与工具"/>
+
+                <TextView
+                    style="@style/GT.Caption"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_section"
+                    android:gravity="center"
+                    android:text="GlassTheater V1 · DEV-V1UX · 2026-10-08"/>
             </LinearLayout>
         </ScrollView>
     </ViewFlipper>
 
-    <!-- 底部导航(DES-02 §2:4 tab,单手可达) -->
+    <!-- 底部导航 3 tab(§4.1:影院/设备/设置;图标+文字,nav_glass id 保留仅 label 改名) -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:orientation="horizontal"
-        android:background="#101010">
+        android:layout_height="@dimen/height_nav"
+        android:orientation="vertical">
 
-        <Button
-            android:id="@+id/nav_cinema"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:textSize="14sp"
-            android:text="🎬 影院"/>
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1px"
+            android:background="@color/gt_divider"/>
 
-        <Button
-            android:id="@+id/nav_glass"
-            android:layout_width="0dp"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:textSize="14sp"
-            android:text="👓 眼镜"/>
+            android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/nav_pad"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:textSize="14sp"
-            android:text="🎮 手柄"/>
+            <LinearLayout style="@style/GT.TabCell" android:id="@+id/nav_cinema">
+                <ImageView android:id="@+id/nav_icon_cinema"
+                    style="@style/GT.TabIcon" android:src="@drawable/ic_tab_cinema"/>
+                <TextView android:id="@+id/nav_label_cinema"
+                    style="@style/GT.TabLabel" android:text="影院"/>
+            </LinearLayout>
 
-        <Button
-            android:id="@+id/nav_set"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:textSize="14sp"
-            android:text="⚙ 设置"/>
+            <LinearLayout style="@style/GT.TabCell" android:id="@+id/nav_glass">
+                <ImageView android:id="@+id/nav_icon_glass"
+                    style="@style/GT.TabIcon" android:src="@drawable/ic_tab_glass"/>
+                <TextView android:id="@+id/nav_label_glass"
+                    style="@style/GT.TabLabel" android:text="设备"/>
+            </LinearLayout>
+
+            <LinearLayout style="@style/GT.TabCell" android:id="@+id/nav_set">
+                <ImageView android:id="@+id/nav_icon_set"
+                    style="@style/GT.TabIcon" android:src="@drawable/ic_tab_set"/>
+                <TextView android:id="@+id/nav_label_set"
+                    style="@style/GT.TabLabel" android:text="设置"/>
+            </LinearLayout>
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>

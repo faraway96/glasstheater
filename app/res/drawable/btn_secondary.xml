@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DES-03 §3.5: 次按钮(胶囊填充 gt_bg_card_alt,文字白)。 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#33FFFFFF">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="@color/gt_bg_card_alt"/>
+            <corners android:radius="@dimen/radius_button"/>
+        </shape>
+    </item>
+</ripple>

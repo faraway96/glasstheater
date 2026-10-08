@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- DEV-UIR(DES-03 §4.7): 授权页壳——padding 升 space_screen,标题 GT.LargeTitle 去 emoji。 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -8,14 +9,14 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="10dp">
+        android:padding="@dimen/space_screen">
 
         <TextView
+            style="@style/GT.LargeTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="🔐 授权管理"
-            android:textSize="18sp"
-            android:textStyle="bold"/>
+            android:layout_marginTop="8dp"
+            android:text="授权管理"/>
 
         <LinearLayout
             android:id="@+id/perm_list"

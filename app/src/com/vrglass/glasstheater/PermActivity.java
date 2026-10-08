@@ -145,6 +145,12 @@ public class PermActivity extends Activity {
         btn.setText("申请");
         btn.setTextSize(13);
         btn.setPadding(20, 0, 20, 0);
+        // DEV-UIR(§4.7 P0): 申请钮样式化(Secondary 胶囊 + 48dp 最小高),替代凸起默认样式
+        btn.setBackgroundResource(R.drawable.btn_secondary);
+        btn.setTextColor(0xFFFFFFFF);
+        btn.setAllCaps(false);
+        btn.setMinHeight(96);
+        btn.setStateListAnimator(null);
         btn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { request(key); }
         });
@@ -158,8 +164,8 @@ public class PermActivity extends Activity {
     private void set(String key, String s, boolean ok, boolean canRequest) {
         TextView st = mStatus.get(key);
         if (st != null) {
-            st.setText((ok ? "✅ " : "❌ ") + s);
-            st.setTextColor(ok ? 0xFF1B8A3A : 0xFFB3261E);
+            st.setText(s);   // DEV-UIR(§4.7): 去 ✅/❌ 前缀,颜色即语义
+            st.setTextColor(ok ? 0xFF30D158 : 0xFFFF453A);   // gt_success / gt_danger
         }
         Button b = mBtn.get(key);
         if (b != null) b.setVisibility(canRequest ? View.VISIBLE : View.GONE);

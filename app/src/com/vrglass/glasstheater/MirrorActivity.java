@@ -63,7 +63,7 @@ public class MirrorActivity extends Activity {
                 if (mPres != null) {
                     int m = (mPres.getSbsMode() + 1) % 3;
                     mPres.setSbsMode(m);
-                    mModeBtn.setText("显示:" + new String[]{"平铺", "SBS-A", "SBS-B"}[m]);
+                    mModeBtn.setText(new String[]{"平铺", "SBS · A", "SBS · B"}[m]);   // DEV-UIR(§2.7)
                 }
             }
         });
@@ -79,7 +79,7 @@ public class MirrorActivity extends Activity {
                 mScaleIdx = (mScaleIdx + 1) % SCALES.length;
                 float f = SCALES[mScaleIdx];
                 if (mPres != null) mPres.setScale(f);
-                mScaleBtn.setText("远近:" + Math.round(f * 100) + "%");
+                mScaleBtn.setText("缩放 · " + Math.round(f * 100) + "%");   // DEV-UIR(§2.7)
             }
         });
         mFillBtn.setOnClickListener(new View.OnClickListener() {
@@ -94,7 +94,7 @@ public class MirrorActivity extends Activity {
 
         Display glass = findGlass();
         if (glass == null) {
-            mStatus.setText("✘ 未检测到眼镜屏");
+            mStatus.setText("未检测到眼镜屏");   // DEV-UIR(§5.1 去符号)
             return;
         }
         mGlassId = glass.getDisplayId();
@@ -152,7 +152,7 @@ public class MirrorActivity extends Activity {
                     mVw, mVh, 160,
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     s, null, mHandler);
-            mStatus.setText("✔ 手机画面已矫正投到眼镜 [" + mGlassId + "]\n"
+            mStatus.setText("手机画面已矫正投到眼镜 [" + mGlassId + "]\n"   // DEV-UIR 去符号
                     + mVw + "x" + mVh + " · " + mModeBtn.getText());
         } catch (Throwable e) {
             android.util.Log.e("Mirror", "createVirtualDisplay 失败", e);

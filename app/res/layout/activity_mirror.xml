@@ -1,21 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- DEV-UIR(DES-03 §2.7 毯式规则·Mirror 例外两条): 状态行 GT.Footnote(去琥珀 monospace),
+     mir_start 本页唯一 amber 主操作,其余 5 钮 Secondary、「退出」升 Danger。 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:padding="12dp"
+    android:padding="@dimen/space_screen"
     android:gravity="center">
 
     <TextView
         android:id="@+id/mir_status"
+        style="@style/GT.Footnote"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:textColor="#ff9d3f"
-        android:textSize="14sp"
-        android:fontFamily="monospace"/>
+        android:layout_height="wrap_content"/>
 
     <Button
         android:id="@+id/mir_start"
+        style="@style/GT.Button.Primary"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
@@ -28,13 +29,15 @@
 
         <Button
             android:id="@+id/mir_mode"
+            style="@style/GT.Button.Secondary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="显示:SBS-B"/>
+            android:text="SBS · B"/>
 
         <Button
             android:id="@+id/mir_fill"
+            style="@style/GT.Button.Secondary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
@@ -42,13 +45,15 @@
 
         <Button
             android:id="@+id/mir_scale"
+            style="@style/GT.Button.Secondary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="远近:100%"/>
+            android:text="缩放 · 100%"/>
 
         <Button
             android:id="@+id/mir_view"
+            style="@style/GT.Button.Secondary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
@@ -56,6 +61,7 @@
 
         <Button
             android:id="@+id/mir_exit"
+            style="@style/GT.Button.Danger"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"

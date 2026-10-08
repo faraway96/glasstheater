@@ -74,8 +74,8 @@ public class GlassPlayActivity extends Activity {
         @Override public void onTouch(int x, int y, boolean c) { }
         @Override public void onState(String s) {
             boolean c = VrController.isConnected();
-            mVrCtrl.setText((c ? "🎮 手柄已连接 | " : "🎮 ") + s);
-            mVrCtrl.setTextColor(c ? 0xff9dff9d : 0xffff9d3f);
+            mVrCtrl.setText(c ? "手柄 · " + s : "手柄未连接");   // DEV-UIR(§5.1)
+            mVrCtrl.setTextColor(c ? 0xFF30D158 : 0xFF8E8E93);   // gt_success / gt_text_tertiary
         }
     };
 
@@ -187,14 +187,14 @@ public class GlassPlayActivity extends Activity {
         mToggle.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggle(); }
         });
-        ((Button) findViewById(R.id.rotate)).setText("显示:SBS-A");
+        ((Button) findViewById(R.id.rotate)).setText("显示 · SBS-A");
         findViewById(R.id.rotate).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (mPres != null) {
                     int m = (mPres.getSbsMode() + 1) % 3;
                     mPres.setSbsMode(m);
                     ((Button) findViewById(R.id.rotate)).setText(
-                            "显示:" + new String[]{"平铺", "SBS-A", "SBS-B"}[m]);
+                            "显示 · " + new String[]{"平铺", "SBS-A", "SBS-B"}[m]);
                 }
             }
         });
@@ -215,7 +215,7 @@ public class GlassPlayActivity extends Activity {
         btn3d.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 mSbs3dOn = !mSbs3dOn;
-                btn3d.setText(mSbs3dOn ? "3D:SBS" : "3D:关");
+                btn3d.setText(mSbs3dOn ? "3D · SBS" : "3D · 关");   // DEV-UIR(§5.1)
                 if (mPres != null) mPres.setSbs3d(mSbs3dOn);
                 toast(mSbs3dOn ? "SBS 左右 3D:请播左右格式的 3D 片源"
                                : "3D 关闭:双眼同画面");
@@ -372,7 +372,7 @@ public class GlassPlayActivity extends Activity {
                     mp.start();
                     updatePlaybackState(true);
                 }
-                mToggle.setText("⏸");
+                mToggle.setText("暂停");
                 int d = mp.getDuration();
                 mSeek.setMax(d);
                 mDur.setText(fmt(d));
@@ -429,12 +429,12 @@ public class GlassPlayActivity extends Activity {
             if (mPlayer.isPlaying()) {
                 mPlayer.pause();
                 mWantPlaying = false;
-                mToggle.setText("▶");
+                mToggle.setText("播放");
                 updatePlaybackState(false);
             } else {
                 mPlayer.start();
                 mWantPlaying = true;
-                mToggle.setText("⏸");
+                mToggle.setText("暂停");
                 updatePlaybackState(true);
             }
         } catch (IllegalStateException ignored) { }
@@ -455,7 +455,7 @@ public class GlassPlayActivity extends Activity {
     /* ---- V2: 3DoF 开关与 IMU 生命周期 ---- */
     private void toggle3dof() {
         m3dofOn = !m3dofOn;
-        mBtn3dof.setText(m3dofOn ? "3DoF:开" : "3DoF:关");
+        mBtn3dof.setText(m3dofOn ? "3DoF · 开" : "3DoF · 关");   // DEV-UIR(§5.1)
         if (mPres != null) mPres.set3dof(m3dofOn);
         if (m3dofOn) {
             UsbManager um = (UsbManager) getSystemService(USB_SERVICE);
@@ -463,7 +463,7 @@ public class GlassPlayActivity extends Activity {
             if (d == null) {
                 toast("未找到眼镜 IMU(12d1:107E),插好眼镜再试");
                 m3dofOn = false;
-                mBtn3dof.setText("3DoF:关");
+                mBtn3dof.setText("3DoF · 关");
                 if (mPres != null) mPres.set3dof(false);
                 return;
             }
@@ -477,7 +477,7 @@ public class GlassPlayActivity extends Activity {
                 } catch (Exception e) {
                     toast("权限请求失败: " + e);
                     m3dofOn = false;
-                    mBtn3dof.setText("3DoF:关");
+                    mBtn3dof.setText("3DoF · 关");
                     if (mPres != null) mPres.set3dof(false);
                 }
                 return;

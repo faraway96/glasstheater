@@ -725,6 +725,14 @@ public class GlassService extends Service {
         VrController.start(this, mVrListener);   // 手柄一连即出射线(P2 交互件)
         startDeskImu();
         syncPhoneGaze();   // C2: 源=2 时手机陀螺仪射线接管(docs/00 §2)
+        // 首次进入自动回正: IMU 流稳定后把"正前"定为当前视线(手柄 Home 长按/双击触摸板仍可手动)
+        mHandler.postDelayed(new Runnable() { @Override public void run() {
+            if (mIdle != null) {
+                com.vrglass.glasstheater.desk.SettingsUi.recenterAll(mImu, mPhoneGaze);
+                mEuroX.reset(); mEuroY.reset(); mEuroGX.reset(); mEuroGY.reset();
+                android.util.Log.i("GlassService", "桌面: 自动回正(正前=当前视线)");
+            }
+        }}, 3000);
         android.util.Log.i("GlassService", "3D 桌面上屏 display=" + glass.getDisplayId());
     }
 

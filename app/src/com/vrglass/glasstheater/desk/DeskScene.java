@@ -39,6 +39,7 @@ public class DeskScene {
         void onLaunchTheater();              // Dock「巨幕」
         void onPlayMedia(int libIndex);      // 媒体库行点击
         void onPointerSrcCycle();            // 设置「控制源」行点击
+        void onPhoneRecenter();              // C2: 「回正」行点击(手机源记参考)
     }
 
     private final EnvSphere mEnv = new EnvSphere();
@@ -133,9 +134,10 @@ public class DeskScene {
         } else if (mGroup == G_LIBRARY && p == mLeft && mLibTitles != null) {
             int row = rowOf(v);
             if (row >= 0 && mHost != null) mHost.onPlayMedia(row);
-        } else if (mGroup == G_SETTINGS && p == mRight) {
+        } else if (mGroup == G_SETTINGS && p == mLeft) {
             int row = rowOf(v);
-            if (row == 2 && mHost != null) mHost.onPointerSrcCycle();   // 「控制源」行
+            if (row == 0 && mHost != null) mHost.onPointerSrcCycle();    // 「控制源」行
+            else if (row == 2 && mHost != null) mHost.onPhoneRecenter(); // 「回正」行(C2)
         }
     }
 
@@ -239,7 +241,7 @@ public class DeskScene {
                         : (src == 0 ? "倾斜+磁偏航" : "手机陀螺仪");
                 return drawSideBitmap("控制",
                         new String[]{"控制源 ←点我", "当前: " + name,
-                                "音量键=确认(手机源)", "灵敏度 1.0"});
+                                "回正 ←点我(手机源)", "灵敏度 1.0"});
             }
             default: return drawSideBitmap("投屏",
                     new String[]{"手机镜像", "P3 接入 MirrorActivity", "——", "——"});

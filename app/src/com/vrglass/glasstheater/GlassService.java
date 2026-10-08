@@ -102,6 +102,12 @@ public class GlassService extends Service {
     private com.vrglass.glasstheater.desk.DeskMedia mDeskMedia;
     private com.vrglass.glasstheater.desk.DeskScene mDeskScene;
     private ImuReader mImu;
+    /* ---- C2: 手机陀螺仪源(POINTER_SRC=2, docs/00 §2 回退主力) ---- */
+    private PhoneGazeSource mPhoneGaze;
+    private float mGazeYaw, mGazePitch;                 // 回正后 yaw/pitch(°, 已滤波)
+    private final OneEuro mEuroGX = new OneEuro(1f, 0.007f, 1f);
+    private final OneEuro mEuroGY = new OneEuro(1f, 0.007f, 1f);
+    private long mLastGazeMs;
     private boolean mTestMode;
     private boolean mWantTest;   /* 粘性: showIdle 重建视图时保留测试模式 */
     /** 待机页是否为 VrController 的启动者(hideIdle 时只停自己启的,防误杀播放页连接) */
@@ -140,7 +146,9 @@ public class GlassService extends Service {
             handleButton(bit, down);
         }
         @Override public void onPose(float[] q) {
-            if (mDeskScene != null) mDeskScene.onHandlePose(q);
+            if (mDeskScene != null && VrController.POINTER_SRC != 2) {
+                mDeskScene.onHandlePose(q);   // 源=2 时射线由手机陀螺仪驱动(mGazeSink)
+            }
             handlePose(q);
         }
         @Override public void onTouch(int x, int y, boolean contact) {
@@ -168,6 +176,53 @@ public class GlassService extends Service {
             android.util.Log.i("GlassService", "手柄: 双击触摸板回正");
         }
         mLastPadDownMs = now;
+    }
+
+    /* ---- C2: 手机陀螺仪源生命周期与数据流(docs/00 §2 POINTER_SRC=2) ---- */
+
+    /** 手机源数据:桌面射线(源=2 时替换手柄射线) + 2D 指针投影(与手柄同一出口) */
+    private final PhoneGazeSource.Sink mGazeSink = new PhoneGazeSource.Sink() {
+        @Override public void onGaze(float[] qDelta, float yawDeg, float pitchDeg) {
+            if (mDeskScene != null && VrController.POINTER_SRC == 2) {
+                mDeskScene.onHandlePose(qDelta);   // 射线方向改由手机驱动
+            }
+            long now = android.os.SystemClock.uptimeMillis();
+            mGazeYaw = mEuroGX.filter(yawDeg, now);
+            mGazePitch = mEuroGY.filter(pitchDeg, now);
+            if (VrController.POINTER_SRC != 2 || mIdle == null) return;
+            if (now - mLastGazeMs < 16) return;    // ~60Hz
+            mLastGazeMs = now;
+            mPtrX = clampf(S / 2f + mGazeYaw * PTR_K, 120, S - 120);
+            mPtrY = clampf(S / 2f - mGazePitch * PTR_K, 120, S - 120);
+            pushPose();   // → 待机页/测试页渲染更新(桌面 HUD P3 接)
+        }
+    };
+
+    /** 手机源开关对齐:在屏 && POINTER_SRC==2 → 启动, 否则停(手动切换, 不做自动降级) */
+    private void syncPhoneGaze() {
+        boolean want = mIdle != null && VrController.POINTER_SRC == 2;
+        if (want && mPhoneGaze == null) {
+            mPhoneGaze = new PhoneGazeSource();
+            mPhoneGaze.start(this, mGazeSink);
+            mEuroGX.reset();
+            mEuroGY.reset();
+        } else if (!want && mPhoneGaze != null) {
+            mPhoneGaze.stop();
+            mPhoneGaze = null;
+        }
+    }
+
+    /** 外部命令入口:手机音量键确认 / 触屏双指回正(本 App Activity 前台时拦截转发) */
+    public static void notifyPhoneConfirm(Context c) { sendCmd(c, "phoneconfirm"); }
+    public static void notifyPhoneRecenter(Context c) { sendCmd(c, "phonerecenter"); }
+
+    private static void sendCmd(Context c, String cmd) {
+        try {
+            Intent i = new Intent(c, GlassService.class);
+            i.putExtra("cmd", cmd);
+            if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
+            else c.startService(i);
+        } catch (Throwable ignored) { }
     }
 
     private static float clampf(float v, float lo, float hi) {
@@ -312,10 +367,11 @@ public class GlassService extends Service {
         }
     }
 
-    /** 指针源切换:1=触摸板拖动(默认) 0=3DoF 指向 */
+    /** 指针源切换(测试页):0/1 循环;C2 手机源(2)从桌面设置/ControllerTest 切 */
     private void togglePointerSrc() {
         VrController.POINTER_SRC = VrController.POINTER_SRC == 1 ? 0 : 1;
         toast("指针源 → " + (VrController.POINTER_SRC == 1 ? "触摸板" : "3DoF 指向"));
+        syncPhoneGaze();
         pushPose();
     }
 
@@ -461,6 +517,20 @@ public class GlassService extends Service {
             else if ("standby".equals(cmd)) exitTest();
             else if ("desk3d".equals(cmd)) { sDeskMode = true; hideIdle(); }   // reconcile 下一秒重建
             else if ("desk2d".equals(cmd)) { sDeskMode = false; hideIdle(); }
+            else if ("phoneconfirm".equals(cmd)) {                     // C2: 手机音量键/轻点=确认
+                if (VrController.POINTER_SRC == 2) {
+                    if (mDeskScene != null) mDeskScene.onButton(0, true);   // 桌面=射线确认
+                    else handlePrimaryDown();                                // 待机页=命中测试
+                }
+            }
+            else if ("phonerecenter".equals(cmd)) {                    // C2: 触屏双指=回正记参考
+                if (mPhoneGaze != null) {
+                    mPhoneGaze.recenter();
+                    mEuroGX.reset();
+                    mEuroGY.reset();
+                    toast("手机陀螺仪: 已回正记参考");
+                }
+            }
             else if ("calon".equals(cmd)) { VrController.CAL_LOG = true; toast("标定日志: 开"); }
             else if ("caloff".equals(cmd)) { VrController.CAL_LOG = false; toast("标定日志: 关"); }
             else if ("rawon".equals(cmd)) { VrController.LOG_RAW = true; toast("原始帧日志: 开"); }
@@ -569,10 +639,18 @@ public class GlassService extends Service {
                             }
                             @Override public void onPointerSrcCycle() {
                                 VrController.POINTER_SRC =
-                                        (VrController.POINTER_SRC + 1) % 3;   // 0/1/2(C2 落地手机源)
+                                        (VrController.POINTER_SRC + 1) % 3;   // 0/1/2(C2 手机源)
                                 toast("指针源 → " + (VrController.POINTER_SRC == 1 ? "触摸板拖动"
                                         : (VrController.POINTER_SRC == 0 ? "倾斜+磁偏航" : "手机陀螺仪")));
+                                syncPhoneGaze();   // 源=2 → 启手机陀螺仪, 其他 → 停
                                 if (mDeskScene != null) mDeskScene.invalidateSettings();
+                            }
+                            @Override public void onPhoneRecenter() {   // C2: 面板按钮回正记参考
+                                if (mPhoneGaze != null) {
+                                    mPhoneGaze.recenter();
+                                    mEuroGX.reset();
+                                    mEuroGY.reset();
+                                }
                             }
                         });
         mDeskScene = scene;
@@ -591,6 +669,7 @@ public class GlassService extends Service {
         mVrOwned = true;
         VrController.start(this, mVrListener);   // 手柄一连即出射线(P2 交互件)
         startDeskImu();
+        syncPhoneGaze();   // C2: 源=2 时手机陀螺仪射线接管(docs/00 §2)
         android.util.Log.i("GlassService", "3D 桌面上屏 display=" + glass.getDisplayId());
     }
 
@@ -642,6 +721,7 @@ public class GlassService extends Service {
             mDeskScene = null;
             if (mDeskMedia != null) mDeskMedia.detach();
             stopDeskImu();
+            syncPhoneGaze();   // C2: 下屏后手机源一并停
             if (mVrOwned) {
                 mVrOwned = false;
                 // 播放页接管期间(sPlaying)连接归播放页管,不停

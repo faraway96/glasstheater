@@ -172,9 +172,10 @@ public class ControllerTestActivity extends Activity {
         mTrail = (TextView) findViewById(R.id.touch_trail);
         mTouch.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                VrController.POINTER_SRC = VrController.POINTER_SRC == 1 ? 0 : 1;
+                VrController.POINTER_SRC = (VrController.POINTER_SRC + 1) % 3;   // 0/1/2
                 VrController.resetAttitude();
-                toast("指针源 → " + (VrController.POINTER_SRC == 1 ? "触摸板" : "3DoF 指向"));
+                toast("指针源 → " + (VrController.POINTER_SRC == 1 ? "触摸板拖动"
+                        : (VrController.POINTER_SRC == 0 ? "倾斜+磁偏航" : "手机陀螺仪")));
             }
         });
         mPredict.setOnClickListener(new View.OnClickListener() {

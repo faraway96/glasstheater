@@ -200,6 +200,32 @@ public class MainActivity extends Activity {
     /** 桌面「巨幕」Dock 复用:最近一次手机端选中的播放清单(P2 接入点) */
     public static volatile String[] sLastPaths, sLastTitles;
 
+    /* ---- C2: 手机源输入件(docs/00 §2: 音量键=确认, 触屏双指=回正记参考) ---- */
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        // POINTER_SRC=2 时音量键作为「确认」消费(前台拦截;后台手机在口袋时此路不通,
+        // 触屏轻点是兜底确认 —— docs/00 §2 双确认通道)
+        if (VrController.POINTER_SRC == 2 && e.getAction() == android.view.KeyEvent.ACTION_DOWN
+                && (e.getKeyCode() == android.view.KeyEvent.KEYCODE_VOLUME_DOWN
+                || e.getKeyCode() == android.view.KeyEvent.KEYCODE_VOLUME_UP)) {
+            GlassService.notifyPhoneConfirm(this);
+            return true;   // 消费, 不动音量
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        // 双指同时按下 = 手机源回正记参考
+        if (e.getActionMasked() == android.view.MotionEvent.ACTION_POINTER_DOWN
+                && e.getPointerCount() >= 2
+                && VrController.POINTER_SRC == 2) {
+            GlassService.notifyPhoneRecenter(this);
+        }
+        return super.dispatchTouchEvent(e);
+    }
+
     private void launch(int[] idx) {
         ArrayList<String> p = new ArrayList<>(), n = new ArrayList<>();
         ArrayList<Integer> d = new ArrayList<>();

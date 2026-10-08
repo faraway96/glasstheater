@@ -134,7 +134,7 @@ public class ViewPanel extends Panel {
         GLES20.glUniformMatrix4fv(DeskGL.oesUniformST(), 1, false, mStMat, 0);
         GLES20.glUniformMatrix4fv(DeskGL.oesUniformMVP(), 1, false, mModel, 0);
         float[] tint = tintOf();
-        GLES20.glUniform4f(DeskGL.oesUniformTint(), tint[0], tint[1], tint[2], 1f);
+        GLES20.glUniform4f(DeskGL.oesUniformTint(), tint[0], tint[1], tint[2], mAlphaMul);
         mQuad.position(0);
         mQuad.put(new float[]{
                 -0.5f, -0.5f, 0f, 0f, 1f,

@@ -19,6 +19,7 @@ public class Panel {
     public final float yawDeg;       // 绕 Y 偏航(正=左面板朝右内)
     public final float pitchDeg;     // 绕 X 俯仰(正=面板上缘后仰/Dock 俯角朝上迎用户)
     private volatile int mState = NORMAL;
+    protected volatile float mAlphaMul = 1f;   // P4: 渐变乘子(组切换淡出/淡入;OES 子类读)
 
     private volatile int mTex;       // 主纹理(0=未就绪)
     private volatile boolean mOes;   // OES 模式(ViewPanel 子类)
@@ -66,6 +67,10 @@ public class Panel {
     }
 
     public boolean isOes() { return mOes; }
+
+    /** P4: 渐变乘子(0=全透明, 1=常态;组切换淡出淡入) */
+    public void setAlphaMul(float a) { mAlphaMul = a < 0f ? 0f : (a > 1f ? 1f : a); }
+    public float alphaMul() { return mAlphaMul; }
 
     public int getTexture() { return mTex; }
     public void setState(int s) { mState = s; }
@@ -148,7 +153,7 @@ public class Panel {
         GLES20.glUniformMatrix4fv(DeskGL.uniformMVP(), 1, false, mModel, 0);
         float[] tint = tintOf();
         GLES20.glUniform4f(DeskGL.uniformTint(), tint[0], tint[1], tint[2],
-                mState == ACTIVE ? 1f : tint[3]);
+                (mState == ACTIVE ? 1f : tint[3]) * mAlphaMul);
         FloatBuffer fb = DeskGL.unitQuad();
         GLES20.glVertexAttribPointer(DeskGL.attribPos(), 3, GLES20.GL_FLOAT, false, 20, fb);
         GLES20.glEnableVertexAttribArray(DeskGL.attribPos());

@@ -39,6 +39,25 @@ public final class DeskAssets {
         }
     }
 
+    /** 读 Bitmap(ARGB_4444, 序列帧省内存;docs/06 §7)。失败返回 null。 */
+    public static Bitmap readBitmap4444(AssetManager am, String path) {
+        if (am == null || path == null) return null;
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inPreferredConfig = Bitmap.Config.ARGB_4444;
+            Bitmap b = BitmapFactory.decodeStream(am.open(path), null, o);
+            if (b != null && b.getConfig() != Bitmap.Config.ARGB_4444) {
+                Bitmap r = b.copy(Bitmap.Config.ARGB_4444, false);
+                b.recycle();
+                return r;
+            }
+            return b;
+        } catch (Throwable t) {
+            android.util.Log.w("DeskAssets", "readBitmap4444 fail: " + path + " " + t);
+            return null;
+        }
+    }
+
     /** 读 Bitmap 并缩到 maxDim 内(P4 序列帧/大图省内存用);失败返回 null。 */
     public static Bitmap readBitmapScaled(AssetManager am, String path, int maxDim) {
         Bitmap b = readBitmap(am, path);

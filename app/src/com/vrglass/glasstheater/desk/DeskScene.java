@@ -86,6 +86,15 @@ public class DeskScene {
     private volatile boolean mHudPending;
     private boolean mVpPressed;                        // ViewPanel 触控按压中
     private long mLastVpMoveMs;
+    /* ---- P4: 开机动画 + 组切换渐变 + 应用翻页 ---- */
+    private BootAnimPlayer mBoot;
+    private int mAnimPhase;                            // 0 无 1 淡出 2 淡入
+    private float mGroupAlpha = 1f;
+    private int mPendingGroup = -1;
+    private long mLastFrameNs;
+    private int mAppPage;
+    private int mLastTouchX = -1;
+    private long mLastFlipMs;
 
     /* ---- 光标/射线资源 ---- */
     private int mGazeTex, mLineTex;
@@ -116,6 +125,10 @@ public class DeskScene {
 
     /** 手柄按键(docs/07 §4:bit0 触摸板/bit1 扳机=确认, bit5 返回) */
     public void onButton(int bit, boolean down) {
+        if (mBoot != null && mBoot.isActive()) {     // P4: 开机动画任意键跳过
+            if (down) mBoot.skip();
+            return;
+        }
         if (!down) {                                 // 释放:ViewPanel 拖动收尾(滑条)
             if ((bit == 0 || bit == 1) && mVpPressed && mViewPanel != null) {
                 mVpPressed = false;
@@ -133,7 +146,7 @@ public class DeskScene {
             v = mLastHitV;
         }
         if (bit == 5) {                              // 返回 → 回 HOME 组
-            if (mGroup != G_HOME) mGroup = G_HOME;
+            if (mGroup != G_HOME) switchGroup(G_HOME);
             return;
         }
         if (bit != 0 && bit != 1) return;
@@ -145,13 +158,13 @@ public class DeskScene {
             if (idx >= DOCK_ITEMS.length) idx = DOCK_ITEMS.length - 1;
             android.util.Log.i(TAG, "dock click: " + DOCK_ITEMS[idx]);
             switch (idx) {
-                case 0: mGroup = G_LIBRARY; break;
-                case 1: mGroup = G_SETTINGS; break;
-                case 2: mGroup = G_CAST; break;
+                case 0: switchGroup(G_LIBRARY); break;
+                case 1: switchGroup(G_SETTINGS); break;
+                case 2: switchGroup(G_CAST); break;
                 case 3:
                     if (mHost != null) mHost.onLaunchTheater();
                     break;
-                default: mGroup = G_HOME; break;
+                default: switchGroup(G_HOME); break;
             }
         } else if (p == mViewPanel) {
             // P3: 设置 ViewPanel 射线确认 → MotionEvent 注入(滑条拖动沿途 MOVE)
@@ -160,11 +173,11 @@ public class DeskScene {
                 mViewPanel.dispatchTouch(u, v, android.view.MotionEvent.ACTION_DOWN);
             }
         } else if (mGroup == G_HOME && p == mLeft) {
-            // P3: 应用网格 2×4
+            // P3/P4: 应用网格 2×4 × N 页
             int col = u < 0.5f ? 0 : 1;
             int row = rowOf(v);
             if (row >= 0 && mAppPkgs != null) {
-                int i = row * 2 + col;
+                int i = mAppPage * 8 + row * 2 + col;
                 if (i < mAppPkgs.length && mHost != null) mHost.onLaunchApp(mAppPkgs[i]);
             }
         } else if (mGroup == G_LIBRARY && p == mLeft && mLibTitles != null) {
@@ -177,8 +190,38 @@ public class DeskScene {
         }
     }
 
-    /** 触摸板(docs/07 §4.4 滚动;P4 列表翻页接, 留管线) */
-    public void onTouch(int x, int y, boolean contact) { }
+    /** P4: 组切换带渐变(淡出 150ms → 换纹理 → 淡入 200ms) */
+    private void switchGroup(int g) {
+        if (g == mGroup && mAnimPhase == 0) return;
+        mPendingGroup = g;
+        mAnimPhase = 1;
+    }
+
+    /** P4: 触摸板滑动 → 应用网格翻页(dx<0 左滑=下一页;docs/07 §4.4 管线) */
+    public void onTouch(int x, int y, boolean contact) {
+        if (!contact) { mLastTouchX = -1; return; }
+        if (mLastTouchX >= 0 && mGroup == G_HOME && mAnimPhase == 0) {
+            int dx = x - mLastTouchX;
+            long now = android.os.SystemClock.uptimeMillis();
+            if (Math.abs(dx) > 45 && now - mLastFlipMs > 400) {
+                int max = maxAppPage();
+                int np = mAppPage + (dx < 0 ? 1 : -1);
+                if (np >= 0 && np <= max && np != mAppPage) {
+                    mAppPage = np;
+                    mAppsPending = true;           // GL 帧头重建当前页
+                    mGroupAlpha = 0.2f;            // 轻渐变
+                    mAnimPhase = 2;
+                }
+                mLastFlipMs = now;
+            }
+        }
+        mLastTouchX = x;
+    }
+
+    private int maxAppPage() {
+        int n = mAppNames != null ? mAppNames.length : 0;
+        return Math.max(0, (n - 1) / 8);
+    }
 
     /** DeskMedia 扫库完成 → 重建媒体库面板(GL 帧头消费) */
     public void setLibrary(String[] titles) {
@@ -191,6 +234,7 @@ public class DeskScene {
         mAppNames = names;
         mAppPkgs = pkgs;
         mAppIcons = null;
+        mAppPage = 0;
         mAppsPending = true;
         if (mCtx == null || pkgs == null || pkgs.length == 0) return;
         final android.content.pm.PackageManager pm = mCtx.getPackageManager();
@@ -268,6 +312,14 @@ public class DeskScene {
         }
         mLineTex = buildLineTex();
         rebuildGroupTex();
+        // P4: 开机动画(进桌面先播一遍;任意手柄键跳过)
+        if (mBoot == null && mAm != null) {
+            mBoot = new BootAnimPlayer(mAm);
+            mBoot.prepare();
+            mBoot.start();
+            mGroupAlpha = 0f;                          // 播完 → 面板渐入
+            mAnimPhase = 0;
+        }
     }
 
     private void buildPanels() {
@@ -333,7 +385,7 @@ public class DeskScene {
         applyGroupTex();
     }
 
-    /** P3: 应用网格位图(2×4, 图标线程装载) */
+    /** P3/P4: 应用网格位图(2×4 × N 页, 触摸板左右滑翻页) */
     private Bitmap drawAppsGrid() {
         if (mAppNames == null) {
             return drawSideBitmap("应用", new String[]{"扫描中…", "——", "——", "——"});
@@ -346,6 +398,13 @@ public class DeskScene {
             t.setTextSize(64f);
             t.setFakeBoldText(true);
             c.drawText("应用", 56f, 110f, t);
+            Paint pg = new Paint(Paint.ANTI_ALIAS_FLAG);
+            pg.setColor(Color.argb(180, 220, 220, 220));
+            pg.setTextSize(36f);
+            pg.setTextAlign(Paint.Align.RIGHT);
+            int max = maxAppPage();
+            c.drawText((mAppPage + 1) + "/" + (max + 1) + (max > 0 ? "  ←滑" : ""),
+                    SideW - 48f, 110f, pg);
             Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
             line.setColor(Color.argb(90, 255, 255, 255));
             line.setStrokeWidth(3f);
@@ -357,19 +416,22 @@ public class DeskScene {
             float top = 210f, rh = (SideH - 210f) / 4f;
             float cw = SideW / 2f;
             for (int i = 0; i < 8; i++) {
+                int idx = mAppPage * 8 + i;
                 float cx = cw * (i % 2) + cw / 2f;
                 float cy = top + rh * (i / 2) + rh / 2f - 22f;
-                android.graphics.Bitmap ic = mAppIcons != null
-                        && i < mAppIcons.length ? mAppIcons[i] : null;
+                boolean has = idx < mAppNames.length;
+                android.graphics.Bitmap ic = has && mAppIcons != null
+                        && idx < mAppIcons.length ? mAppIcons[idx] : null;
                 if (ic != null) {
                     c.drawBitmap(ic, null, new RectF(cx - 58f, cy - 58f, cx + 58f, cy + 58f),
                             new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));
                 } else {
                     Paint ph = new Paint(Paint.ANTI_ALIAS_FLAG);
-                    ph.setColor(Color.argb(70, 255, 255, 255));
+                    ph.setColor(has ? Color.argb(70, 255, 255, 255)
+                            : Color.argb(28, 255, 255, 255));
                     c.drawCircle(cx, cy, 52f, ph);
                 }
-                String nm = i < mAppNames.length ? mAppNames[i] : "";
+                String nm = has ? mAppNames[idx] : "";
                 if (nm.length() > 9) nm = nm.substring(0, 9);
                 c.drawText(nm, cx, top + rh * (i / 2) + rh - 26f, lb);
             }
@@ -449,6 +511,18 @@ public class DeskScene {
     public void drawEye(int vpX, int vpY, int vpW, int vpH, float[] proj, float[] view) {
         ensureLoaded();
         DeskGL.consumeDeletes();
+        // P4: 开机动画期只画动画(update 每帧一次, 左眼视口先到)
+        if (mBoot != null && mBoot.isActive()) {
+            if (vpX == 0 && !mBoot.update()) {
+                mBoot.releaseTex();
+                mGroupAlpha = 0f;                  // 播完 → 面板渐入
+                mAnimPhase = 2;
+            } else if (mBoot.isActive()) {
+                mBoot.draw(vpX, vpY, vpW, vpH);
+                return;                            // 动画期跳过整场景渲染(功耗)
+            }
+        }
+        stepGroupAnim();
         if (mRelibPending) { mRelibPending = false; rebuildGroupTex(); }
         if (mResetPending) { mResetPending = false; rebuildGroupTex(); }
         if (mAppsPending) { mAppsPending = false; rebuildGroupTex(); }
@@ -464,7 +538,10 @@ public class DeskScene {
         updateRayAndHover();                                   // 2) 射线求交 + hover
         GLES20.glEnable(GLES20.GL_BLEND);                      // 3) 面板
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
-        if (mLeft != null) mLeft.draw(vpX, vpY, vpW, vpH, proj, view);
+        if (mLeft != null) {
+            mLeft.setAlphaMul(mGroupAlpha);                    // P4: 组渐变
+            mLeft.draw(vpX, vpY, vpW, vpH, proj, view);
+        }
         if (mViewPanel != null) {
             maybeVpMove();                                     // 按压中沿途 MOVE(~30Hz)
             mViewPanel.draw(vpX, vpY, vpW, vpH, proj, view);   // OES 自绘
@@ -474,6 +551,31 @@ public class DeskScene {
         Matrix.multiplyMM(mVP, 0, proj, 0, view, 0);           // 4) 射线+光标(最后)
         drawRayAndCursor(vpX, vpY, vpW, vpH);
         GLES20.glDisable(GLES20.GL_BLEND);
+    }
+
+    /** P4: 组渐变步进(帧间隔驱动;150ms 出 / 200ms 入) */
+    private void stepGroupAnim() {
+        long now = android.os.SystemClock.uptimeMillis();
+        long dt = mLastFrameNs == 0 ? 16 : Math.min(100, now - mLastFrameNs);
+        mLastFrameNs = now;
+        if (mAnimPhase == 1) {
+            mGroupAlpha -= dt / 150f;
+            if (mGroupAlpha <= 0f) {
+                mGroupAlpha = 0f;
+                if (mPendingGroup >= 0) {
+                    mGroup = mPendingGroup;
+                    mPendingGroup = -1;
+                    applyGroupTex();
+                }
+                mAnimPhase = 2;
+            }
+        } else if (mAnimPhase == 2) {
+            mGroupAlpha += dt / 200f;
+            if (mGroupAlpha >= 1f) {
+                mGroupAlpha = 1f;
+                mAnimPhase = 0;
+            }
+        }
     }
 
     /** ViewPanel 按压拖动:射线在面板上持续 MOVE(滑条跟手), ~30Hz 节流 */

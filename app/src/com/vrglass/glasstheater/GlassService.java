@@ -725,7 +725,7 @@ public class GlassService extends Service {
                 CharSequence lb = r.loadLabel(pm);
                 names.add(lb != null ? lb.toString() : pkg);
                 pkgs.add(pkg);
-                if (pkgs.size() >= 8) break;   // docs/06 §6 验收: 能启动手机应用(一页 2×4)
+                if (pkgs.size() >= 24) break;   // 3 页 × 2×4(P4 触摸板翻页)
             }
             scene.setApps(names.toArray(new String[0]), pkgs.toArray(new String[0]));
         } catch (Throwable t) {

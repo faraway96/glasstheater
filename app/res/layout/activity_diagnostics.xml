@@ -95,6 +95,24 @@
                 </LinearLayout>
                 <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
             </LinearLayout>
+
+            <View style="@style/GT.Hairline"/>
+
+            <!-- DEV-VD: 应用上镜自检(点按即发 vdtest;眼镜应显示测试卡,Home 短按退出) -->
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_vdtest">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="应用上镜自检"/>
+                    <TextView style="@style/GT.Caption"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="可信虚拟屏测试卡 · 需眼镜+Shizuku"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
         </LinearLayout>
 
         <TextView style="@style/GT.SectionHeader"

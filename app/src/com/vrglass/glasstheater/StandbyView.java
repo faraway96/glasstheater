@@ -562,7 +562,7 @@ public class StandbyView extends View {
     private void drawBridge(Canvas c) {
         drawBridgeCell(c, RG_MIRROR, "手机投眼镜", "需在手机点一次确认", R_MIRROR);
         String sub = mAppNames.length > 0
-                ? "在手机上打开 · " + mAppNames.length + " 个"
+                ? "在眼镜上打开 · " + mAppNames.length + " 个"                    // §8.5 DEV-VD 副行升级
                 : "扫描失败 · 可在手机端查看";                        // §4.4 空态
         drawBridgeCell(c, RG_APPS, "手机应用", sub, R_APPS);
     }
@@ -635,7 +635,7 @@ public class StandbyView extends View {
                     r.centerX(), r.top + 165, mAppMono);
             c.drawText(ellip(mAppName, name, 250), r.centerX(), r.bottom - 36, mAppName);   // O4b 应用名
         }
-        c.drawText("指针点按启动 · 返回键关闭", 800, 1400, mHint);    // O6 底部提示
+        c.drawText("点按在眼镜上打开 · 返回键关闭", 800, 1400, mHint);   // O6 底部提示(§8.5 同步)
     }
 
     /** 翻页箭头(§4.1 #9:2 段折线 stroke 8px;禁用=降透明,悬停=琥珀) */

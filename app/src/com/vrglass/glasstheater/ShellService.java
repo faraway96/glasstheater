@@ -47,12 +47,17 @@ public class ShellService extends IShellService.Stub {
             android.hardware.display.DisplayManager dm =
                     (android.hardware.display.DisplayManager) octx.getSystemService(
                             android.content.Context.DISPLAY_SERVICE);
+            // DEV-VD 实测定稿(2026-10-09, vdtool 扫描 + dumpsys FLAG_TRUSTED 证实):
+            // 0x1481 = PUBLIC(1<<0) | TRUSTED(1<<7) | SHOULD_SHOW_SYSTEM_DECORATIONS(1<<10) | 1<<12。
+            // 原 V2.5 组合在本 ROM 全部被拒,实测结论:
+            //  · 1<<18 并非 TRUSTED(校验报「Public display must not be marked as
+            //    SHOW_WHEN_LOCKED_INSECURE」);1<<7 才是 TRUSTED(dumpsys 证实)。
+            //  · 1<<5(OWN_CONTENT_ONLY)/1<<6(CAN_SHOW_WITH_INSECURE_KEYGUARD) 与 PUBLIC
+            //    组合触发同一校验拒绝 → 去除(PUBLIC 屏缺省即 own-content 行为)。
             int flags = android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
-                    | android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-                    | (1 << 6)   // SUPPORTS_TOUCH
-                    | (1 << 12)  // OWN_FOCUS
+                    | (1 << 7)   // TRUSTED(实测 dumpsys DisplayDeviceInfo FLAG_TRUSTED)
                     | (1 << 10)  // SHOULD_SHOW_SYSTEM_DECORATIONS
-                    | (1 << 18); // TRUSTED
+                    | (1 << 12);
             mDesk = dm.createVirtualDisplay("GlassDesk", w, h, dpi, s, flags);
             android.util.Log.i("ShellService", "trusted VD created: "
                     + (mDesk == null ? "null" : mDesk.getDisplay().getDisplayId()));

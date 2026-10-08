@@ -64,8 +64,8 @@ public class GlassService extends Service {
                     android.util.Log.i("GlassService", "reconcile: 收起待机页");
                     hideIdle();
                 }
-                if (mIdle != null && !mTestMode) {
-                    updateStandbyInfo();   // 每秒刷时钟/状态行
+                if (mIdle != null && !mTestMode && mVdPres == null) {
+                    updateStandbyInfo();   // 每秒刷时钟/状态行(DEV-VD: 上镜态暂停 1Hz 重绘,§8.2)
                 }
                 if (mDeskScene != null) {
                     updateBatteryHud(false);   // P3: 电量 HUD(值变化才重建纹理)
@@ -118,6 +118,53 @@ public class GlassService extends Service {
     private long mHistPos, mHistDur;
     private int mBriPct = 100;                     // 当前亮度(托盘激活态+Dock 标签回喂)
     private long mMirrorTipUntil;                  // 投屏请求状态行保留期(10s 回落,DES-04 §4.4)
+    /* ---- DEV-VD(DES-04 §8): 可信虚拟屏「应用上镜」——会话状态全在 VdSession 内,
+     *  本类只持会话引用与全屏接管呈现;所有落点=增分支与私有方法(红线#2)。 ---- */
+    private VdSession mVd;                         // null=非上镜态
+    private GlassPresentation mVdPres;             // VD 态全屏接管呈现(§8.2a;叠 2D 桌面上,撤即回=零空档)
+    private String mVdPkg;                         // 当前上镜应用(失败兜底手机启动用)
+    private long mVdTipUntil;                      // 上镜状态行保留期(10s 回落,同 mMirrorTipUntil 形态)
+    private String mVdTip;
+    private int mVdTipKind;
+    private long mHomeDownMs;                      // Home 按下时刻(VD 态短按<600ms=退出上镜;长按=回正不变)
+    /** DEV-VD: VD 会话回调(匿名类持有,不加 public static) */
+    private final VdSession.Host mVdHost = new VdSession.Host() {
+        @Override public void onVdFirstFrame() {
+            vdTip("应用已上镜 - 按 Home 返回桌面", StandbyView.STATUS_STATE);
+        }
+        @Override public void onVdGone(String reason) { vdTeardown(reason); }
+    };
+    /** DEV-VD: VD 呈现 GL 输入面就绪(镜像 DeskMedia.attach 同形态) */
+    private final GlassPresentation.SurfaceCb mVdSurfaceCb = new GlassPresentation.SurfaceCb() {
+        @Override public void onGlassSurface(Surface s) {
+            if (mVd != null) mVd.setGlassSurface(s);
+        }
+    };
+    /** DEV-VD: Shizuku UserService 就绪回调 → 续走建屏+启动(§8.1①③) */
+    private final Runnable mVdBindReady = new Runnable() { @Override public void run() {
+        IShellService sh = PermShellHolder.user();
+        if (sh != null && mVd != null && mVdPres != null) {
+            mVd.begin(sh);                         // false 时会话已自毁并回 onVdGone
+        } else if (mVd != null) {
+            vdTeardown("create_fail");
+        }
+    }};
+    /** DEV-VD: 通道 3s 未就绪 → 手机启动兜底(§8.5 不留悬挂) */
+    private final Runnable mVdBindTimeout = new Runnable() { @Override public void run() {
+        if (mVd != null && mVdPres != null) vdTeardown("create_fail");
+    }};
+    /** DEV-VD: 无眼镜探针专用回调(静默;只记日志不清状态行) */
+    private final VdSession.Host mVdProbeHost = new VdSession.Host() {
+        @Override public void onVdFirstFrame() {
+            android.util.Log.i("GlassService", "vdprobe: 首帧到达(ImageReader 链路通)");
+        }
+        @Override public void onVdGone(String reason) {
+            android.util.Log.i("GlassService", "vdprobe: 会话结束 reason=" + reason);
+            if (mVdPres == null) mVd = null;   // 探针态: 会话已自毁,只清引用
+            else vdTeardown(reason);
+        }
+    };
+
     private TestPadView mTestPad;
     private com.vrglass.glasstheater.desk.DeskMedia mDeskMedia;
     private com.vrglass.glasstheater.desk.DeskScene mDeskScene;
@@ -278,6 +325,12 @@ public class GlassService extends Service {
         sendCmd(c, "deskdiag");
     }
 
+    /** DEV-VD: 应用上镜自检入口(诊断中心「眼镜」区;deskDiag 同款 cmd 总线形态) */
+    public static void vdTest(Context c) {
+        start(c);
+        sendCmd(c, "vdtest");
+    }
+
     /* ---- DEV-V1UX(P0-2): 手机端状态卡只读查询 ----
      * 仅新增 static 只读方法, 不触碰 reconcile/稳定窗/sPlaying 协议(DES-02 §4 #2)。
      * VER-02 刹车令: 不新增 public static 可变字段 —— 存活标志私有化, 外部经 isServiceUp() 只读。 */
@@ -416,9 +469,13 @@ public class GlassService extends Service {
             mTestPad.setPtrPressed(pressing);
             mTestPad.update(mPressed, mCounts, mYaw, mPitch, mRoll,
                     mPtrX, mPtrY, VrController.isConnected());
-        } else if (mStandby != null) {
+        } else if (mStandby != null && mVdPres == null) {
+            // DEV-VD: 上镜态 2D 桌面被 VD 呈现覆盖,暂停其位姿重绘(§8.2: 合成器只画 VD 纹理)
             mStandby.setPtrPressed(pressing);
             mStandby.setPointer(mPtrX, mPtrY, VrController.isConnected());
+        }
+        if (mVdPres != null && mVd != null) {
+            mVd.onPointer(mPtrX, mPtrY);   // DEV-VD: VD 光标跟随(§8.3 Y−350 映射在会话内)
         }
     }
 
@@ -428,14 +485,18 @@ public class GlassService extends Service {
             mTouchDownX = x;
             mTouchDownY = y;
             mTouchMaxDisp = 0f;
+            if (mVdPres != null && mVd != null) mVd.onPadContact();   // DEV-VD: 拖动注入起点
         } else if (contact) {                        // 拖动:累计最大位移
             float dx = Math.abs(x / 255f * S - mTouchDownX / 255f * S);
             float dy = Math.abs(y / 255f * S - mTouchDownY / 255f * S);
             mTouchMaxDisp = Math.max(mTouchMaxDisp, Math.max(dx, dy));
+            if (mVdPres != null && mVd != null) mVd.onPadMove();      // DEV-VD: 150ms 节流步进 swipe
         } else if (!contact && mTouchOn) {           // DEV-DESK2D(P1): 抬手横向滑动=翻页脉冲(DES-04 §2)
-            if (!mTestMode && mStandby != null && mTouchMaxDisp >= 160f) {
-                float dx = (x - mTouchDownX) / 255f * S;
-                float dy = (y - mTouchDownY) / 255f * S;
+            float dx = (x - mTouchDownX) / 255f * S;
+            float dy = (y - mTouchDownY) / 255f * S;
+            if (mVdPres != null && mVd != null) {
+                mVd.onPadLift(mTouchMaxDisp, dx);   // DEV-VD: 快滑(接触位移>300px,§8.3)
+            } else if (!mTestMode && mStandby != null && mTouchMaxDisp >= 160f) {
                 if (Math.abs(dx) > Math.abs(dy) * 1.5f) {
                     mStandby.pageStep(dx < 0 ? 1 : -1);   // 左滑=下一页(与手机桌面惯例一致)
                 }
@@ -448,6 +509,10 @@ public class GlassService extends Service {
 
     /** 主确认动作:扳机按下与触摸板轻点共用 */
     private void handlePrimaryDown() {
+        if (mVdPres != null && mVd != null) {      // DEV-VD: 上镜态确认=注入 tap(§8.3,不碰桌面命中表)
+            mVd.injectTapAt(mPtrX, mPtrY);
+            return;
+        }
         if (mTestMode) {
             if (mCalibStep == 1) {                   // 校准①:记起点
                 mCalibYaw1 = mYaw;
@@ -525,9 +590,17 @@ public class GlassService extends Service {
     private void handleButton(int bit, boolean down) {
         if (bit < 0 || bit > 5) return;
         mPressed[bit] = down;
-        if (bit == 4) {   // Home:长按=指针回正
-            if (down) mHandler.postDelayed(mRecenterRun, 600);
-            else mHandler.removeCallbacks(mRecenterRun);
+        if (bit == 4) {   // Home:VD 态短按=退出上镜(§8.2/§8.3);长按=指针回正(语义不变)
+            if (down) {
+                mHomeDownMs = android.os.SystemClock.uptimeMillis();
+                mHandler.postDelayed(mRecenterRun, 600);
+            } else {
+                mHandler.removeCallbacks(mRecenterRun);
+                if (mVdPres != null
+                        && android.os.SystemClock.uptimeMillis() - mHomeDownMs < 600) {
+                    exitVd();   // DEV-VD: 本地毁 VD 回桌面,不注入
+                }
+            }
         }
         if (!down) return;
         mCounts[bit]++;
@@ -549,6 +622,8 @@ public class GlassService extends Service {
         } else {
             if (bit == 0) {
                 dispatchStandbyRegions();   // DEV-DESK2D: 扳机与轻点同一命中表(原 hitTest/hitMode 分支替换)
+            } else if (bit == 5 && mVdPres != null && mVd != null) {
+                mVd.injectBack();           // DEV-VD: VD 态返回=App 内返回(§8.3 keyevent 4)
             } else if (bit == 5 && mStandby != null) {
                 mStandby.dismissTop();      // DEV-DESK2D: 返回键=关最上层浮层(DES-04 §2,覆盖层→托盘)
             }
@@ -754,10 +829,163 @@ public class GlassService extends Service {
         }
     }
 
-    /** DEV-DESK2D(F10): 应用启动到手机(getLaunchIntentForPackage+NEW_TASK,
-     *  原 onLaunchApp 同款抽私有;v2 启动到眼镜屏属 §8 实验,DEV-VD 批替换) */
+    /** DEV-DESK2D(F10)→DEV-VD(§8.5)升级: 应用格点击=上镜主链(五步管线),
+     *  条件不满足(开关关/黑名单/Shizuku 不可用/建屏失败)自动回手机链路,无感降级。 */
     private void launchApp(String pkg) {
         if (pkg == null) return;
+        if (tryLaunchVd(pkg)) return;
+        launchAppOnPhone(pkg);
+    }
+
+    /** DEV-VD: 尝试「应用上镜」(DES-04 §8.1 五步管线)。true=已接管(成功或失败自兜底)。
+     *  全屏接管形态(§8.2a): VD 呈现叠在 2D 桌面上,撤即回=任意失败不留黑屏。 */
+    private boolean tryLaunchVd(String pkg) {
+        if (mVdPres != null) return false;                    // 单实例(§8.4,一次一个应用)
+        if (!VdSession.enabled(this)) return false;           // 开关关=永远手机链路(§8.5)
+        if (VdSession.blacklisted(this, pkg)) return false;   // 黑名单直接手机启动(§8.4①②)
+        Display g = findGlass();
+        if (g == null) return false;
+        GlassPresentation p = new GlassPresentation(this, g, mVdSurfaceCb);
+        p.setSbsMode(2);                                      // 实测正确 SBS(与镜像/播放同款)
+        p.setVideoSize(VdSession.VD_W, VdSession.VD_H);       // 1600×900 1:1 合成(§8.1 分辨率定案)
+        try {
+            p.show();
+        } catch (Throwable t) {
+            android.util.Log.w("GlassService", "VD 接管呈现失败 " + t);
+            return false;                                     // 接管都失败 → 手机兜底
+        }
+        mVdPres = p;
+        mVdPkg = pkg;
+        mVd = new VdSession(this, mVdHost, pkg, false);
+        mVd.setGlassSurface(p.getSurface());                  // GL 已起则立取;未起由 cb 回喂
+        IShellService sh = PermShellHolder.user();
+        if (sh != null) {
+            if (!mVd.begin(sh)) { }                           // false: 会话已自毁并回调 vdTeardown
+        } else if (!PermShellHolder.bindUserService(this, mVdBindReady)) {
+            vdTeardown("create_fail");                        // Shizuku 不可用 → 优雅降级(§8.5)
+        } else {
+            vdTip("正在准备应用上镜 ...", StandbyView.STATUS_GUIDE);
+            mHandler.postDelayed(mVdBindTimeout, 3000);       // 通道一直没就绪 → 兜底
+        }
+        android.util.Log.i("GlassService", "DEV-VD 上镜链路发起: " + pkg);
+        return true;
+    }
+
+    /** DEV-VD 自检(vdtest): 无应用上镜——VdSession 注测试卡自证 ①建屏→②收帧→④合成全链。
+     *  dumpsys display 可见新虚拟屏;Home 短按退出。无眼镜时降级为纯建屏探针(交付门槛 2)。 */
+    private void vdSelfTest() {
+        if (mVdPres != null) { toast("上镜会话已在进行"); return; }
+        Display g = findGlass();
+        if (g == null) { vdProbeNoGlass(); return; }
+        IShellService sh = PermShellHolder.user();
+        if (sh == null && !PermShellHolder.bindUserService(this, mVdBindReady)) {
+            toast("Shizuku 未连接,自检不可用");
+            return;
+        }
+        GlassPresentation p = new GlassPresentation(this, g, mVdSurfaceCb);
+        p.setSbsMode(2);
+        p.setVideoSize(VdSession.VD_W, VdSession.VD_H);
+        try {
+            p.show();
+        } catch (Throwable t) {
+            toast("接管呈现失败: " + t);
+            return;
+        }
+        mVdPres = p;
+        mVdPkg = "(vdtest)";
+        mVd = new VdSession(this, mVdHost, mVdPkg, true);
+        mVd.setGlassSurface(p.getSurface());
+        if (sh != null) {
+            if (mVd.begin(sh)) toast("VD 自检开始: 眼镜应显示测试卡,Home 短按退出");
+            else toast("VD 创建失败(见 logcat VdSession)");
+        } else {
+            toast("Shizuku 就绪后自动开始自检");
+        }
+    }
+
+    /** DEV-VD: 无眼镜探针——同一 begin 链路建受信 VD(不挂呈现),2s 后自动毁屏。
+     *  验证: Shizuku 通道 + 修正版 createTrustedDisplay flags + dumpsys 显示 GlassDesk。 */
+    private void vdProbeNoGlass() {
+        IShellService sh = PermShellHolder.user();
+        if (sh == null && !PermShellHolder.bindUserService(this, mVdBindReady)) {
+            toast("Shizuku 未连接,探针不可用");
+            return;
+        }
+        if (sh == null) {
+            toast("Shizuku 就绪中,稍后再发一次 vdtest");
+            return;
+        }
+        toast("无眼镜: 建屏探针 2s(dumpsys display 可见 GlassDesk)");
+        mVdPkg = "(vdprobe)";
+        mVd = new VdSession(this, mVdProbeHost, mVdPkg, true);
+        if (mVd.begin(sh)) {
+            android.util.Log.i("GlassService", "vdprobe: begin 已发,2s 后回收");
+            mHandler.postDelayed(new Runnable() { @Override public void run() {
+                if (mVd != null) destroyVdQuiet();
+            }}, 2000);
+        } else {
+            toast("建屏失败(见 logcat VdSession)");
+        }
+    }
+
+    /** DEV-VD: Home 短按退出上镜(§8.2: 本地毁 VD 回桌面,不注入) */
+    private void exitVd() {
+        if (mVd != null) mVd.exit();                          // teardown → onVdGone(user_exit)
+        else if (mVdPres != null) vdTeardown("user_exit");
+    }
+
+    /** DEV-VD: 会话结束统一出口——撤接管层+按因处置(§8.5 全路径回退,不留黑屏) */
+    private void vdTeardown(String reason) {
+        mHandler.removeCallbacks(mVdBindTimeout);
+        if (mVd != null) {
+            VdSession v = mVd;
+            mVd = null;
+            v.destroy();                                      // 幂等,回收资源不回回调
+        }
+        if (mVdPres != null) {
+            try { mVdPres.dismiss(); } catch (Throwable ignored) { }
+            mVdPres = null;                                   // 2D 桌面即刻复见(零空档)
+        }
+        boolean phone = false;
+        if ("launch_fail".equals(reason)) {                   // §8.4②: 会话侧已自学习黑名单
+            vdTip("该应用不支持眼镜屏 - 已在手机打开", StandbyView.STATUS_WARN);
+            phone = true;
+        } else if ("create_fail".equals(reason)) {
+            vdTip("Shizuku 未连接 - 已在手机打开", StandbyView.STATUS_WARN);
+            phone = true;
+        } else if ("app_gone".equals(reason)) {
+            vdTip("应用已退出 - 已回桌面", StandbyView.STATUS_STATE);
+        } else if ("shizuku_lost".equals(reason)) {
+            vdTip("Shizuku 掉线 - 已回桌面", StandbyView.STATUS_WARN);
+        } else {                                              // user_exit / detach
+            vdTip("已回桌面", StandbyView.STATUS_STATE);
+        }
+        if (phone && mVdPkg != null) launchAppOnPhone(mVdPkg);
+        if (mStandby != null) updateStandbyInfo();
+    }
+
+    /** DEV-VD: 静默回收(拔线/下屏/切桌面/服务销毁路径;不提示不兜底) */
+    private void destroyVdQuiet() {
+        if (mVd != null) {
+            VdSession v = mVd;
+            mVd = null;
+            v.destroy();
+        }
+        if (mVdPres != null) {
+            try { mVdPres.dismiss(); } catch (Throwable ignored) { }
+            mVdPres = null;
+        }
+    }
+
+    /** DEV-VD: 上镜状态行(10s 保留,经 updateStandbyInfo 优先级链回喂) */
+    private void vdTip(String msg, int kind) {
+        mVdTip = msg;
+        mVdTipKind = kind;
+        mVdTipUntil = android.os.SystemClock.uptimeMillis() + 10000;
+    }
+
+    /** 原 F10 手机启动链路(DEV-DESK2D 实现,现为本批回退路径,勿另写一份) */
+    private void launchAppOnPhone(String pkg) {
         try {
             Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
             if (i != null) {
@@ -805,9 +1033,11 @@ public class GlassService extends Service {
         int batt = VrController.getBattery();
         mStandby.setModeLabel(sDeskMode ? "回 2D 桌面" : "进 VR 桌面");   // Dock 模式格二态(DES-04 §4.1 14a)
         /* DEV-DESK2D(F8): setInfo/setTip 合并为单槽状态行(DES-04 §1.1,一次只说一件事)。
-         * 优先级: 投屏请求提示(10s) > 引导(USB 待授权=警示黄,其余=琥珀) > 状态摘要(三级灰)。
+         * 优先级: 上镜提示(10s,DEV-VD) > 投屏请求提示(10s) > 引导(USB 待授权=警示黄,其余=琥珀) > 状态摘要(三级灰)。
          * 原 3 行状态区/emoji 随四段改版移除(DES-04 §3.2 无 emoji 铁律)。 */
-        if (android.os.SystemClock.uptimeMillis() < mMirrorTipUntil) {
+        if (android.os.SystemClock.uptimeMillis() < mVdTipUntil) {
+            mStandby.setStatusLine(mVdTip, mVdTipKind);   // DEV-VD: 上镜/回退提示(§8.5)
+        } else if (android.os.SystemClock.uptimeMillis() < mMirrorTipUntil) {
             mStandby.setStatusLine("投屏请求已发:解锁手机点「开始投屏」", StandbyView.STATUS_GUIDE);
         } else if (!isUsbGranted(this) && hasImuDevice(this)) {
             mStandby.setStatusLine(computeGuideTip(c), StandbyView.STATUS_WARN);
@@ -902,6 +1132,9 @@ public class GlassService extends Service {
             else if ("standby".equals(cmd)) exitTest();
             else if ("desk3d".equals(cmd)) {
                 sDeskMode = true;
+                if (mVdPres != null || mVd != null) {
+                    destroyVdQuiet();   // DEV-VD: 上镜中切 3D 桌面 → 先静默回收再走 handoff
+                }
                 if (mIdle != null && mDeskPres == null
                         && !(mIdle instanceof GlassPresentation)) {
                     // FIX-01② handoff: 2D 待机保持在屏 → 4s 稳定窗后叠建桌面 → 首帧再撤待机。
@@ -936,6 +1169,9 @@ public class GlassService extends Service {
             }
             else if ("deskdiag".equals(cmd)) {    // FIX-01④: 指针链路一次性诊断 dump
                 dumpDeskDiag();
+            }
+            else if ("vdtest".equals(cmd)) {      // DEV-VD: 无应用上镜自检(测试卡,dumpsys display 验屏)
+                vdSelfTest();
             }
             else if ("phoneconfirm".equals(cmd)) {                     // C2: 手机音量键/轻点=确认
                 if (VrController.POINTER_SRC == 2) {
@@ -1349,6 +1585,9 @@ public class GlassService extends Service {
     }
 
     private void hideIdle() {
+        if (mVdPres != null || mVd != null) {
+            destroyVdQuiet();   // DEV-VD: 拔线/下屏/播放接管前先静默回收上镜会话(§8.4②③)
+        }
         mHandoffWatchOn = false;   // FIX-01②: handoff 观察器一并停(拔线/desk2d/播放接管)
         mHandoffStartMs = 0;
         if (mDeskPres != null) {   // FIX-01②: handoff 在途的桌面 Presentation 一并撤(全清)

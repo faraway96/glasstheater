@@ -24,6 +24,15 @@ public class DiagnosticsActivity extends Activity {
                         "已发 deskdiag,logcat 过滤 deskdiag 查看", android.widget.Toast.LENGTH_LONG).show();
             }
         });
+        // DEV-VD: 应用上镜自检(可信虚拟屏测试卡;眼镜+Shizuku 在线时 ①建屏→②收帧→④合成全链自证)
+        findViewById(R.id.diag_vdtest).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                GlassService.vdTest(DiagnosticsActivity.this);
+                android.widget.Toast.makeText(DiagnosticsActivity.this,
+                        "已发 vdtest: 眼镜应显示测试卡,Home 短按退出;logcat 过滤 VdSession",
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
+        });
     }
     private void bind(int id, final Class<?> target) {
         findViewById(id).setOnClickListener(new View.OnClickListener() {

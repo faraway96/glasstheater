@@ -545,6 +545,24 @@ public class GlassPlayActivity extends Activity {
         }
     }
 
+    /** DEV-V1UX(P1-10): 离开播放页(退出/切后台)记录断点,影院 tab「继续观看」置顶;失败静默 */
+    @Override
+    protected void onStop() {
+        super.onStop();
+        try {
+            if (mPaths != null && mIndex >= 0 && mIndex < mPaths.length) {
+                long pos = 0, dur = 0;
+                if (mPlayer != null && mPrepared) {
+                    try {
+                        pos = mPlayer.getCurrentPosition();
+                        dur = mPlayer.getDuration();
+                    } catch (Throwable ignored) { }
+                }
+                PlayHistory.record(this, mPaths[mIndex], currentTitle(), pos, dur);
+            }
+        } catch (Throwable ignored) { }
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         // MediaSession 未就绪时的兜底

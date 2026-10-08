@@ -122,6 +122,10 @@ public class GlassService extends Service {
     private final int[] mCounts = new int[6];
     private final boolean[] mPressed = new boolean[6];
     private String mVrState = "未启用";
+    /** DEV-V1UX(P0-6): USB 系统弹窗冷却 —— 本插拔会话只弹一次(DES-01 §3.4 E1)。
+     *  用实例字段而非 static: 服务随拔线 stopSelf 重建实例, 天然=「一次插拔会话」作用域,
+     *  避免 static 标志跨会话残留导致下次插入不再弹窗。 */
+    private boolean mUsbDialogShownThisSession = false;
     private float mPtrX = S / 2f, mPtrY = S / 2f;
     private float mYaw, mPitch, mRoll;
     private long mLastPoseMs;
@@ -228,6 +232,43 @@ public class GlassService extends Service {
         sDeskMode = true;
         start(c);
         sendCmd(c, "desk3d");
+    }
+
+    /** DEV-V1UX(P0-3/C4 接线): 桌面 cmd 分支「desk2d」已存在(onStartCommand 内 sDeskMode=false;
+     *  hideIdle), 此处只补对称静态包装, 复用既有 2D 路径 —— 不动 showIdle 逻辑。 */
+    public static void disable3dDesk(Context c) {
+        sDeskMode = false;
+        start(c);
+        sendCmd(c, "desk2d");
+    }
+
+    /* ---- DEV-V1UX(P0-2): 手机端状态卡只读查询 ----
+     * 仅新增 static 只读方法与一个存活标志, 不触碰 reconcile/稳定窗/sPlaying 协议(DES-02 §4 #2)。 */
+
+    /** 服务进程内是否在跑(状态卡「当前模式」行用; onCreate/onDestroy 维护) */
+    public static volatile boolean sServiceUp = false;
+
+    /** 眼镜 IMU USB 设备(12d1:107E)是否已插入 */
+    public static boolean hasImuDevice(Context c) {
+        try {
+            UsbManager um = (UsbManager) c.getSystemService(Context.USB_SERVICE);
+            return ImuReader.findDevice(um) != null;
+        } catch (Throwable t) { return false; }
+    }
+
+    /** 眼镜 IMU USB 是否已授权(未插入= false, 用 hasImuDevice 区分三种态) */
+    public static boolean isUsbGranted(Context c) {
+        try {
+            UsbManager um = (UsbManager) c.getSystemService(Context.USB_SERVICE);
+            UsbDevice d = ImuReader.findDevice(um);
+            return d != null && um.hasPermission(d);
+        } catch (Throwable t) { return false; }
+    }
+
+    /** 当前模式文本(状态卡; 只读 sDeskMode, 不改默认值) */
+    public static String currentMode() {
+        if (!sServiceUp) return "服务未运行";
+        return sDeskMode ? "VR(3D 桌面)" : "标准(2D 待机)";
     }
 
     private static void sendCmd(Context c, String cmd) {
@@ -377,6 +418,9 @@ public class GlassService extends Service {
             if (mStandby != null && mStandby.hitTest(mPtrX, mPtrY)) {
                 mStandby.flashButton();
                 enterTest();                         // 指针命中「🧪 测试」
+            } else if (mStandby != null && mStandby.hitMode(mPtrX, mPtrY)) {
+                mStandby.flashMode();                // 指针命中模式按钮(P0-4)
+                toggleStandbyMode();
             }
         }
     }
@@ -417,6 +461,9 @@ public class GlassService extends Service {
             if (bit == 0 && mStandby != null && mStandby.hitTest(mPtrX, mPtrY)) {
                 mStandby.flashButton();
                 enterTest();                      // 指针命中「🧪 测试」+扳机
+            } else if (bit == 0 && mStandby != null && mStandby.hitMode(mPtrX, mPtrY)) {
+                mStandby.flashMode();             // 指针命中模式按钮+扳机(P0-4)
+                toggleStandbyMode();
             }
         }
     }
@@ -484,11 +531,55 @@ public class GlassService extends Service {
         mStandby.setClock(mFmt.format(new Date()));
         boolean c = VrController.isConnected();
         int batt = VrController.getBattery();
+        // DEV-V1UX(P0-4): 四段改版 —— 状态区 3 行(DES-01 §2.3③) + 引导区一条 + 模式按钮标签
         mStandby.setInfo(new String[]{
-                "GlassTheater 待机中",
-                "🎮 手柄: " + mVrState + (batt >= 0 ? " · 🔋" + batt + "%" : ""),
-                c ? "指/触「🧪 测试」,扳机或轻点确认" : "等待手柄连接…",
-                "display " + mGlassId + " · SBS-B"});
+                "眼镜：已连接 · " + (sDeskMode ? "VR 模式" : "标准模式"),
+                "🎮 手柄: " + (c ? "已连接" + (batt >= 0 ? " · 🔋" + batt + "%" : "")
+                                 : mVrState + "(唤醒手柄自动重连)"),
+                "当前：" + (sDeskMode ? "3D 桌面(VR) · 音量键确认/双指回正"
+                                      : "2D 巨幕待机 · 手机可选 VR 模式")});
+        mStandby.setModeLabel(sDeskMode ? "◀ 返回 2D 待机" : "▶ 进入 VR 桌面");
+        mStandby.setTip(computeGuideTip(c));
+    }
+
+    /** DEV-V1UX(P0-4): 引导区一条最高优先级提示(DES-01 §2.3④)
+     *  优先级: USB 未授权 ＞ 蓝牙权限缺失 ＞ 手柄未连 ＞ 常驻引导(齐权时)。 */
+    private String computeGuideTip(boolean padConnected) {
+        if (!isUsbGranted(this) && hasImuDevice(this)) {
+            return "眼镜待授权:VR 头动需要,手机「眼镜」页可授权";
+        }
+        if (!blePermOk()) {
+            return "缺蓝牙权限:手柄连接需要,手机「手柄」页可授权";
+        }
+        if (!padConnected) {
+            return "手柄未连接:唤醒手柄即自动重连";
+        }
+        return sDeskMode ? "手机可在「眼镜」页切回标准模式" : "手机上可选 VR 模式体验 3D 桌面";
+    }
+
+    /** 蓝牙运行时权限是否齐全(待机页引导用; 异常按齐全处理避免误导) */
+    private boolean blePermOk() {
+        try {
+            return checkSelfPermission(android.Manifest.permission.BLUETOOTH_SCAN)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) { return true; }
+    }
+
+    /** DEV-V1UX(P0-4/C4): 待机页模式按钮命中(DES-01 §2.3⑤)。
+     *  VR 触发一律走 enable3dDesk 同一条已验证链路(4s 稳定窗在 showIdle 内统一生效);
+     *  退回 2D 走既有 desk2d 分支同款 sDeskMode=false + hideIdle。
+     *  不做插入即 GL —— 插入后默认仍 2D 待机页(docs/06 §9.7 定稿, sDeskMode 默认值未动)。 */
+    private void toggleStandbyMode() {
+        if (sDeskMode) {
+            sDeskMode = false;
+            hideIdle();   // reconcile 下一秒重建 2D 待机页(既有路径)
+            toast("已切回 2D 待机(标准模式)");
+        } else {
+            enable3dDesk(this);   // 内部 sDeskMode=true + cmd desk3d → 4s 稳定窗
+            toast("进入 VR 桌面:4s 稳定窗后上屏");
+        }
     }
 
     private final BroadcastReceiver mDetach = new BroadcastReceiver() {
@@ -520,6 +611,7 @@ public class GlassService extends Service {
             startForeground(1, n);
         registerReceiver(mDetach, new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED));
         mHandler.post(mReconcile);
+        sServiceUp = true;   // DEV-V1UX(P0-2): 状态卡只读查询用
     }
 
     @Override
@@ -849,16 +941,21 @@ public class GlassService extends Service {
             } catch (Throwable t) {
                 android.util.Log.w("GlassService", "IMU 静默授权失败, 走弹窗: " + t);
             }
-            try {
-                Intent pi = new Intent("com.vrglass.glasstheater.GLASS_IMU_PERM")
-                        .setPackage(getPackageName());
-                um.requestPermission(d, android.app.PendingIntent.getBroadcast(
-                        this, 0, pi, android.app.PendingIntent.FLAG_MUTABLE));
-                android.util.Log.i("GlassService", "IMU 权限请求已发(拒绝则桌面视角固定)");
-            } catch (Throwable t) {
-                android.util.Log.w("GlassService", "IMU 权限请求失败 " + t);
+            // DEV-V1UX(P0-6): 拒绝/失败后本插拔会话不再重复弹系统窗(实例标志随
+            // 服务 stopSelf 重建自动复位); 静默授权已生效时不弹, 直接落到底部启动 IMU
+            if (!um.hasPermission(d) && !mUsbDialogShownThisSession) {
+                mUsbDialogShownThisSession = true;
+                try {
+                    Intent pi = new Intent("com.vrglass.glasstheater.GLASS_IMU_PERM")
+                            .setPackage(getPackageName());
+                    um.requestPermission(d, android.app.PendingIntent.getBroadcast(
+                            this, 0, pi, android.app.PendingIntent.FLAG_MUTABLE));
+                    android.util.Log.i("GlassService", "IMU 权限请求已发(拒绝则桌面视角固定)");
+                } catch (Throwable t) {
+                    android.util.Log.w("GlassService", "IMU 权限请求失败 " + t);
+                }
             }
-            return;
+            if (!um.hasPermission(d)) return;   // 仍未授权 → 视角固定兜底(docs/06 §7)
         }
         ImuReader r = new ImuReader();
         r.setPoseSink(new ImuReader.PoseSink() {
@@ -922,6 +1019,7 @@ public class GlassService extends Service {
 
     @Override
     public void onDestroy() {
+        sServiceUp = false;   // DEV-V1UX(P0-2)
         mHandler.removeCallbacks(mReconcile);
         unregisterReceiver(mDetach);
         hideIdle();

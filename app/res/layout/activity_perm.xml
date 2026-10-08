@@ -13,7 +13,7 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="🔐 权限管理"
+            android:text="🔐 授权管理"
             android:textSize="18sp"
             android:textStyle="bold"/>
 

@@ -147,6 +147,19 @@ public class VrController {
             }
         }
     };
+    /** DEV-V1UX(P1-11): 10 分钟未连接自动停扫待命(DES-01 §6.1 可选项落地)。
+     *  复用 mScanTimeout 模式:每次扫描开始重排,连接成功/关闭即撤销。
+     *  触发=完整 stop()(区别于 30s 超时只停扫描);唤醒手柄后手机点「手柄连接」即可恢复。 */
+    private static final long IDLE_STOP_MS = 10 * 60 * 1000L;   // 10min
+    private final Runnable mIdleStop = new Runnable() {
+        @Override public void run() {
+            if (mStarted && !mConnected) {
+                mStarted = false;
+                shutdown();
+                state("10 分钟未发现手柄,已停止待命(点「手柄连接」重新开启)");
+            }
+        }
+    };
 
     private VrController(Context app) {
         mApp = app;
@@ -260,6 +273,8 @@ public class VrController {
             state(msg);
             mMain.removeCallbacks(mScanTimeout);
             mMain.postDelayed(mScanTimeout, 30_000);
+            mMain.removeCallbacks(mIdleStop);   // P1-11: 每次扫描开始重排 10min 停扫
+            mMain.postDelayed(mIdleStop, IDLE_STOP_MS);
             log("扫描开始");
         } catch (Exception e) {
             state("扫描失败: " + e);
@@ -273,6 +288,7 @@ public class VrController {
     private void shutdown() {
         mMain.removeCallbacks(mRescan);
         mMain.removeCallbacks(mScanTimeout);
+        mMain.removeCallbacks(mIdleStop);   // P1-11
         if (mScanner != null) stopScanQuiet();
         if (mGatt != null) {
             try { mGatt.disconnect(); } catch (Exception ignored) { }
@@ -381,6 +397,7 @@ public class VrController {
                 mPrevTs = 0;
                 resetTouch();
                 resetBias();
+                mMain.removeCallbacks(mIdleStop);   // P1-11: 已连接,撤销停扫
                 state("手柄已连接 ✓");
                 log("ffb4 订阅成功,数据流开始");
                 return;

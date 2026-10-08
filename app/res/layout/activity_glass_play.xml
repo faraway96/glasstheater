@@ -27,6 +27,7 @@
             android:id="@+id/exit"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:minHeight="48dp"
             android:text="退出"/>
     </LinearLayout>
 
@@ -57,13 +58,16 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="◀◀"/>
+            android:minHeight="48dp"
+            android:text="◀◀ 上集"/>
 
         <Button
             android:id="@+id/toggle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:minHeight="48dp"
+            android:minWidth="48dp"
             android:text="⏸"/>
 
         <Button
@@ -71,13 +75,15 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="▶▶"/>
+            android:minHeight="48dp"
+            android:text="下集 ▶▶"/>
 
         <Button
             android:id="@+id/rotate"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:minHeight="48dp"
             android:text="旋转0°"/>
 
         <Button
@@ -85,6 +91,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:minHeight="48dp"
             android:text="适应"/>
     </LinearLayout>
 
@@ -99,6 +106,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:minHeight="48dp"
             android:text="3DoF:关"/>
 
         <Button
@@ -106,6 +114,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:minHeight="48dp"
             android:text="3D:关"/>
 
         <Button
@@ -113,6 +122,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:minHeight="48dp"
             android:text="回正"/>
     </LinearLayout>
 
@@ -156,6 +166,15 @@
         android:textColor="#88ff9d3f"
         android:textSize="12sp"
         android:fontFamily="monospace"/>
+
+    <!-- P1-8: 音量/手柄手势提示行(DES-02 §1.2 P1「上/下集快捷 + 音量手势提示」) -->
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="音量:手机/手柄音量键 · Home=暂停 · 返回=退出 · 触摸板=面板显隐 · 双击触摸板=回正"
+        android:textSize="11sp"
+        android:alpha="0.5"/>
 
     </LinearLayout>
 </LinearLayout>

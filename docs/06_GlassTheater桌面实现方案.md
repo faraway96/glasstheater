@@ -210,4 +210,25 @@ FLAG_SECURE 外接屏的热插拔本身不稳, 待复现区分)。
   建议: 插入后先在系统弹窗授权, 观察桌面稳定 ≥10s 再进 GL 桌面。
 - 测试纪律: 眼镜插入实验前 force-stop 预览进程(其 surface 抖动会建删 VD, 干扰归因)。
 
+### 9.8 镜下校准记录(2026-10-08 晚, 真机 CV10 实测)
+
+per-eye roll 结论(SBS-B 半屏物理旋转, 实测确认):
+- **boot 动画 + 视频墙 + 场景全部走同一规则: 左眼 rL=+90 / 右眼 rR=-90**, 三者统一后镜下正立
+- 教训: 场景曾一度无 roll(v1)与全局同向 roll(v2)都判错——v2 判坏实为 IMU 参考系随机(进场时
+  姿态=P0)与 roll 问题叠加, 手柄回正可用后才能单变量判断
+- 侧板/设置面板 yaw ±40°→**±28°**(r 2.5→2.2m): 78° FOV 半场 39°, ±40° 恰好出画(实测只见到设置面板)
+
+授权: **Shizuku 静默 USB 授权**——本机 shell uid 实测持 MANAGE_USB, IShellService.grantGlassUsb(dev,uid)
+→IUsbManager.grantDevicePermission; 权限管理页与桌面 IMU 启动两处优先静默, 系统弹窗(勾默认框=设备级
+永久)降级为兜底。
+
+进场体验定稿: 插眼镜 → **2D 待机页**(sDeskMode=false 默认, 插入即 GL 曾打崩显示栈, §9.7) →
+手机「3D desk on glasses」按钮(enable3dDesk) → 4s 稳定窗上屏 → **3s 自动全源回正**(手柄 Home 长按/
+双击触摸板仍可手动) → 验收。sDeskMode 验证稳定后翻回 true 恢复"插入即桌面"定稿。
+
+无眼镜自测: DeskPreviewActivity(单眼平铺/SBS 双目, --es mono 0)+adb 5555 screencap 闭环,
+SBS 半屏画面=眼镜屏真实内容(本机 FLAG_SECURE 挡 screencap -d)。
+
+版本: `desk-alpha1`(P0-P4 全量+镜下校准; 已知遗留=巨幕音频路由/侧板观感细调/boot 动画时长)。
+
 

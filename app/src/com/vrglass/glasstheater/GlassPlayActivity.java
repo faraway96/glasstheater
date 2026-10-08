@@ -246,7 +246,9 @@ public class GlassPlayActivity extends Activity {
 
         Display glass = findGlassDisplay();
         if (glass == null) {
-            mInfo.setText("未检测到眼镜屏,插入后将自动接管");
+            // FIX-01①(c): DES-02 §4「需眼镜」提示——无眼镜点播=优雅失败:toast+横幅,停留本页不崩
+            mInfo.setText("需眼镜:播放画面在眼镜巨幕,插入后自动接管");
+            toast("需眼镜:插入眼镜后再点播(画面上眼镜巨幕,手机屏仅控制)");
         } else {
             attachPresentation();
         }
@@ -353,14 +355,23 @@ public class GlassPlayActivity extends Activity {
         releasePlayer();
         mPrepared = false;
         mWantPlaying = true;
-        mPlayer = new MediaPlayer();
-        mPlayer.setAudioStreamType(AudioManager.STREAM_MUSIC);
-        try {
-            mPlayer.setDataSource(mPaths[mIndex]);
-        } catch (Exception e) {
-            fail("setDataSource: " + e);
+        // FIX-01①(a): 全路径状态防御——空表/越界直接软失败,不进状态机
+        if (mPaths == null || mIndex < 0 || mIndex >= mPaths.length) {
+            softFail("片源列表无效");
             return;
         }
+        MediaPlayer p = new MediaPlayer();
+        try {
+            p.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            p.setDataSource(mPaths[mIndex]);
+        } catch (Exception e) {
+            // FIX-01①(a): setDataSource 失败(文件不存在/不可读/非法路径)→ 释放实例,软失败停本页
+            try { p.release(); } catch (Throwable ignored) { }
+            mPlayer = null;
+            softFail("setDataSource: " + e);
+            return;
+        }
+        mPlayer = p;
         mPlayer.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
             @Override public void onPrepared(MediaPlayer mp) {
                 mPrepared = true;
@@ -383,13 +394,30 @@ public class GlassPlayActivity extends Activity {
         });
         mPlayer.setOnErrorListener(new MediaPlayer.OnErrorListener() {
             @Override public boolean onError(MediaPlayer mp, int what, int extra) {
-                fail("播放错误 " + what + "/" + extra);
+                // FIX-01①: 异步媒体错误同样软失败——toast+停留本页(可上一/下一重试),不闪退
+                softFail("播放错误 " + what + "/" + extra);
                 return true;
             }
         });
         mPlayer.setScreenOnWhilePlaying(true);
-        if (mPres != null) mPlayer.setSurface(mPres.getSurface());
-        mPlayer.prepareAsync();
+        if (mPres != null) {
+            try {
+                // GL 未就绪时 getSurface()=null → setSurface(null) 合法(清面),待 onGlassSurface 补挂
+                mPlayer.setSurface(mPres.getSurface());
+            } catch (Throwable t) {
+                android.util.Log.w("GlassPlay", "setSurface 失败(等 onGlassSurface 补挂): " + t);
+            }
+        }
+        try {
+            mPlayer.prepareAsync();
+        } catch (IllegalStateException e) {
+            // FIX-01①(b): dropbox 23:32/00:04 两次实证崩溃点(原 :392 行)。根因:原生层
+            // setDataSource 静默失败(mPlayer 未达 Initialized)时 prepareAsync 抛
+            // IllegalStateException——兜底为 toast「播放失败」,停在本页不崩
+            softFail("prepareAsync: " + e);
+        } catch (Throwable t) {
+            softFail("prepareAsync: " + t);
+        }
     }
 
     /** 优先把音频路由到眼镜 USB 扬声器 */
@@ -442,7 +470,10 @@ public class GlassPlayActivity extends Activity {
 
     private void next() {
         if (mIndex < mPaths.length - 1) { mIndex++; openCurrent(); mTitle.setText(currentTitle()); }
-        else if (mPaths.length == 1) { mPlayer.seekTo(0); mPlayer.start(); }
+        // FIX-01①(a): 软失败后 mPlayer 可能为 null/未就绪——重播需守卫,防 NPE
+        else if (mPaths.length == 1 && mPlayer != null && mPrepared) {
+            try { mPlayer.seekTo(0); mPlayer.start(); } catch (IllegalStateException ignored) { }
+        }
     }
 
     private void prev() {
@@ -520,10 +551,16 @@ public class GlassPlayActivity extends Activity {
         toast(mPanelOn ? "控制面板:显示" : "控制面板:隐藏(触摸板恢复)");
     }
 
-    private void fail(String msg) {
-        toast("播放失败: " + msg);
-        mInfo.setText(msg);
-        finish();
+    /** FIX-01①: 软失败——toast「播放失败:原因」+状态行,停在本页不崩不 finish
+     *  (原 fail() 直接 finish: 点播首帧即失败时表现为页面闪退;修复项要求停留本页) */
+    private void softFail(String msg) {
+        try {
+            toast("播放失败: " + msg);
+            mInfo.setText("播放失败: " + msg);
+            releasePlayer();
+            mPrepared = false;
+            updatePlaybackState(false);
+        } catch (Throwable ignored) { }
     }
 
     private static String fmt(int ms) {
@@ -539,8 +576,10 @@ public class GlassPlayActivity extends Activity {
         if (mPlayer != null) {
             try {
                 mPlayer.stop();
-            } catch (Exception ignored) { }
-            mPlayer.release();
+            } catch (Throwable ignored) { }
+            try {
+                mPlayer.release();
+            } catch (Throwable ignored) { }
             mPlayer = null;
         }
     }

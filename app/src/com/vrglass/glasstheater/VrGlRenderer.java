@@ -155,6 +155,13 @@ public class VrGlRenderer {
     private static volatile long sFramesRendered;            // 已渲染帧数(全实例累计)
     private static volatile long sFramesSlow;                // 单帧耗时 >11ms 的慢帧数
 
+    /* FIX-01②: 首帧就绪标志(handoff 零空档切换判据)。只加标志位,渲染路径零改动;
+     * 首次 eglSwapBuffers 成功后置位;每实例独立(start→新 loop 新标志)。§9.7 4s 稳定窗未触碰。 */
+    private volatile boolean mFirstFrameDone;
+
+    /** 首帧是否已上屏( handoff 判据;false=GL 未出帧,撤旧 Presentation 会露空档 ) */
+    public boolean isFirstFrameDone() { return mFirstFrameDone; }
+
     /** 已渲染总帧数(诊断只读; 自进程起含全部渲染器实例) */
     public static long statFrames() { return sFramesRendered; }
 
@@ -370,6 +377,7 @@ public class VrGlRenderer {
                 }
             }
             EGL14.eglSwapBuffers(disp, eglOut);
+            if (!mFirstFrameDone) mFirstFrameDone = true;   // FIX-01②: 首帧已上屏(仅标志位写入)
             if (android.os.SystemClock.elapsedRealtimeNanos() - fStartNs > SLOW_FRAME_NS) {
                 sFramesSlow++;                       // DEV-T1: >11ms 慢帧计数(含 swap 等 vsync 阻塞)
             }

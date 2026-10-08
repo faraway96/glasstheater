@@ -58,6 +58,7 @@ public class MainActivity extends Activity {
     private CheckBox mRemember;
     private LinearLayout mUsbRow;
     private View mTechStatus;      // 技术明细折叠容器(status TextView)
+    private Button mScreenToggle;  // FIX-01③: 关闭/重新点亮眼镜画面(软关闭)
     // DEV-UIR: 全局环境条(DES-03 第二部分)
     private View mDotGlass, mDotPad;
     private TextView mAmbientGlass, mAmbientPad;
@@ -198,6 +199,11 @@ public class MainActivity extends Activity {
         findViewById(R.id.usb_row_go).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { requestGlassUsb(); }
         });
+        // FIX-01③: 眼镜画面软开关(引导卡下方独立一行,cmd 总线;DP Alt Mode 无公开断开 API)
+        mScreenToggle = (Button) findViewById(R.id.btn_screen_toggle);
+        mScreenToggle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleScreen(); }
+        });
 
         // 折叠区: 技术明细(DES-03 §4.4:页内折叠区保留设备 tab;箭头字符删除,展开/收起即状态反馈)
         findViewById(R.id.tech_toggle).setOnClickListener(new View.OnClickListener() {
@@ -324,6 +330,29 @@ public class MainActivity extends Activity {
         bindGlassCard();
     }
 
+    /** FIX-01③: 眼镜画面软开关——关闭=撤我方 Presentation(屏回系统态自然休眠);
+     *  点亮=按 ModePrefs 记住的模式恢复(2D 待机/3D 桌面)。状态持久化在 ModePrefs,
+     *  服务经 cmd 总线执行,MainActivity 不写 GlassService 协议面(兼容性红线 2)。 */
+    private void toggleScreen() {
+        boolean on = ModePrefs.screenOff(this);   // 当前已关 → 本次点亮
+        // UI 侧先落盘: cmd 经主线程串行,服务 onStartCommand 晚于本方法返回,
+        // 按钮文案/环境条须立即反映新态(服务端幂等重写同值,防御其他入口)
+        ModePrefs.setScreenOff(this, !on);
+        GlassService.setScreenOn(this, on);
+        Toast.makeText(this, on ? "正在重新点亮眼镜画面…"
+                                : "已关闭眼镜画面(设备页可重新点亮)",
+                Toast.LENGTH_SHORT).show();
+        refreshScreenToggle();
+        bindAmbient();
+    }
+
+    /** FIX-01③: 按钮二态文案(关闭后按钮变「重新点亮眼镜画面」) */
+    private void refreshScreenToggle() {
+        if (mScreenToggle == null) return;
+        mScreenToggle.setText(ModePrefs.screenOff(this)
+                ? "重新点亮眼镜画面" : "关闭眼镜画面");
+    }
+
     private void refreshGuideCard() {
         // DEV-UIR(§5.1): 去符号前缀;(§4.3 P1)选中态 = 琥珀 16% 底 + 描边,未选中 = Secondary
         int saved = ModePrefs.mode(this);
@@ -338,6 +367,7 @@ public class MainActivity extends Activity {
         mRemember.setChecked(ModePrefs.remembered(this));
         boolean needUsb = GlassService.hasImuDevice(this) && !GlassService.isUsbGranted(this);
         mUsbRow.setVisibility(saved == 1 && needUsb ? View.VISIBLE : View.GONE);
+        refreshScreenToggle();   // FIX-01③: 按钮二态随同一只读数据源刷新
     }
 
     /** 眼镜 USB 授权(静默优先,失败落系统弹窗;与 PermActivity 同链路) */
@@ -418,6 +448,9 @@ public class MainActivity extends Activity {
         if (g == null) {
             mDotGlass.setBackgroundResource(R.drawable.dot_off);
             mAmbientGlass.setText("眼镜未连接");
+        } else if (ModePrefs.screenOff(this)) {   // FIX-01③: 软关闭=dot_off(眼镜画面已关闭)
+            mDotGlass.setBackgroundResource(R.drawable.dot_off);
+            mAmbientGlass.setText("眼镜画面已关闭");
         } else if (vr && GlassService.hasImuDevice(this) && !GlassService.isUsbGranted(this)) {
             mDotGlass.setBackgroundResource(R.drawable.dot_warn);
             mAmbientGlass.setText("眼镜 USB 待授权");

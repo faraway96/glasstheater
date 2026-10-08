@@ -295,6 +295,16 @@
                     </LinearLayout>
                 </LinearLayout>
 
+                <!-- FIX-01③: 眼镜画面软开关(引导卡下方独立一行;DES-03 次级按钮 token) -->
+                <Button
+                    android:id="@+id/btn_screen_toggle"
+                    style="@style/GT.Button.Secondary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_card_gap"
+                    android:minHeight="48dp"
+                    android:text="关闭眼镜画面"/>
+
                 <!-- 手柄区(自原手柄 tab 并入;本 tab 唯一 amber 主操作) -->
                 <LinearLayout
                     android:layout_width="match_parent"

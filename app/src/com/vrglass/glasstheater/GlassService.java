@@ -47,7 +47,8 @@ public class GlassService extends Service {
             try {
                 Display glass = findGlass();
                 mGlassId = glass != null ? glass.getDisplayId() : -1;
-                boolean wantIdle = glass != null && !sPlaying;
+                // FIX-01③: 软关闭(设备页「关闭眼镜画面」)期间我方不上屏,屏回系统态自然休眠
+                boolean wantIdle = glass != null && !sPlaying && !ModePrefs.screenOff(GlassService.this);
                 boolean haveIdle = mIdle != null;
                 if (wantIdle && !haveIdle) {
                     android.util.Log.i("GlassService", "reconcile: 显示待机页 disp=" + mGlassId);
@@ -114,6 +115,12 @@ public class GlassService extends Service {
     private long mLastGazeMs;
     private boolean mTestMode;
     private boolean mDeskSettlePosted;   // 桌面 4s 稳定窗在途标志
+    /* ---- FIX-01②: 2D→3D handoff 零空档 ----
+     * mDeskPres 非 null = 桌面 Presentation 已叠上但首帧未就绪,2D 待机保持上屏;
+     * 首帧就绪(FIX-01② VrGlRenderer 标志)才 dismiss 待机——任意时刻眼镜屏都有我方画面。
+     * §9.7 红线: 4s 稳定窗时序未动(仍经 postDeskSettle 原样 4000ms),只推迟撤旧时机。 */
+    private GlassPresentation mDeskPres;   // handoff 在途的桌面 Presentation(完成/取消即 null)
+    private boolean mHandoffWatchOn;              // 首帧观察器在途(200ms 轮询,上限 8s 兜底)
     /** 桌面滚转旋钮(死旋钮: cmd deskcw 仅计数回显; VrGlRenderer.mDeskRoll 是实例字段且 setDeskRoll 全仓无调用——VER-02 C4/C5 注释漂移已清) */
     public static volatile int DESK_ROLL = 0;
     private boolean mWantTest;   /* 粘性: showIdle 重建视图时保留测试模式 */
@@ -240,6 +247,20 @@ public class GlassService extends Service {
         sDeskMode = false;
         start(c);
         sendCmd(c, "desk2d");
+    }
+
+    /** FIX-01③: 设备页「眼镜画面」软开关(cmd 总线;on=true 点亮/false 关闭)。
+     *  DP Alt Mode 无公开断开 API,语义=撤/恢复我方 Presentation,不新增 static 可变字段。 */
+    public static void setScreenOn(Context c, boolean on) {
+        start(c);
+        sendCmd(c, on ? "screenon" : "screenoff");
+    }
+
+    /** FIX-01④: 指针链路诊断 dump 入口(诊断中心「手柄」区;cmd 总线同链路——
+     *  本服务 exported=false,ROM 禁 shell 直启,用户侧只能从 App 内触发) */
+    public static void deskDiag(Context c) {
+        start(c);
+        sendCmd(c, "deskdiag");
     }
 
     /* ---- DEV-V1UX(P0-2): 手机端状态卡只读查询 ----
@@ -538,7 +559,9 @@ public class GlassService extends Service {
         // DEV-V1UX(P0-4): 四段改版 —— 状态区 3 行(DES-01 §2.3③) + 引导区一条 + 模式按钮标签
         mStandby.setInfo(new String[]{
                 "眼镜：已连接 · " + (sDeskMode ? "VR 模式" : "标准模式"),
+                // FIX-01④: 临时透传 BLE 帧计数(数值在增=手柄→App 链路通;排查 3DoF 指针无反应)
                 "🎮 手柄: " + (c ? "已连接" + (batt >= 0 ? " · 🔋" + batt + "%" : "")
+                                 + " · 帧" + VrController.statRawFrames()
                                  : mVrState + "(唤醒手柄自动重连)"),
                 "当前：" + (sDeskMode ? "3D 桌面(VR) · 音量键确认/双指回正"
                                       : "2D 巨幕待机 · 手机可选 VR 模式")});
@@ -625,7 +648,19 @@ public class GlassService extends Service {
             android.util.Log.i("GlassService", "外部命令: " + cmd);
             if ("test".equals(cmd)) enterTest();
             else if ("standby".equals(cmd)) exitTest();
-            else if ("desk3d".equals(cmd)) { sDeskMode = true; hideIdle(); }
+            else if ("desk3d".equals(cmd)) {
+                sDeskMode = true;
+                if (mIdle != null && mDeskPres == null
+                        && !(mIdle instanceof GlassPresentation)) {
+                    // FIX-01② handoff: 2D 待机保持在屏 → 4s 稳定窗后叠建桌面 → 首帧再撤待机。
+                    // §9.7 红线: 4s 稳定窗时序未动,仅把「撤旧 Presentation」推迟到首帧(消除空档)
+                    postDeskSettle();
+                    beginHandoffWatch();
+                    toast("进入 VR 桌面:桌面就绪前 2D 画面保持(零空档)");
+                } else {
+                    hideIdle();   // 原路径: 屏上无 2D 待机(reconcile 下个 tick 走 showIdle→稳定窗)
+                }
+            }
             else if ("deskrc".equals(cmd)) {   // 镜下回正: 当前视线=桌面正前
                 com.vrglass.glasstheater.desk.SettingsUi.recenterAll(mImu, mPhoneGaze);
                 mEuroX.reset(); mEuroY.reset(); mEuroGX.reset(); mEuroGY.reset();
@@ -636,6 +671,22 @@ public class GlassService extends Service {
                 toast("桌面滚转 → " + DESK_ROLL + "°");
             }   // reconcile 下一秒重建
             else if ("desk2d".equals(cmd)) { sDeskMode = false; hideIdle(); }
+            else if ("screenoff".equals(cmd)) {   // FIX-01③: 设备页「关闭眼镜画面」(软关闭)
+                ModePrefs.setScreenOff(this, true);
+                hideIdle();   // 撤我方 Presentation → 屏回系统态自然休眠;reconcile 按位不上屏
+                android.util.Log.i("GlassService", "眼镜画面: 已软关闭(设备页按钮)");
+            }
+            else if ("screenon".equals(cmd)) {    // FIX-01③: 「重新点亮眼镜画面」(按 ModePrefs 恢复)
+                ModePrefs.setScreenOff(this, false);
+                sDeskMode = ModePrefs.remembered(this) && ModePrefs.mode(this) == 1;
+                android.util.Log.i("GlassService", "眼镜画面: 重新点亮 mode="
+                        + (sDeskMode ? "VR(3D 桌面)" : "2D 待机"));
+                Display g = findGlass();
+                if (g != null && !sPlaying && mIdle == null) showIdle(g);   // 立即恢复,不等 reconcile 一秒
+            }
+            else if ("deskdiag".equals(cmd)) {    // FIX-01④: 指针链路一次性诊断 dump
+                dumpDeskDiag();
+            }
             else if ("phoneconfirm".equals(cmd)) {                     // C2: 手机音量键/轻点=确认
                 if (VrController.POINTER_SRC == 2) {
                     if (mDeskScene != null) mDeskScene.onButton(0, true);   // 桌面=射线确认
@@ -658,6 +709,36 @@ public class GlassService extends Service {
         return START_STICKY;
     }
 
+    /** FIX-01④: 手柄/指针链路四项一次性 dump(3DoF 桌面指针无反应排查;logcat 过滤 deskdiag)。
+     *  ①手柄连接态 ②帧到达计数(BLE 原始帧 vs Service 位姿回调帧——两者差值定位断点)
+     *  ③pointer_src ④IMU 态。另附画面链路环境位。 */
+    private void dumpDeskDiag() {
+        ImuReader.Stats st = mImu != null ? mImu.stats() : null;
+        String imu = mImu == null ? "未启动(桌面视角固定兜底,docs/06 §7)"
+                : "running=" + st.running + " iface=" + st.ifaceDesc + " phase=" + st.phase
+                        + " hz=" + st.hz + " frames=" + st.frames + " errs=" + st.errs;
+        String[] lines = new String[]{
+                "deskdiag ===== 指针链路诊断 =====",
+                "deskdiag ①手柄 conn=" + VrController.isConnected()
+                        + " state=" + mVrState + " batt=" + VrController.getBattery(),
+                "deskdiag ②帧计数 bleRaw=" + VrController.statRawFrames()
+                        + " poseCb=" + mPoseN + " touchOn=" + mTouchOn
+                        + "(" + mTouchX + "," + mTouchY + ")"
+                        + "  [bleRaw 增 poseCb 不增=姿态解析/回调断;两者都不增=BLE/Binder 断]",
+                "deskdiag ③pointer_src=" + VrController.POINTER_SRC
+                        + " (0=倾斜+磁偏航 1=触摸板 2=手机陀螺仪)"
+                        + " ptr=(" + (int) mPtrX + "," + (int) mPtrY + ")"
+                        + " invert=" + PTR_INVERT_X + "/" + PTR_INVERT_Y + " K=" + PTR_K,
+                "deskdiag ④IMU " + imu,
+                "deskdiag 环境 scene=" + (mDeskScene != null) + " idle=" + (mIdle != null)
+                        + " deskPres=" + (mDeskPres != null) + " playing=" + sPlaying
+                        + " deskMode=" + sDeskMode + " screenOff=" + ModePrefs.screenOff(this)
+        };
+        for (int i = 0; i < lines.length; i++) {
+            android.util.Log.i("GlassService", lines[i]);
+        }
+    }
+
     private Display findGlass() {
         for (Display d : mDm.getDisplays()) {
             if (d.getDisplayId() == Display.DEFAULT_DISPLAY) continue;
@@ -673,22 +754,10 @@ public class GlassService extends Service {
         if (sDeskMode) {
             // 热插拔稳定窗(2026-10-08 实测: 眼镜 DP 屏挂载后 1.1s 内上 GL 桌面伴随
             // system_server 重启) → 延迟 4s 且复验仍在屏才上桌; 2D 待机页不受此限
-            if (!mDeskSettlePosted && mIdle == null) {
-                mDeskSettlePosted = true;
-                mHandler.postDelayed(new Runnable() { @Override public void run() {
-                    mDeskSettlePosted = false;
-                    Display g = findGlass();
-                    if (g != null && !sPlaying && mIdle == null && sDeskMode) {
-                        try {
-                            showDesk(g);
-                            return;
-                        } catch (Throwable t) {
-                            android.util.Log.e("GlassService",
-                                    "showDesk 失败, 回退 2D 待机页", t);
-                        }
-                        showIdle(g);
-                    }
-                }}, 4000);
+            // FIX-01②: handoff(2D 待机在屏)也允许进入稳定窗——待机保持上屏到桌面首帧再撤
+            if (!mDeskSettlePosted
+                    && (mIdle == null || !(mIdle instanceof GlassPresentation))) {
+                postDeskSettle();
             }
             return;
         }
@@ -729,6 +798,74 @@ public class GlassService extends Service {
             android.util.Log.e("GlassService", "showIdle 失败", t);
             mIdle = null;
         }
+    }
+
+    /** §9.7 桌面 4s 稳定窗(FIX-01② 自 showIdle 原样抽取: 时序/复验条件零改动, 仍 4000ms)。
+     *  失败回退分支区分 handoff: 2D 待机还在屏时不重复建待机(零空档优先)。 */
+    private void postDeskSettle() {
+        mDeskSettlePosted = true;
+        mHandler.postDelayed(new Runnable() { @Override public void run() {
+            mDeskSettlePosted = false;
+            Display g = findGlass();
+            if (g != null && !sPlaying && sDeskMode && mDeskPres == null
+                    && (mIdle == null || !(mIdle instanceof GlassPresentation))) {
+                try {
+                    showDesk(g);
+                    return;
+                } catch (Throwable t) {
+                    android.util.Log.e("GlassService",
+                            "showDesk 失败" + (mIdle != null
+                                    ? ", handoff 保持 2D 待机(零空档)" : ", 回退 2D 待机页"), t);
+                }
+                if (mIdle == null) showIdle(g);
+            }
+        }}, 4000);
+    }
+
+    /** FIX-01②: 首帧观察器——桌面 Presentation 创建后 200ms 轮询 isFirstFrameDone,
+     *  就绪即 finishHandoff();8s 上限兜底(GL 死亡时不永久悬挂)。只读标志,不触碰渲染。 */
+    private void beginHandoffWatch() {
+        if (mHandoffWatchOn) return;
+        mHandoffWatchOn = true;
+        mHandler.post(mHandoffWatchRun);
+    }
+
+    private final Runnable mHandoffWatchRun = new Runnable() { @Override public void run() {
+        if (!mHandoffWatchOn) return;
+        if (mDeskPres == null) {
+            if (mDeskSettlePosted) {           // 4s 稳定窗仍在途,继续等
+                mHandler.postDelayed(this, 200);
+                return;
+            }
+            mHandoffWatchOn = false;           // handoff 被取消(desk2d/拔线/播放接管)
+            return;
+        }
+        if (mDeskPres.isFirstFrameDone() || mDeskPres2LongWait()) {
+            mHandoffWatchOn = false;
+            finishHandoff();
+            return;
+        }
+        mHandler.postDelayed(this, 200);
+    }};
+
+    private long mHandoffStartMs;
+    private boolean mDeskPres2LongWait() {   // 8s 兜底: GL 一直没出帧也完成切换(与旧行为等价,不留悬挂)
+        if (mHandoffStartMs == 0) { mHandoffStartMs = android.os.SystemClock.uptimeMillis(); return false; }
+        return android.os.SystemClock.uptimeMillis() - mHandoffStartMs > 8000;
+    }
+
+    /** FIX-01②: handoff 收尾——桌面首帧已上屏,此刻才撤 2D 待机。只拆 2D 部分(待机视图),
+     *  桌面资源(mDeskScene/mDeskMedia/IMU/手柄)原样保留;先切 mIdle 再 dismiss,引用无缝。 */
+    private void finishHandoff() {
+        android.app.Presentation old = mIdle;
+        mIdle = mDeskPres;
+        mDeskPres = null;
+        mHandoffStartMs = 0;
+        if (old != null) { try { old.dismiss(); } catch (Throwable ignored) { } }
+        mStandby = null;
+        mTestPad = null;
+        mTestMode = false;   // 桌面模式本就 false(与 showDesk 语义一致)
+        android.util.Log.i("GlassService", "handoff: 桌面首帧已上屏,撤 2D 待机(零空档切换完成)");
     }
 
     /** 3D 桌面上屏(docs/06 P1 + docs/07 P2 交互):Presentation + DeskScene + 视频墙 + IMU 视角 */
@@ -815,7 +952,17 @@ public class GlassService extends Service {
         p.setScene(scene);
         p.set3dof(true);
         p.show();
-        mIdle = p;
+        if (mIdle != null) {
+            // FIX-01② handoff: 2D 待机仍在屏 → 桌面 Presentation 先叠上,首帧就绪再撤待机
+            // (同 display 双窗口,后 show 者居上;任意时刻眼镜屏都有我方画面=零空档)
+            mDeskPres = p;
+            mHandoffStartMs = 0;
+            beginHandoffWatch();
+            android.util.Log.i("GlassService", "handoff: 桌面 Presentation 已叠上 display="
+                    + glass.getDisplayId() + ",待首帧后撤待机");
+        } else {
+            mIdle = p;
+        }
         mTestMode = false;
         mVrOwned = true;
         VrController.start(this, mVrListener);   // 手柄一连即出射线(P2 交互件)
@@ -940,9 +1087,11 @@ public class GlassService extends Service {
         ImuReader r = new ImuReader();
         r.setPoseSink(new ImuReader.PoseSink() {
             @Override public void onPose(float x, float y, float z, float w) {
-                if (mIdle instanceof GlassPresentation) {
-                    ((GlassPresentation) mIdle).setPose(x, y, z, w);
-                }
+                // FIX-01②: handoff 期间 mIdle 还是 2D 待机(非 GlassPresentation),
+                // 位姿直投 mDeskPres,首帧后视角无断档;常规路径 mIdle 即桌面
+                GlassPresentation gp = mDeskPres != null ? mDeskPres
+                        : (mIdle instanceof GlassPresentation ? (GlassPresentation) mIdle : null);
+                if (gp != null) gp.setPose(x, y, z, w);
             }
         });
         r.start(um, d);
@@ -958,6 +1107,12 @@ public class GlassService extends Service {
     }
 
     private void hideIdle() {
+        mHandoffWatchOn = false;   // FIX-01②: handoff 观察器一并停(拔线/desk2d/播放接管)
+        mHandoffStartMs = 0;
+        if (mDeskPres != null) {   // FIX-01②: handoff 在途的桌面 Presentation 一并撤(全清)
+            try { mDeskPres.dismiss(); } catch (Throwable ignored) { }
+            mDeskPres = null;
+        }
         if (mIdle != null) {
             try { mIdle.dismiss(); } catch (Throwable ignored) { }
             mIdle = null;

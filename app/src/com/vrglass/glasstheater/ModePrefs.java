@@ -33,4 +33,21 @@ public final class ModePrefs {
             p(c).edit().putInt("mode", mode).putBoolean("remember", remember).commit();
         } catch (Throwable ignored) { }
     }
+
+    /* ---- FIX-01③: 「关闭眼镜画面」软关闭持久化 ----
+     * DP Alt Mode 无公开断开 API → 语义=撤/恢复我方 Presentation。持久化(而非内存位)的
+     * 理由: 手机端环境条/按钮需跨 Activity 重建读取同一状态,且服务随拔线重建时不新增
+     * static 可变字段(红线);副作用=软关闭跨重插拔保持,重新点亮按钮即恢复,符合「断开」直觉。 */
+
+    /** 眼镜画面是否处于软关闭(true=我方不上屏;环境条 dot_off) */
+    public static boolean screenOff(Context c) {
+        try { return p(c).getBoolean("screenoff", false); } catch (Throwable t) { return false; }
+    }
+
+    /** 写入软关闭标志(低频主线程单次 commit,同上) */
+    public static void setScreenOff(Context c, boolean off) {
+        try {
+            p(c).edit().putBoolean("screenoff", off).commit();
+        } catch (Throwable ignored) { }
+    }
 }

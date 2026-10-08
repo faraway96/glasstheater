@@ -16,6 +16,14 @@ public class DiagnosticsActivity extends Activity {
         bind(R.id.diag_deskprev, DeskPreviewActivity.class);
         bind(R.id.diag_ctltest,  ControllerTestActivity.class);
         bind(R.id.diag_ble,      BleScanActivity.class);
+        // FIX-01④: 指针链路诊断(非页面,点按即向 GlassService 发 deskdiag dump 到 logcat)
+        findViewById(R.id.diag_deskdiag).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                GlassService.deskDiag(DiagnosticsActivity.this);
+                android.widget.Toast.makeText(DiagnosticsActivity.this,
+                        "已发 deskdiag,logcat 过滤 deskdiag 查看", android.widget.Toast.LENGTH_LONG).show();
+            }
+        });
     }
     private void bind(int id, final Class<?> target) {
         findViewById(id).setOnClickListener(new View.OnClickListener() {

@@ -97,6 +97,9 @@ public class GlassPresentation extends Presentation {
 
     public Surface getSurface() { return mGl != null ? mGl.getInputSurface() : null; }
 
+    /** FIX-01②: GL 是否已渲染出首帧(handoff 零空档判据;GL 未启动/未出帧=false) */
+    public boolean isFirstFrameDone() { return mGl != null && mGl.isFirstFrameDone(); }
+
     public void setVideoSize(int w, int h) {
         mVideoW = w; mVideoH = h;
         if (mGl != null) mGl.setVideoSize(w, h);

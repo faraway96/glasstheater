@@ -420,7 +420,15 @@ public class VrController {
     public static volatile boolean CAL_LOG = false;
     private static int mRawSeq = 0;
 
+    /* FIX-01④: BLE 帧到达计数(onFrame 入口自增, binder 线程写/任意线程读;
+     * 与 GlassService.mPoseN 对读可定位「BLE 收到帧但姿态链路断」的断点。只增计数,只读出口) */
+    private static volatile long sRawFrames;
+
+    /** 已收原始帧总数(诊断只读;deskdiag/待机页状态区用) */
+    public static long statRawFrames() { return sRawFrames; }
+
     private void onFrame(byte[] b) {
+        sRawFrames++;   // FIX-01④: 帧到达计数(含短帧,进 binder 即计)
         if (LOG_RAW && b != null && b.length >= 16 && (mRawSeq++ % 2 == 0)) {
             StringBuilder sb = new StringBuilder(80);
             for (int i = 0; i < b.length; i++) sb.append(String.format("%02x", b[i])).append(' ');

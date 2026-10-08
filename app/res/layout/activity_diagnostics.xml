@@ -141,6 +141,24 @@
                 </LinearLayout>
                 <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
             </LinearLayout>
+
+            <View style="@style/GT.Hairline"/>
+
+            <!-- FIX-01④: 指针链路诊断(点按即 dump 到 logcat,过滤 deskdiag) -->
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_deskdiag">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="指针链路诊断"/>
+                    <TextView style="@style/GT.Caption"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="3DoF 指针无反应排查 · dump 到 logcat"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

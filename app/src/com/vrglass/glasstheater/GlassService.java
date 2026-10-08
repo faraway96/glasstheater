@@ -243,10 +243,14 @@ public class GlassService extends Service {
     }
 
     /* ---- DEV-V1UX(P0-2): 手机端状态卡只读查询 ----
-     * 仅新增 static 只读方法与一个存活标志, 不触碰 reconcile/稳定窗/sPlaying 协议(DES-02 §4 #2)。 */
+     * 仅新增 static 只读方法, 不触碰 reconcile/稳定窗/sPlaying 协议(DES-02 §4 #2)。
+     * VER-02 刹车令: 不新增 public static 可变字段 —— 存活标志私有化, 外部经 isServiceUp() 只读。 */
 
-    /** 服务进程内是否在跑(状态卡「当前模式」行用; onCreate/onDestroy 维护) */
-    public static volatile boolean sServiceUp = false;
+    /** 服务存活标志(私有; onCreate/onDestroy 维护; 外部只读走 isServiceUp()) */
+    private static volatile boolean sUp = false;
+
+    /** 服务是否在跑(状态卡「当前模式」行用; 只读, 外部不可写) */
+    public static boolean isServiceUp() { return sUp; }
 
     /** 眼镜 IMU USB 设备(12d1:107E)是否已插入 */
     public static boolean hasImuDevice(Context c) {
@@ -267,7 +271,7 @@ public class GlassService extends Service {
 
     /** 当前模式文本(状态卡; 只读 sDeskMode, 不改默认值) */
     public static String currentMode() {
-        if (!sServiceUp) return "服务未运行";
+        if (!sUp) return "服务未运行";
         return sDeskMode ? "VR(3D 桌面)" : "标准(2D 待机)";
     }
 
@@ -611,7 +615,7 @@ public class GlassService extends Service {
             startForeground(1, n);
         registerReceiver(mDetach, new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED));
         mHandler.post(mReconcile);
-        sServiceUp = true;   // DEV-V1UX(P0-2): 状态卡只读查询用
+        sUp = true;   // DEV-V1UX(P0-2): 状态卡只读查询用(VER-02: 私有, 经 isServiceUp() 只读)
     }
 
     @Override
@@ -1019,7 +1023,7 @@ public class GlassService extends Service {
 
     @Override
     public void onDestroy() {
-        sServiceUp = false;   // DEV-V1UX(P0-2)
+        sUp = false;   // DEV-V1UX(P0-2)
         mHandler.removeCallbacks(mReconcile);
         unregisterReceiver(mDetach);
         hideIdle();

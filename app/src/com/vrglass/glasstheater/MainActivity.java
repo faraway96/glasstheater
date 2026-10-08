@@ -511,6 +511,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // DEV-DESK2D(F9 辅通道): 眼镜端「手机投眼镜」请求,前台发现即直达镜像页(DES-04 §6.2;
+        // 读清标志,后台场景由 heads-up 通知兜底)
+        if (GlassService.consumeMirrorRequest()) {
+            startActivity(new Intent(this, MirrorActivity.class));
+        }
         loadVideos();
         updateStatus();
         bindGlassCard();

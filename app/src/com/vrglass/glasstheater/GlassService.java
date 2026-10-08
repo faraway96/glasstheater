@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.database.Cursor;
 import android.hardware.display.DisplayManager;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
@@ -33,6 +34,10 @@ import java.util.Locale;
 public class GlassService extends Service {
     public static volatile boolean sPlaying = false;  // 播放器接管期间为 true
     private static final String CH = "glass";
+    /** DEV-DESK2D(F9): heads-up 临时高优先级通道(投屏请求提醒;不常驻,DES-04 §6.2) */
+    private static final String CH_HI = "glass_hi";
+    private static final int NOTI_FG = 1;          // FGS 常驻通知 id(现成)
+    private static final int NOTI_MIRROR = 2;      // heads-up 投屏请求通知 id(与 FGS 分开,防顶掉前台态)
     /** 平台定稿(docs/00 §0/§3): 插眼镜默认 3D 桌面(docs/06);false=回退 2D 待机页(调试用, cmd desk2d/desk3d 切) */
     public static volatile boolean sDeskMode = false;   // 2026-10-08 实测插入即上 GL 桌面崩显示栈(system_server 重启), 回退 2D 待机; desk3d 手动开
 
@@ -41,6 +46,8 @@ public class GlassService extends Service {
     private volatile int mGlassId = -1;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat mFmt = new SimpleDateFormat("HH:mm:ss", Locale.CHINA);
+    private final SimpleDateFormat mDateFmt =                      // DEV-DESK2D: 氛围层日期行(DES-04 §4.1 #4)
+            new SimpleDateFormat("M月d日 EEE", Locale.CHINA);
 
     private final Runnable mReconcile = new Runnable() {
         @Override public void run() {
@@ -103,6 +110,14 @@ public class GlassService extends Service {
     }
 
     private StandbyView mStandby;
+    /* ---- DEV-DESK2D: 2D 桌面数据(服务侧持有,DES-04 §1.3 F1/F2/F10) ----
+     * 全部实例字段(随服务重建),非 public static(刹车令);媒体卡点击换算在此侧完成。 */
+    private String[] m2dPaths = new String[0];     // MediaStore 扫库结果(最新在前,≤20)
+    private String[] m2dTitles = new String[0];
+    private String mHistPath, mHistTitle;          // PlayHistory.latest(c,1)
+    private long mHistPos, mHistDur;
+    private int mBriPct = 100;                     // 当前亮度(托盘激活态+Dock 标签回喂)
+    private long mMirrorTipUntil;                  // 投屏请求状态行保留期(10s 回落,DES-04 §4.4)
     private TestPadView mTestPad;
     private com.vrglass.glasstheater.desk.DeskMedia mDeskMedia;
     private com.vrglass.glasstheater.desk.DeskScene mDeskScene;
@@ -270,6 +285,18 @@ public class GlassService extends Service {
     /** 服务存活标志(私有; onCreate/onDestroy 维护; 外部只读走 isServiceUp()) */
     private static volatile boolean sUp = false;
 
+    /** DEV-DESK2D(F9): 镜像投屏请求标志(DES-04 §6.2 辅通道)。DES-04 原文为 public static,
+     *  按 VER-02 刹车令「不新增 public static 可变字段」私有化——MainActivity 经
+     *  consumeMirrorRequest() 读清(读到即消费并跳 MirrorActivity)。 */
+    private static volatile boolean sMirrorRequested = false;
+
+    /** 读清投屏请求标志(MainActivity 前台轮询用;true=有一次待处理请求) */
+    public static boolean consumeMirrorRequest() {
+        boolean v = sMirrorRequested;
+        sMirrorRequested = false;
+        return v;
+    }
+
     /** 服务是否在跑(状态卡「当前模式」行用; 只读, 外部不可写) */
     public static boolean isServiceUp() { return sUp; }
 
@@ -405,6 +432,14 @@ public class GlassService extends Service {
             float dx = Math.abs(x / 255f * S - mTouchDownX / 255f * S);
             float dy = Math.abs(y / 255f * S - mTouchDownY / 255f * S);
             mTouchMaxDisp = Math.max(mTouchMaxDisp, Math.max(dx, dy));
+        } else if (!contact && mTouchOn) {           // DEV-DESK2D(P1): 抬手横向滑动=翻页脉冲(DES-04 §2)
+            if (!mTestMode && mStandby != null && mTouchMaxDisp >= 160f) {
+                float dx = (x - mTouchDownX) / 255f * S;
+                float dy = (y - mTouchDownY) / 255f * S;
+                if (Math.abs(dx) > Math.abs(dy) * 1.5f) {
+                    mStandby.pageStep(dx < 0 ? 1 : -1);   // 左滑=下一页(与手机桌面惯例一致)
+                }
+            }
         }
         mTouchOn = contact;
         if (contact) { mTouchX = x; mTouchY = y; }
@@ -440,13 +475,42 @@ public class GlassService extends Service {
             if (mTestPad.hitExit(mPtrX, mPtrY)) { exitTest(); return; }
             pushPose();
         } else {
-            if (mStandby != null && mStandby.hitTest(mPtrX, mPtrY)) {
-                mStandby.flashButton();
-                enterTest();                         // 指针命中「🧪 测试」
-            } else if (mStandby != null && mStandby.hitMode(mPtrX, mPtrY)) {
-                mStandby.flashMode();                // 指针命中模式按钮(P0-4)
-                toggleStandbyMode();
-            }
+            dispatchStandbyRegions();   // DEV-DESK2D: hit 区域表分发(DES-04 §5,原 hitTest/hitMode 两分支替换)
+        }
+    }
+
+    /** DEV-DESK2D: 待机桌面命中区域分发(DES-04 §5 命中区域表;轻点与扳机共用同一路径)。
+     *  只增分支: 不碰 reconcile/稳定窗/sPlaying 写点;动作落点全部现成链路或本批复增私有方法。 */
+    private void dispatchStandbyRegions() {
+        if (mStandby == null) return;
+        int r = mStandby.hit(mPtrX, mPtrY);
+        if (r >= StandbyView.R_APP0 && r <= StandbyView.R_APP7) {   // 覆盖层应用格(浮层态才命中)
+            mStandby.flashRegion(r);
+            launchApp(mStandby.appPkg(r - StandbyView.R_APP0));
+            return;
+        }
+        switch (r) {
+            case StandbyView.R_TEST:   mStandby.flashRegion(r); enterTest(); break;
+            case StandbyView.R_MODE:   mStandby.flashRegion(r); toggleStandbyMode(); break;
+            case StandbyView.R_OFF:    mStandby.flashRegion(r); softCloseScreen(); break;
+            case StandbyView.R_BRI:    mStandby.toggleTray(); break;   // 开/合托盘(托盘本身即反馈,免闪)
+            case StandbyView.R_BRI0:   mStandby.flashRegion(r); applyBrightness(0.15f); break;
+            case StandbyView.R_BRI1:   mStandby.flashRegion(r); applyBrightness(0.40f); break;
+            case StandbyView.R_BRI2:   mStandby.flashRegion(r); applyBrightness(0.70f); break;
+            case StandbyView.R_BRI3:   mStandby.flashRegion(r); applyBrightness(1.00f); break;
+            case StandbyView.R_HIST:   mStandby.flashRegion(r); launchHist(); break;
+            case StandbyView.R_MED0:
+            case StandbyView.R_MED1:
+            case StandbyView.R_MED2:
+            case StandbyView.R_MED3:
+                mStandby.flashRegion(r);
+                launchFromCard(r - StandbyView.R_MED0);
+                break;
+            case StandbyView.R_PGL:    mStandby.pageStep(-1); break;
+            case StandbyView.R_PGR:    mStandby.pageStep(1); break;
+            case StandbyView.R_MIRROR: mStandby.flashRegion(r); requestMirror(); break;
+            case StandbyView.R_APPS:   mStandby.toggleAppOverlay(); break;   // 开/关覆盖层
+            default: break;                                            // R_NONE: 无区域不动作
         }
     }
 
@@ -483,12 +547,10 @@ public class GlassService extends Service {
                 pushPose();
             }
         } else {
-            if (bit == 0 && mStandby != null && mStandby.hitTest(mPtrX, mPtrY)) {
-                mStandby.flashButton();
-                enterTest();                      // 指针命中「🧪 测试」+扳机
-            } else if (bit == 0 && mStandby != null && mStandby.hitMode(mPtrX, mPtrY)) {
-                mStandby.flashMode();             // 指针命中模式按钮+扳机(P0-4)
-                toggleStandbyMode();
+            if (bit == 0) {
+                dispatchStandbyRegions();   // DEV-DESK2D: 扳机与轻点同一命中表(原 hitTest/hitMode 分支替换)
+            } else if (bit == 5 && mStandby != null) {
+                mStandby.dismissTop();      // DEV-DESK2D: 返回键=关最上层浮层(DES-04 §2,覆盖层→托盘)
             }
         }
     }
@@ -524,6 +586,191 @@ public class GlassService extends Service {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
+    /* ==================== DEV-DESK2D: 2D 桌面功能私有方法(DES-04 §1.3/§6) ====================
+     * 纪律: 本段只增私有方法与实例字段,不改 reconcile/稳定窗/sPlaying 写点(红线#2);
+     * 色值/几何全部在 StandbyView,服务侧只管数据与动作。 */
+
+    /** FIX-01③ 语义抽取(DEV-DESK2D 复用): 软关闭=撤我方 Presentation 让眼镜屏自然休眠。
+     *  设备页 cmd「screenoff」与桌面 R_OFF 同走此处,勿两处漂移(对接 FIX-01,不重复实现)。 */
+    private void softCloseScreen() {
+        ModePrefs.setScreenOff(this, true);
+        hideIdle();   // 撤我方 Presentation → 屏回系统态自然休眠;reconcile 按位不上屏
+        android.util.Log.i("GlassService", "眼镜画面: 已软关闭");
+    }
+
+    /** DEV-DESK2D(F5): 亮度四档(DES-04 §4.1 #12)——Presentation 窗 screenBrightness,
+     *  零权限(SettingsUi :81-93 同语义先例);mBriPct 回喂 View 托盘/Dock 标签。 */
+    private void applyBrightness(float f) {
+        mBriPct = Math.round(f * 100f);
+        if (mStandby != null) mStandby.setBrightnessPct(mBriPct);
+        Window w = mIdle != null ? mIdle.getWindow() : null;
+        if (w == null) return;
+        try {
+            WindowManager.LayoutParams a = w.getAttributes();
+            a.screenBrightness = Math.max(0.02f, f);
+            w.setAttributes(a);
+        } catch (Throwable t) {
+            android.util.Log.w("GlassService", "亮度设置失败 " + t);
+        }
+    }
+
+    /** DEV-DESK2D(F9): 手机投眼镜遥控触发(DES-04 §6.1)——置标志(MainActivity 前台辅通道)
+     *  + heads-up 通知([开始投屏] action 主通道) + 状态行提示 10s。系统同意窗必须由前台
+     *  Activity 发起(系统限制),眼镜端职责=「把手机送到确认窗前」。 */
+    private void requestMirror() {
+        sMirrorRequested = true;
+        mMirrorTipUntil = android.os.SystemClock.uptimeMillis() + 10000;
+        if (mStandby != null) {
+            mStandby.setStatusLine("投屏请求已发:解锁手机点「开始投屏」", StandbyView.STATUS_GUIDE);
+        }
+        postMirrorHeadsUp();
+        android.util.Log.i("GlassService", "镜像: 投屏请求已发(标志+heads-up)");
+    }
+
+    /** DEV-DESK2D(F9 主通道): heads-up 通知(IMPORTANCE_HIGH 临时通道,点通知=进 MirrorActivity;
+     *  不做超时撤回——通知栏可补点,防打扰不做重发,DES-04 §4.4)。 */
+    private void postMirrorHeadsUp() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            nm.createNotificationChannel(new NotificationChannel(CH_HI, "投屏请求",
+                    NotificationManager.IMPORTANCE_HIGH));
+            Notification n = new Notification.Builder(this, CH_HI)
+                    .setSmallIcon(android.R.drawable.ic_media_play)
+                    .setContentTitle("投屏请求")
+                    .setContentText("眼镜端请求把手机画面投到眼镜,点按开始")
+                    .setAutoCancel(true)
+                    .addAction(mirrorAction())
+                    .build();
+            nm.notify(NOTI_MIRROR, n);   // 独立 id,不动 FGS 前台通知(id=1)
+        } catch (Throwable t) {
+            android.util.Log.w("GlassService", "heads-up 通知失败 " + t);
+        }
+    }
+
+    /** [开始投屏] action(PendingIntent → MirrorActivity;FGS 常驻与 heads-up 共用) */
+    private Notification.Action mirrorAction() {
+        Intent it = new Intent(this, MirrorActivity.class);
+        android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, 0, it,
+                android.app.PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Action.Builder(null, "开始投屏", pi).build();
+    }
+
+    /** DEV-DESK2D(F1): MediaStore 扫库(DeskMedia.scanAndOpen 同款查询去播放器;
+     *  最新在前 ≤20 条,无媒体权限静默空库)。主线程低频(showIdle 时一次)。 */
+    private void scanLocalVideos() {
+        java.util.ArrayList<String> ps = new java.util.ArrayList<String>();
+        java.util.ArrayList<String> ts = new java.util.ArrayList<String>();
+        java.util.ArrayList<Long> ds = new java.util.ArrayList<Long>();
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(
+                    android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    new String[]{android.provider.MediaStore.Video.Media.DATA,
+                            android.provider.MediaStore.Video.Media.DISPLAY_NAME,
+                            android.provider.MediaStore.Video.Media.DURATION},
+                    null, null,
+                    android.provider.MediaStore.Video.Media.DATE_ADDED + " DESC");
+            while (c != null && c.moveToNext() && ps.size() < 20) {
+                String p = c.getString(0);
+                if (p == null || p.length() == 0) continue;
+                ps.add(p);
+                String nm2 = c.getString(1);
+                if (nm2 == null || nm2.length() == 0) {
+                    int k = p.lastIndexOf('/');
+                    nm2 = k >= 0 ? p.substring(k + 1) : p;
+                }
+                ts.add(nm2);
+                ds.add(c.getLong(2));
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("GlassService", "桌面扫库失败(无媒体权限?): " + t);
+        } finally {
+            if (c != null) c.close();
+        }
+        m2dPaths = ps.toArray(new String[0]);
+        m2dTitles = ts.toArray(new String[0]);
+        long[] durs = new long[ds.size()];
+        for (int i = 0; i < ds.size(); i++) durs[i] = ds.get(i);
+        if (mStandby != null) mStandby.setMediaList(m2dTitles, durs);
+        android.util.Log.i("GlassService", "2D 桌面扫库 " + m2dPaths.length + " 条");
+    }
+
+    /** DEV-DESK2D: 桌面数据一次性喂给(DES-04 §6.2:插入后扫一次,应用安装变化属低频,
+     *  重插眼镜自然刷新;播放退出回桌面经 reconcile 重建 showIdle 亦走到这里)。 */
+    private void feedStandbyData() {
+        if (mStandby == null) return;
+        scanLocalVideos();
+        String[][] h = PlayHistory.latest(this, 1);
+        if (h.length > 0 && h[0][0].length() > 0) {
+            mHistPath = h[0][0];
+            mHistTitle = h[0][1];
+            try { mHistPos = Long.parseLong(h[0][2]); } catch (Throwable t) { mHistPos = 0; }
+            try { mHistDur = Long.parseLong(h[0][3]); } catch (Throwable t) { mHistDur = 0; }
+        } else {
+            mHistPath = null;
+            mHistTitle = null;
+            mHistPos = 0;
+            mHistDur = 0;
+        }
+        mStandby.setHistory(mHistPath, mHistTitle, mHistPos, mHistDur);
+        try {
+            String[][] np = LauncherApps.load(this);
+            mStandby.setApps(np[0], np[1]);
+        } catch (Throwable t) {
+            android.util.Log.w("GlassService", "应用扫描失败 " + t);
+            mStandby.setApps(new String[0], new String[0]);
+        }
+        mStandby.setBrightnessPct(mBriPct);
+    }
+
+    /** DEV-DESK2D(R_HIST): 续播最近一条(P0 单条片单;startPos 断点续播属 P1,本批不做) */
+    private void launchHist() {
+        if (mHistPath == null) return;
+        launchPlay(new String[]{mHistPath}, new String[]{mHistTitle}, 0);
+    }
+
+    /** DEV-DESK2D(R_MEDi): 媒体卡 i 起播——片单=从第 i 条起剩余(DES-04 §1.3 F1/§5;
+     *  index 换算用 View 的 pageBase 保证与绘制同源) */
+    private void launchFromCard(int cardIdx) {
+        int base = mStandby.pageBase() + cardIdx;
+        if (base < 0 || base >= m2dPaths.length) return;
+        launchPlay(java.util.Arrays.copyOfRange(m2dPaths, base, m2dPaths.length),
+                java.util.Arrays.copyOfRange(m2dTitles, base, m2dTitles.length), 0);
+    }
+
+    /** DEV-DESK2D: 眼镜端起播(onLaunchTheater 同款 startActivity 模式,§1.2 修正表落点;
+     *  GlassPlayActivity 自置 sPlaying=true → reconcile 收桌面,协议零改动) */
+    private void launchPlay(String[] paths, String[] titles, int index) {
+        try {
+            Intent it = new Intent(this, GlassPlayActivity.class);
+            it.putExtra("paths", paths);
+            it.putExtra("titles", titles);
+            it.putExtra("index", index);
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(it);
+        } catch (Throwable t) {
+            android.util.Log.w("GlassService", "桌面起播失败 " + t);
+            toast("起播失败,请从手机端重试");
+        }
+    }
+
+    /** DEV-DESK2D(F10): 应用启动到手机(getLaunchIntentForPackage+NEW_TASK,
+     *  原 onLaunchApp 同款抽私有;v2 启动到眼镜屏属 §8 实验,DEV-VD 批替换) */
+    private void launchApp(String pkg) {
+        if (pkg == null) return;
+        try {
+            Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } else {
+                toast("该应用不可启动");
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("GlassService", "启动应用失败 " + pkg + " " + t);
+        }
+    }
+
     private void enterTest() {
         mWantTest = true;
         mTestMode = true;
@@ -553,20 +800,24 @@ public class GlassService extends Service {
 
     private void updateStandbyInfo() {
         if (mStandby == null) return;
-        mStandby.setClock(mFmt.format(new Date()));
+        mStandby.setClock(mFmt.format(new Date()), mDateFmt.format(new Date()));   // DEV-DESK2D: 时钟+日期
         boolean c = VrController.isConnected();
         int batt = VrController.getBattery();
-        // DEV-V1UX(P0-4): 四段改版 —— 状态区 3 行(DES-01 §2.3③) + 引导区一条 + 模式按钮标签
-        mStandby.setInfo(new String[]{
-                "眼镜：已连接 · " + (sDeskMode ? "VR 模式" : "标准模式"),
-                // FIX-01④: 临时透传 BLE 帧计数(数值在增=手柄→App 链路通;排查 3DoF 指针无反应)
-                "🎮 手柄: " + (c ? "已连接" + (batt >= 0 ? " · 🔋" + batt + "%" : "")
-                                 + " · 帧" + VrController.statRawFrames()
-                                 : mVrState + "(唤醒手柄自动重连)"),
-                "当前：" + (sDeskMode ? "3D 桌面(VR) · 音量键确认/双指回正"
-                                      : "2D 巨幕待机 · 手机可选 VR 模式")});
-        mStandby.setModeLabel(sDeskMode ? "◀ 返回 2D 待机" : "▶ 进入 VR 桌面");
-        mStandby.setTip(computeGuideTip(c));
+        mStandby.setModeLabel(sDeskMode ? "回 2D 桌面" : "进 VR 桌面");   // Dock 模式格二态(DES-04 §4.1 14a)
+        /* DEV-DESK2D(F8): setInfo/setTip 合并为单槽状态行(DES-04 §1.1,一次只说一件事)。
+         * 优先级: 投屏请求提示(10s) > 引导(USB 待授权=警示黄,其余=琥珀) > 状态摘要(三级灰)。
+         * 原 3 行状态区/emoji 随四段改版移除(DES-04 §3.2 无 emoji 铁律)。 */
+        if (android.os.SystemClock.uptimeMillis() < mMirrorTipUntil) {
+            mStandby.setStatusLine("投屏请求已发:解锁手机点「开始投屏」", StandbyView.STATUS_GUIDE);
+        } else if (!isUsbGranted(this) && hasImuDevice(this)) {
+            mStandby.setStatusLine(computeGuideTip(c), StandbyView.STATUS_WARN);
+        } else if (!blePermOk() || !c) {
+            mStandby.setStatusLine(computeGuideTip(c), StandbyView.STATUS_GUIDE);
+        } else {
+            mStandby.setStatusLine("眼镜已连接 · 手柄 "
+                    + (batt >= 0 ? batt + "%" : "--")
+                    + " · " + (sDeskMode ? "VR 模式" : "标准模式"), StandbyView.STATUS_STATE);
+        }
     }
 
     /** DEV-V1UX(P0-4): 引导区一条最高优先级提示(DES-01 §2.3④)
@@ -631,6 +882,7 @@ public class GlassService extends Service {
                 .setContentTitle("GlassTheater")
                 .setContentText("眼镜服务运行中")
                 .setOngoing(true)
+                .addAction(mirrorAction())   // DEV-DESK2D(F9 主通道): 常驻 [开始投屏] action(DES-04 §6.2)
                 .build();
         if (Build.VERSION.SDK_INT >= 29)
             startForeground(1, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
@@ -672,9 +924,7 @@ public class GlassService extends Service {
             }   // reconcile 下一秒重建
             else if ("desk2d".equals(cmd)) { sDeskMode = false; hideIdle(); }
             else if ("screenoff".equals(cmd)) {   // FIX-01③: 设备页「关闭眼镜画面」(软关闭)
-                ModePrefs.setScreenOff(this, true);
-                hideIdle();   // 撤我方 Presentation → 屏回系统态自然休眠;reconcile 按位不上屏
-                android.util.Log.i("GlassService", "眼镜画面: 已软关闭(设备页按钮)");
+                softCloseScreen();   // DEV-DESK2D: 同一实现被桌面 R_OFF 复用(勿两处漂移)
             }
             else if ("screenon".equals(cmd)) {    // FIX-01③: 「重新点亮眼镜画面」(按 ModePrefs 恢复)
                 ModePrefs.setScreenOff(this, false);
@@ -765,6 +1015,7 @@ public class GlassService extends Service {
             Presentation p = new Presentation(this, glass);
             FrameLayout root = new FrameLayout(this);
             mStandby = new StandbyView(this);
+            feedStandbyData();   // DEV-DESK2D: 扫库/历史/应用清单/亮度一次性喂给(DES-04 §6.2,不随 1Hz 刷新)
             mTestPad = new TestPadView(this);
             mTestPad.setVisibility(View.GONE);
             root.addView(mStandby, new FrameLayout.LayoutParams(
@@ -923,16 +1174,7 @@ public class GlassService extends Service {
                                 }
                             }
                             @Override public void onLaunchApp(String pkg) {   // P3: 应用网格
-                                try {
-                                    Intent i = getPackageManager()
-                                            .getLaunchIntentForPackage(pkg);
-                                    if (i != null) {
-                                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                        startActivity(i);
-                                    }
-                                } catch (Throwable t) {
-                                    android.util.Log.w("GlassService", "启动应用失败 " + pkg + " " + t);
-                                }
+                                launchApp(pkg);   // DEV-DESK2D: 同款模式抽私有复用(2D 覆盖层同落点)
                             }
                             @Override public void onViewPanelReady(          // P3: 设置 VD 就绪
                                     com.vrglass.glasstheater.desk.ViewPanel vp,

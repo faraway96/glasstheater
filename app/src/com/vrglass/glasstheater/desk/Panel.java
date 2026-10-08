@@ -22,6 +22,8 @@ public class Panel {
 
     private volatile int mTex;       // 主纹理(0=未就绪)
     private volatile float mAspect = 1f;   // 纹理宽高比(装载后校准)
+    /** 实际绘制宽/高(米, 按纹理纵横比校准;rayHit 与 UV 映射以此为几何) */
+    private volatile float mDrawW, mDrawH;
     private final float[] mModel = new float[16];
     private final float[] mMVP = new float[16];
     private static final float[] sTintN = {0.85f, 0.85f, 0.85f, 0.92f};  // 常态:微暗底
@@ -38,28 +40,74 @@ public class Panel {
         this.pitchDeg = pitchDeg;
     }
 
-    /** GL 线程装载纹理 */
+    /** GL 线程装载纹理(同时校准实际绘制尺寸) */
     public void setTexture(int tex, int texW, int texH) {
         mTex = tex;
         if (tex > 0 && texH > 0) mAspect = texW / (float) texH;
+        float ww = w, hh = h;
+        if (mAspect > 0) ww = h * mAspect;          // 以 h 为准, 宽按纹理比(不拉伸)
+        if (ww > w * 1.35f) { ww = w; hh = w / mAspect; }   // 超宽则以 w 为准
+        mDrawW = ww;
+        mDrawH = hh;
     }
 
     public int getTexture() { return mTex; }
     public void setState(int s) { mState = s; }
     public int getState() { return mState; }
 
+    /* ---- 射线命中(docs/07 §3):本地轴与 draw() 同序 Ry(yaw)→Rx(pitch) ---- */
+
+    /** 本地轴 out9 = U(0..2) / V(3..5) / N(6..8, 法线朝用户) */
+    private void axes(float[] out9) {
+        float ry = (float) Math.toRadians(yawDeg);
+        float rp = (float) Math.toRadians(pitchDeg);
+        float cy = (float) Math.cos(ry), sy = (float) Math.sin(ry);
+        float cp = (float) Math.cos(rp), sp = (float) Math.sin(rp);
+        // M = Ry·Rx;列 = M·(1,0,0)/(0,1,0)/(0,0,1)
+        out9[0] = cy;      out9[1] = 0f;  out9[2] = -sy;        // U
+        out9[3] = sy * sp; out9[4] = cp;  out9[5] = cy * sp;     // V
+        out9[6] = sy * cp; out9[7] = -sp; out9[8] = cy * cp;     // N
+    }
+
+    /** 射线 vs 面板矩形(docs/07 §3)。命中 → 写入 hit 并返回 true;UV 左上原点。 */
+    public boolean rayHit(float[] O, float[] D, Ray.Hit hit) {
+        float dw = mDrawW, dh = mDrawH;
+        if (dw <= 0f || dh <= 0f) return false;
+        float[] ax = new float[9];
+        axes(ax);
+        float[] n = new float[]{ax[6], ax[7], ax[8]};
+        float[] co = new float[]{x, y, z};
+        float denom = Ray.dot(D, n);
+        if (Math.abs(denom) < 1e-6f) return false;
+        float t = Ray.dot(Ray.sub(co, O), n) / denom;
+        if (t <= 0f) return false;
+        float px = O[0] + D[0] * t, py = O[1] + D[1] * t, pz = O[2] + D[2] * t;
+        float dx = px - x, dy = py - y, dz = pz - z;
+        float du = dx * ax[0] + dy * ax[1] + dz * ax[2];
+        float dv = dx * ax[3] + dy * ax[4] + dz * ax[5];
+        float hu = dw / 2f, hv = dh / 2f;
+        if (Math.abs(du) > hu || Math.abs(dv) > hv) return false;
+        hit.panel = this;
+        hit.t = t;
+        hit.u = du / (2f * hu) + 0.5f;
+        hit.v = 1f - (dv / (2f * hv) + 0.5f);
+        hit.px = px; hit.py = py; hit.pz = pz;
+        return true;
+    }
+
+    public float drawW() { return mDrawW; }
+    public float drawH() { return mDrawH; }
+
     /**
      * 单眼绘制(proj 与 V 由 DeskScene 每眼一次构建)。
-     * 纹理纵横比按面板几何补齐:宽取 w, 高 = w/aspect(纹理未就绪跳过)。
+     * 几何 = setTexture 校准的 mDrawW/mDrawH(与 rayHit 一致)。
      */
     public void draw(int vpX, int vpY, int vpW, int vpH, float[] proj, float[] view) {
         int tex = mTex;
         if (tex == 0) return;
         int prog = DeskGL.program();
         if (prog == 0) return;
-        float hh = h, ww = w;
-        if (mAspect > 0) ww = h * mAspect;          // 以 h 为准, 宽按纹理比(不拉伸)
-        if (ww > w * 1.35f) { ww = w; hh = w / mAspect; }   // 超宽则以 w 为准
+        float ww = mDrawW, hh = mDrawH;
 
         Matrix.setIdentityM(mModel, 0);
         Matrix.translateM(mModel, 0, x, y, z);

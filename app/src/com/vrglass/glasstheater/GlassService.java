@@ -100,6 +100,7 @@ public class GlassService extends Service {
     private StandbyView mStandby;
     private TestPadView mTestPad;
     private com.vrglass.glasstheater.desk.DeskMedia mDeskMedia;
+    private com.vrglass.glasstheater.desk.DeskScene mDeskScene;
     private ImuReader mImu;
     private boolean mTestMode;
     private boolean mWantTest;   /* 粘性: showIdle 重建视图时保留测试模式 */
@@ -120,10 +121,11 @@ public class GlassService extends Service {
     private int mTouchDownX, mTouchDownY;              // 本次接触起点
     private float mTouchMaxDisp;                       // 会话最大位移(内容 px)
 
-    /** 长按 Home(0.6s)= 指针回正:重置 qRel 参考系,十字回到画面中心 */
+    /** 长按 Home(0.6s)= 指针回正:重置 qRel 参考系,十字回到画面中心;桌面模式顺带头动回正 */
     private final Runnable mRecenterRun = new Runnable() {
         @Override public void run() {
             VrController.recenter();
+            if (mImu != null) mImu.recenter();
             mEuroX.reset();
             mEuroY.reset();
             pushPose();
@@ -132,9 +134,19 @@ public class GlassService extends Service {
     };
 
     private final VrController.Listener mVrListener = new VrController.Listener() {
-        @Override public void onButton(int bit, boolean down) { handleButton(bit, down); }
-        @Override public void onPose(float[] q) { handlePose(q); }
-        @Override public void onTouch(int x, int y, boolean contact) { handleTouch(x, y, contact); }
+        @Override public void onButton(int bit, boolean down) {
+            if (mDeskScene != null) mDeskScene.onButton(bit, down);   // 桌面交互路由(P2)
+            if (bit == 0 && down) maybeDoubleTapRecenter();           // 双击触摸板回正(docs/07 §4.6)
+            handleButton(bit, down);
+        }
+        @Override public void onPose(float[] q) {
+            if (mDeskScene != null) mDeskScene.onHandlePose(q);
+            handlePose(q);
+        }
+        @Override public void onTouch(int x, int y, boolean contact) {
+            if (mDeskScene != null) mDeskScene.onTouch(x, y, contact);
+            handleTouch(x, y, contact);
+        }
         @Override public void onState(String s) {
             mVrState = s;
             if (!VrController.isConnected() && mStandby != null && !mTestMode) {
@@ -143,6 +155,20 @@ public class GlassService extends Service {
             updateStandbyInfo();
         }
     };
+
+    /** 双击触摸板=回正(两次下降沿 <300ms;docs/07 §4.6) */
+    private long mLastPadDownMs;
+    private void maybeDoubleTapRecenter() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - mLastPadDownMs < 300 && mTouchMaxDisp < 20f) {
+            VrController.recenter();
+            if (mImu != null) mImu.recenter();   // 头动参考一并对齐, 桌面回正前
+            mEuroX.reset();
+            mEuroY.reset();
+            android.util.Log.i("GlassService", "手柄: 双击触摸板回正");
+        }
+        mLastPadDownMs = now;
+    }
 
     private static float clampf(float v, float lo, float hi) {
         return v < lo ? lo : (v > hi ? hi : v);
@@ -502,7 +528,7 @@ public class GlassService extends Service {
         }
     }
 
-    /** 3D 桌面上屏(docs/06 P1):GlassPresentation + DeskScene + 视频墙轮播 + IMU 视角 */
+    /** 3D 桌面上屏(docs/06 P1 + docs/07 P2 交互):Presentation + DeskScene + 视频墙 + IMU 视角 */
     private void showDesk(Display glass) {
         if (mDeskMedia == null) {
             mDeskMedia = new com.vrglass.glasstheater.desk.DeskMedia(this,
@@ -512,8 +538,44 @@ public class GlassService extends Service {
                                 ((GlassPresentation) mIdle).setVideoSize(w, h);
                             }
                         }
+                        @Override public void onLibrary(String[] titles) {
+                            if (mDeskScene != null) mDeskScene.setLibrary(titles);
+                        }
                     });
         }
+        final com.vrglass.glasstheater.desk.DeskScene scene =
+                new com.vrglass.glasstheater.desk.DeskScene(this,
+                        new com.vrglass.glasstheater.desk.DeskScene.Host() {
+                            @Override public void onLaunchTheater() {
+                                String[] paths = MainActivity.sLastPaths;
+                                String[] titles = MainActivity.sLastTitles;
+                                if (paths == null || paths.length == 0) {
+                                    toast("先在手机端选择视频(巨幕页)再从桌面进入");
+                                    return;
+                                }
+                                try {
+                                    Intent it = new Intent(GlassService.this, GlassPlayActivity.class);
+                                    it.putExtra("paths", paths);
+                                    it.putExtra("titles", titles);
+                                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    startActivity(it);   // sPlaying 置位 → reconcile 收桌面
+                                } catch (Throwable t) {
+                                    android.util.Log.w("GlassService", "桌面进巨幕失败 " + t);
+                                }
+                            }
+                            @Override public void onPlayMedia(int libIndex) {
+                                String p = mDeskMedia != null ? mDeskMedia.pathAt(libIndex) : null;
+                                if (p != null) mDeskMedia.playPath(p);
+                            }
+                            @Override public void onPointerSrcCycle() {
+                                VrController.POINTER_SRC =
+                                        (VrController.POINTER_SRC + 1) % 3;   // 0/1/2(C2 落地手机源)
+                                toast("指针源 → " + (VrController.POINTER_SRC == 1 ? "触摸板拖动"
+                                        : (VrController.POINTER_SRC == 0 ? "倾斜+磁偏航" : "手机陀螺仪")));
+                                if (mDeskScene != null) mDeskScene.invalidateSettings();
+                            }
+                        });
+        mDeskScene = scene;
         GlassPresentation p = new GlassPresentation(this, glass,
                 new GlassPresentation.SurfaceCb() {
                     @Override public void onGlassSurface(Surface s) {
@@ -521,13 +583,13 @@ public class GlassService extends Service {
                         if (s != null) mDeskMedia.attach(s); else mDeskMedia.detach();
                     }
                 });
-        p.setScene(new com.vrglass.glasstheater.desk.DeskScene(this));
+        p.setScene(scene);
         p.set3dof(true);
         p.show();
         mIdle = p;
         mTestMode = false;
         mVrOwned = true;
-        VrController.start(this, mVrListener);   // 手柄 P1 先连上(P2 桌面输入用), 电量数据同步取
+        VrController.start(this, mVrListener);   // 手柄一连即出射线(P2 交互件)
         startDeskImu();
         android.util.Log.i("GlassService", "3D 桌面上屏 display=" + glass.getDisplayId());
     }
@@ -577,6 +639,7 @@ public class GlassService extends Service {
             mStandby = null;
             mTestPad = null;
             mTestMode = false;
+            mDeskScene = null;
             if (mDeskMedia != null) mDeskMedia.detach();
             stopDeskImu();
             if (mVrOwned) {

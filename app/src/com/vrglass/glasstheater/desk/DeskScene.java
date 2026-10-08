@@ -11,61 +11,270 @@ import android.graphics.RectF;
 import android.opengl.GLES20;
 import android.opengl.Matrix;
 
+import com.vrglass.glasstheater.VrController;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 3D 桌面场景(docs/06 §1/§3):环境球 + Dock + 两侧静态面板。
- * 布局(华为观感): 视频墙由 VrGlRenderer 现有 OES 路径画(z=-3m, 70°, 本类之外);
- *   Dock 俯角 -30° @ z=-2.5 前下方;最近媒体(左, 偏航 40°)/设置(右, -40°)@ r=2.5。
- * 材质:黑色 70% 半透明底 + 白圆角描边(background_1.png, 缺图自绘兜底)。
- * P1 静态展示;hover/rayHit P2 接入, drawEye 顺序 = 环境 → 面板 → (视频墙由外层画)。
+ * 3D 桌面场景(docs/06 §1/§3 + docs/07 P2 交互):
+ *   环境 → 侧板/Dock 面板 → (视频墙由外层 OES 路径画) → 射线段 + 表面光标(最后, 关深度)。
+ * 射线(docs/07):O=R(headQ)·锚点, D=R(handleQ)·(0,0,-1);命中取最近面板;
+ *   hover 60ms 去抖;bit0/bit1=确认, bit5=返回(HOME 组), 双击触摸板=回正(service 侧)。
+ * 组切换:Dock 五格 库/设置/投屏/巨幕/返回 → 侧板组内容切换(位图预构建, GL 线程换纹理)。
  */
 public class DeskScene {
     private static final String TAG = "DeskScene";
-    /** Dock 五格:库/设置/投屏/巨幕/返回(P1 贴图,P2 接点击) */
+    /** Dock 五格(P1 贴图定序;P2 点击路由同序) */
     public static final String[] DOCK_ITEMS = {"媒体库", "设置", "投屏", "巨幕", "返回"};
+
+    /** 面板组 */
+    public static final int G_HOME = 0, G_LIBRARY = 1, G_SETTINGS = 2, G_CAST = 3;
+
+    /** 上层回调(GlassService 实现;service 主线程调用) */
+    public interface Host {
+        void onLaunchTheater();              // Dock「巨幕」
+        void onPlayMedia(int libIndex);      // 媒体库行点击
+        void onPointerSrcCycle();            // 设置「控制源」行点击
+    }
 
     private final EnvSphere mEnv = new EnvSphere();
     private final List<Panel> mPanels = new ArrayList<Panel>();
-    private Panel mDock, mLeft, mRight;
     private final AssetManager mAm;
+    private final Host mHost;
     private volatile boolean mLoaded;
 
-    private final float[] mProj = new float[16];
-    private final float[] mView = new float[16];
+    private Panel mDock, mLeft, mRight;
+    private volatile int mGroup = G_HOME;
 
-    public DeskScene(Context ctx) {
+    /* ---- 输入状态(service 写 / GL 读, mInputLock 保护) ---- */
+    private final Object mInputLock = new Object();
+    private final float[] mHeadQ = {0, 0, 0, 1};
+    private final float[] mHandleQ = {0, 0, 0, 1};   // 手柄回正系(VrController)
+    private Panel mLastPanel;                          // 最近一帧命中(点击判定)
+    private float mLastHitU, mLastHitV;
+
+    /* ---- 射线/hover(GL 线程私有) ---- */
+    private final Ray.Hit mHit = new Ray.Hit();
+    private final Ray.Hit mBest = new Ray.Hit();
+    private final float[] mRayO = new float[3];
+    private final float[] mRayD = new float[3];
+    private boolean mHasHit;
+    private Panel mHover, mPendingHover;
+    private long mPendingSince;
+    private long mActiveUntil;
+
+    /* ---- 组纹理(预构建) ---- */
+    private final int[] mTexL = new int[4], mTexR = new int[4];
+    private volatile boolean mRelibPending;            // 媒体库到位重建
+    private volatile boolean mResetPending;            // 设置面板重绘(控制源轮换)
+    private String[] mLibTitles;
+
+    /* ---- 光标/射线资源 ---- */
+    private int mGazeTex, mLineTex;
+    private float mGazeAspect = 1f;
+    private final FloatBuffer mLineVtx = ByteBuffer.allocateDirect(4 * 5 * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer();
+    private final float[] mVP = new float[16];
+    private final float[] mModel = new float[16];
+    private final float[] mMVP = new float[16];
+
+    public DeskScene(Context ctx, Host host) {
         mAm = ctx != null ? ctx.getAssets() : null;
+        mHost = host;
     }
 
-    /** P2: Dock/面板命中入口(本期为占位) */
-    public Panel dock() { return mDock; }
-    public List<Panel> panels() { return mPanels; }
+    /* ================= 输入入口(service 主线程) ================= */
 
-    /** GL 线程首帧装载(幂等):环境图 + 面板位图 */
+    /** GL 线程每帧喂头位姿(渲染器 mQ 快照) */
+    public void setHeadPose(float[] q) {
+        synchronized (mInputLock) { System.arraycopy(q, 0, mHeadQ, 0, 4); }
+    }
+
+    /** 手柄位姿(回正系, VrController.onPose 直通) */
+    public void onHandlePose(float[] q) {
+        synchronized (mInputLock) { System.arraycopy(q, 0, mHandleQ, 0, 4); }
+    }
+
+    /** 手柄按键(docs/07 §4:bit0 触摸板/bit1 扳机=确认, bit5 返回) */
+    public void onButton(int bit, boolean down) {
+        if (!down) return;
+        Panel p;
+        float u, v;
+        synchronized (mInputLock) {
+            p = mLastPanel;
+            u = mLastHitU;
+            v = mLastHitV;
+        }
+        if (bit == 5) {                              // 返回 → 回 HOME 组
+            if (mGroup != G_HOME) mGroup = G_HOME;
+            return;
+        }
+        if (bit != 0 && bit != 1) return;
+        if (p == null) return;
+        mActiveUntil = android.os.SystemClock.uptimeMillis() + 180;   // 按下闪亮
+        if (p == mDock) {
+            int idx = (int) (u * DOCK_ITEMS.length);
+            if (idx < 0) idx = 0;
+            if (idx >= DOCK_ITEMS.length) idx = DOCK_ITEMS.length - 1;
+            android.util.Log.i(TAG, "dock click: " + DOCK_ITEMS[idx]);
+            switch (idx) {
+                case 0: mGroup = G_LIBRARY; break;
+                case 1: mGroup = G_SETTINGS; break;
+                case 2: mGroup = G_CAST; break;
+                case 3:
+                    if (mHost != null) mHost.onLaunchTheater();
+                    break;
+                default: mGroup = G_HOME; break;
+            }
+        } else if (mGroup == G_LIBRARY && p == mLeft && mLibTitles != null) {
+            int row = rowOf(v);
+            if (row >= 0 && mHost != null) mHost.onPlayMedia(row);
+        } else if (mGroup == G_SETTINGS && p == mRight) {
+            int row = rowOf(v);
+            if (row == 2 && mHost != null) mHost.onPointerSrcCycle();   // 「控制源」行
+        }
+    }
+
+    /** 触摸板(docs/07 §4.4 滚动;P2 列表未滚动, 留管线) */
+    public void onTouch(int x, int y, boolean contact) { }
+
+    /** DeskMedia 扫库完成 → 重建媒体库面板(GL 帧头消费) */
+    public void setLibrary(String[] titles) {
+        mLibTitles = titles;
+        mRelibPending = true;
+    }
+
+    /** 设置面板重绘请求(控制源轮换后调) */
+    public void invalidateSettings() { mResetPending = true; }
+
+    /** 侧板行判定:与 drawSideBitmap 行几何精确对齐(标题区 210px, 4 行均分), v 左上原点 */
+    private static int rowOf(float v) {
+        float top = 210f / SideH;
+        float rh = (SideH - 210f) / 4f / SideH;
+        if (v < top || v > top + rh * 4f) return -1;
+        int r = (int) ((v - top) / rh);
+        return r < 0 ? 0 : (r > 3 ? 3 : r);
+    }
+
+    /* ================= 场景构建(GL 线程) ================= */
+
+    /** GL 线程首帧装载(幂等):环境图 + 全组面板位图 + 光标/射线贴图 */
     private void ensureLoaded() {
         if (mLoaded) return;
         mLoaded = true;
         buildPanels();
-        if (mAm != null) mEnv.load(mAm);
+        if (mAm != null) {
+            mEnv.load(mAm);
+            loadGaze();
+        }
+        mLineTex = buildLineTex();
+        rebuildGroupTex();
     }
 
     private void buildPanels() {
-        // Dock:俯角 -30° 迎向用户(docs/06 §3), z=-2.5 前下
         mDock = new Panel(0f, -1.28f, -2.16f, 1.62f, 0.46f, 0f, -30f);
-        mDock.setTexture(texOf(drawDockBitmap()), DockW, DockH);
-        // 左:最近媒体(竖列 4 项位), 偏航 +40 朝向原点
         mLeft = new Panel(-1.58f, 0.05f, -1.95f, 0.92f, 1.30f, 40f);
-        mLeft.setTexture(texOf(drawSideBitmap("最近媒体",
-                new String[]{"▶ 未选择", "▶ 未选择", "▶ 未选择", "▶ 未选择"})), SideW, SideH);
-        // 右:设置(P1 静态占位, P3 换 ViewPanel)
         mRight = new Panel(1.58f, 0.05f, -1.95f, 0.92f, 1.30f, -40f);
-        mRight.setTexture(texOf(drawSideBitmap("设置",
-                new String[]{"亮度", "音量", "控制源", "指针灵敏度"})), SideW, SideH);
+        Bitmap d = drawDockBitmap();
+        if (d != null) mDock.setTexture(texOf(d), DockW, DockH);
+        rebuildGroupTex();
         mPanels.add(mDock);
         mPanels.add(mLeft);
         mPanels.add(mRight);
+    }
+
+    private void applyGroupTex() {
+        int g = mGroup;
+        if (mLeft != null && mTexL[g] != 0) {
+            mLeft.setTexture(mTexL[g], SideW, SideH);
+        }
+        if (mRight != null && mTexR[g] != 0) {
+            mRight.setTexture(mTexR[g], SideW, SideH);
+        }
+    }
+
+    /** 预构建组位图纹理(HOME/库/设置/投屏 × 左右)并应用当前组 */
+    private void rebuildGroupTex() {
+        for (int g = 0; g < 4; g++) {
+            Bitmap bl = sideBitmapFor(g, true), br = sideBitmapFor(g, false);
+            if (mTexL[g] != 0) DeskGL.deleteTextureLater(mTexL[g]);
+            if (mTexR[g] != 0) DeskGL.deleteTextureLater(mTexR[g]);
+            mTexL[g] = texOf(bl);
+            mTexR[g] = texOf(br);
+        }
+        applyGroupTex();
+    }
+
+    private Bitmap sideBitmapFor(int group, boolean left) {
+        if (!left) {
+            switch (group) {
+                case G_HOME:     return drawSideBitmap("设置",
+                        new String[]{"亮度", "音量", "控制源", "指针灵敏度"});
+                case G_SETTINGS: return drawSideBitmap("显示",
+                        new String[]{"巨幕距离 3m", "巨幕张角 70°", "亮度联动 开", "待机时钟 开"});
+                default:         return drawSideBitmap("说明",
+                        new String[]{"手机镜像投屏", "P3 接入 MirrorActivity", "——", "——"});
+            }
+        }
+        switch (group) {
+            case G_HOME: return drawSideBitmap("最近媒体",
+                    new String[]{"▶ 待选择", "▶ 待选择", "▶ 待选择", "▶ 待选择"});
+            case G_LIBRARY: {
+                String[] t = mLibTitles;
+                String[] rows = new String[4];
+                for (int i = 0; i < 4; i++) {
+                    String s = t != null && i < t.length ? t[i] : "——";
+                    if (s.length() > 14) s = s.substring(0, 14) + "…";
+                    rows[i] = "▶ " + (i + 1) + ". " + s;
+                }
+                return drawSideBitmap("媒体库", rows);
+            }
+            case G_SETTINGS: {
+                int src = VrController.POINTER_SRC;
+                String name = src == 1 ? "触摸板拖动"
+                        : (src == 0 ? "倾斜+磁偏航" : "手机陀螺仪");
+                return drawSideBitmap("控制",
+                        new String[]{"控制源 ←点我", "当前: " + name,
+                                "音量键=确认(手机源)", "灵敏度 1.0"});
+            }
+            default: return drawSideBitmap("投屏",
+                    new String[]{"手机镜像", "P3 接入 MirrorActivity", "——", "——"});
+        }
+    }
+
+    private void loadGaze() {
+        Bitmap b = DeskAssets.readBitmap(mAm, DeskAssets.GAZE);
+        if (b == null) {                                  // 兜底:白圆环
+            b = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(b);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(6f);
+            p.setColor(Color.WHITE);
+            c.drawCircle(32f, 32f, 22f, p);
+        }
+        mGazeAspect = b.getWidth() / (float) b.getHeight();
+        mGazeTex = DeskGL.bitmapToTexture(b);
+        b.recycle();
+    }
+
+    /** 射线渐变贴图:1D 白→透明(4×64,v0=强) */
+    private int buildLineTex() {
+        Bitmap b = Bitmap.createBitmap(4, 64, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        Paint p = new Paint();
+        for (int y = 0; y < 64; y++) {
+            int a = (int) (255f * (1f - y / 63f));
+            p.setColor(Color.argb(a, 255, 255, 255));
+            c.drawRect(0, y, 4, y + 1, p);
+        }
+        int t = DeskGL.bitmapToTexture(b);
+        b.recycle();
+        return t;
     }
 
     private static int texOf(Bitmap b) {
@@ -75,26 +284,148 @@ public class DeskScene {
         return t;
     }
 
-    /** 单眼绘制(每眼一次;proj/view 由外层按 eye 视口构建)。 */
+    /* ================= 每帧(GL 线程) ================= */
+
+    /** 单眼绘制。proj/view 由外层按本眼视口构建。 */
     public void drawEye(int vpX, int vpY, int vpW, int vpH, float[] proj, float[] view) {
         ensureLoaded();
         DeskGL.consumeDeletes();
+        if (mRelibPending) { mRelibPending = false; rebuildGroupTex(); }
+        if (mResetPending) { mResetPending = false; rebuildGroupTex(); }
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glDisable(GLES20.GL_CULL_FACE);
-        // 1) 环境球(内部关混合)
-        mEnv.draw(vpX, vpY, vpW, vpH, proj, view);
-        // 2) 面板(半透明, 远→近:侧板 → Dock)
-        GLES20.glEnable(GLES20.GL_BLEND);
+        mEnv.draw(vpX, vpY, vpW, vpH, proj, view);            // 1) 环境球
+        updateRayAndHover();                                   // 2) 射线求交 + hover
+        GLES20.glEnable(GLES20.GL_BLEND);                      // 3) 面板
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
         if (mLeft != null) mLeft.draw(vpX, vpY, vpW, vpH, proj, view);
         if (mRight != null) mRight.draw(vpX, vpY, vpW, vpH, proj, view);
         if (mDock != null) mDock.draw(vpX, vpY, vpW, vpH, proj, view);
+        Matrix.multiplyMM(mVP, 0, proj, 0, view, 0);           // 4) 射线+光标(最后)
+        drawRayAndCursor(vpX, vpY, vpW, vpH);
         GLES20.glDisable(GLES20.GL_BLEND);
     }
 
-    /* ---- 面板位图合成(CPU 一次性, GL 线程) ---- */
+    private void updateRayAndHover() {
+        synchronized (mInputLock) {
+            Ray.qRotInto(mHeadQ, Ray.ANCHOR, mRayO);
+            Ray.qRotInto(mHandleQ, Ray.FORWARD, mRayD);
+        }
+        mHasHit = false;
+        mHit.panel = null;
+        for (int i = 0; i < mPanels.size(); i++) {
+            Panel p = mPanels.get(i);
+            if (p.rayHit(mRayO, mRayD, mBest)
+                    && (!mHasHit || mBest.t < mHit.t)) {
+                mHasHit = true;
+                mHit.panel = mBest.panel;
+                mHit.t = mBest.t;
+                mHit.u = mBest.u; mHit.v = mBest.v;
+                mHit.px = mBest.px; mHit.py = mBest.py; mHit.pz = mBest.pz;
+            }
+        }
+        // hover 60ms 去抖(docs/07 §4.5)
+        Panel cand = mHasHit ? mHit.panel : null;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (cand != mHover) {
+            if (cand != mPendingHover) {
+                mPendingHover = cand;
+                mPendingSince = now;
+            } else if (now - mPendingSince >= 60) {
+                mHover = cand;
+                reapplyHover();
+            }
+        }
+        if (mActiveUntil != 0 && now > mActiveUntil) {         // 按下闪亮结束
+            mActiveUntil = 0;
+            reapplyHover();
+        }
+        synchronized (mInputLock) {
+            mLastPanel = mHit.panel;
+            mLastHitU = mHit.u;
+            mLastHitV = mHit.v;
+        }
+    }
 
-    private static final int DockW = 1024, DockH = 288;   // ≈1.62m/0.46m 比例
+    private void reapplyHover() {
+        for (int i = 0; i < mPanels.size(); i++) {
+            Panel p = mPanels.get(i);
+            p.setState(p == mHover ? Panel.HOVER : Panel.NORMAL);
+        }
+    }
+
+    private void drawRayAndCursor(int vpX, int vpY, int vpW, int vpH) {
+        if (mGazeTex == 0) return;
+        GLES20.glViewport(vpX, vpY, vpW, vpH);
+        int prog = DeskGL.program();
+        if (prog == 0) return;
+        GLES20.glUseProgram(prog);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glUniform1i(DeskGL.uniformTex(), 0);
+        GLES20.glUniformMatrix4fv(DeskGL.uniformMVP(), 1, false, mVP, 0);
+        float ex, ey, ez;
+        if (mHasHit) {
+            ex = mHit.px; ey = mHit.py; ez = mHit.pz;          // 只画到命中点(docs/07 §4.1)
+        } else {
+            ex = mRayO[0] + mRayD[0] * Ray.MISS_LEN;
+            ey = mRayO[1] + mRayD[1] * Ray.MISS_LEN;
+            ez = mRayO[2] + mRayD[2] * Ray.MISS_LEN;
+        }
+        // 射线段:相机朝向广告条(相机在原点)
+        float mx = (mRayO[0] + ex) / 2f, my = (mRayO[1] + ey) / 2f, mz = (mRayO[2] + ez) / 2f;
+        float ax = ex - mRayO[0], ay = ey - mRayO[1], az = ez - mRayO[2];
+        float sx = my * az - mz * ay, sy = mz * ax - mx * az, sz = mx * ay - my * ax;
+        float sl = (float) Math.sqrt(sx * sx + sy * sy + sz * sz);
+        if (sl > 1e-4f) {
+            float halfW = 0.004f;
+            sx = sx / sl * halfW; sy = sy / sl * halfW; sz = sz / sl * halfW;
+            mLineVtx.position(0);
+            mLineVtx.put(new float[]{
+                    mRayO[0] + sx, mRayO[1] + sy, mRayO[2] + sz, 0f, 0f,
+                    ex + sx, ey + sy, ez + sz, 0f, 1f,
+                    mRayO[0] - sx, mRayO[1] - sy, mRayO[2] - sz, 0f, 0f,
+                    ex - sx, ey - sy, ez - sz, 0f, 1f}).position(0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mLineTex);
+            GLES20.glUniform4f(DeskGL.uniformTint(), 1f, 1f, 1f, 0.9f);
+            GLES20.glVertexAttribPointer(DeskGL.attribPos(), 3, GLES20.GL_FLOAT,
+                    false, 20, mLineVtx);
+            GLES20.glEnableVertexAttribArray(DeskGL.attribPos());
+            GLES20.glVertexAttribPointer(DeskGL.attribUV(), 2, GLES20.GL_FLOAT,
+                    false, 20, mLineVtx.position(3));
+            GLES20.glEnableVertexAttribArray(DeskGL.attribUV());
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+            mLineVtx.position(0);
+        }
+        // 光标贴面板表面(docs/07 §4.2):命中点 + 法向微抬, 随面板朝向
+        if (mHasHit && mHit.panel != null) {
+            float du = (mHit.u - 0.5f) * mHit.panel.drawW();
+            float dv = (0.5f - mHit.v) * mHit.panel.drawH();
+            Matrix.setIdentityM(mModel, 0);
+            Matrix.translateM(mModel, 0, mHit.panel.x, mHit.panel.y, mHit.panel.z);
+            Matrix.rotateM(mModel, 0, mHit.panel.yawDeg, 0, 1, 0);
+            Matrix.rotateM(mModel, 0, mHit.panel.pitchDeg, 1, 0, 0);
+            Matrix.translateM(mModel, 0, du, dv, 0.006f);
+            float cs = 0.055f;
+            Matrix.scaleM(mModel, 0, cs * mGazeAspect, cs, 1);
+            Matrix.multiplyMM(mMVP, 0, mVP, 0, mModel, 0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mGazeTex);
+            GLES20.glUniformMatrix4fv(DeskGL.uniformMVP(), 1, false, mMVP, 0);
+            GLES20.glUniform4f(DeskGL.uniformTint(), 1f, 1f, 1f, 1f);
+            FloatBuffer fb = DeskGL.unitQuad();
+            GLES20.glVertexAttribPointer(DeskGL.attribPos(), 3, GLES20.GL_FLOAT,
+                    false, 20, fb);
+            GLES20.glEnableVertexAttribArray(DeskGL.attribPos());
+            GLES20.glVertexAttribPointer(DeskGL.attribUV(), 2, GLES20.GL_FLOAT,
+                    false, 20, fb.position(3));
+            GLES20.glEnableVertexAttribArray(DeskGL.attribUV());
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+            fb.position(0);
+        }
+    }
+
+    /* ================= 面板位图(华为观感, 沿用 P1) ================= */
+
+    private static final int DockW = 1024, DockH = 288;
     private static final int SideW = 640, SideH = 896;
 
     private Bitmap panelBase(int w, int h) {
@@ -103,11 +434,9 @@ public class DeskScene {
         Canvas c = new Canvas(b);
         if (bg != null) {
             Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
-            RectF dst = new RectF(0, 0, w, h);
-            c.drawBitmap(bg, null, dst, p);
+            c.drawBitmap(bg, null, new RectF(0, 0, w, h), p);
             bg.recycle();
         } else {
-            // 兜底:黑色 70% 圆角 + 白描边(docs/06 §3 华为观感)
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             p.setColor(Color.argb(178, 10, 10, 12));
             float rad = h / 12f;
@@ -137,8 +466,7 @@ public class DeskScene {
             t.setColor(Color.argb(225, 240, 240, 240));
             float rowH = (SideH - 210f) / rows.length;
             for (int i = 0; i < rows.length; i++) {
-                float y = 210f + rowH * i + rowH * 0.62f;
-                c.drawText(rows[i], 64f, y, t);
+                c.drawText(rows[i], 64f, 210f + rowH * i + rowH * 0.62f, t);
             }
             return b;
         } catch (Throwable e) {
@@ -158,14 +486,12 @@ public class DeskScene {
             label.setColor(Color.argb(215, 235, 235, 235));
             label.setTextSize(40f);
             label.setTextAlign(Paint.Align.CENTER);
-            float cy = DockH * 0.40f;                     // 图标中心
-            float s = DockH * 0.34f;                      // 图标半边
+            float cy = DockH * 0.40f;
+            float s = DockH * 0.34f;
             for (int i = 0; i < n; i++) {
                 float cx = cellW * i + cellW / 2f;
                 drawGlyph(c, icon, i, cx, cy, s);
-                float tw = label.measureText(DOCK_ITEMS[i]);
                 c.drawText(DOCK_ITEMS[i], cx, DockH - 26f, label);
-                // 命中区刻度(P2 UV 映射直接可用):每格竖分隔线
                 Paint sep = new Paint(Paint.ANTI_ALIAS_FLAG);
                 sep.setColor(Color.argb(50, 255, 255, 255));
                 sep.setStrokeWidth(2f);
@@ -180,23 +506,22 @@ public class DeskScene {
     /** 极简线条图标(华为 Dock 原版在 ETC2 图集未解出 → 自绘, docs/06 §8) */
     private void drawGlyph(Canvas c, Paint p, int which, float cx, float cy, float s) {
         switch (which) {
-            case 0:  // 媒体库:2×2 胶片格
+            case 0:
                 float g = s * 0.42f, o = s * 0.16f;
                 c.drawRect(cx - g - o, cy - g - o, cx - o, cy - o, p);
                 c.drawRect(cx + o, cy - g - o, cx + g + o, cy - o, p);
                 c.drawRect(cx - g - o, cy + o, cx - o, cy + g + o, p);
                 c.drawRect(cx + o, cy + o, cx + g + o, cy + g + o, p);
                 break;
-            case 1:  // 设置:齿圈(外圆+内孔+四齿)
+            case 1:
                 c.drawCircle(cx, cy, s * 0.8f, p);
                 Paint hole = new Paint(Paint.ANTI_ALIAS_FLAG);
-                // 用目标底色近似抠孔:直接画深色内圆
                 hole.setColor(Color.argb(255, 20, 20, 24));
                 c.drawCircle(cx, cy, s * 0.34f, hole);
                 c.drawRect(cx - s * 0.12f, cy - s, cx + s * 0.12f, cy - s * 0.62f, p);
                 c.drawRect(cx - s * 0.12f, cy + s * 0.62f, cx + s * 0.12f, cy + s, p);
                 break;
-            case 2:  // 投屏:屏 + 波
+            case 2:
                 c.drawRect(cx - s * 0.85f, cy - s * 0.62f, cx + s * 0.85f, cy + s * 0.55f, p);
                 Paint arc = new Paint(Paint.ANTI_ALIAS_FLAG);
                 arc.setStyle(Paint.Style.STROKE);
@@ -204,7 +529,7 @@ public class DeskScene {
                 arc.setColor(Color.argb(255, 20, 20, 24));
                 c.drawLine(cx - s * 0.5f, cy + s * 0.85f, cx + s * 0.5f, cy + s * 0.85f, arc);
                 break;
-            case 3: { // 巨幕:播放三角
+            case 3: {
                 Path t = new Path();
                 t.moveTo(cx - s * 0.45f, cy - s * 0.75f);
                 t.lineTo(cx + s * 0.75f, cy);
@@ -213,7 +538,7 @@ public class DeskScene {
                 c.drawPath(t, p);
                 break;
             }
-            default: // 返回:‹ 箭头
+            default: {
                 Path a = new Path();
                 a.moveTo(cx + s * 0.4f, cy - s * 0.7f);
                 a.lineTo(cx - s * 0.45f, cy);
@@ -225,6 +550,7 @@ public class DeskScene {
                 st.setStrokeCap(Paint.Cap.ROUND);
                 c.drawPath(a, st);
                 break;
+            }
         }
     }
 }

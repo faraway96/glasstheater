@@ -32,6 +32,13 @@ public class VrGlRenderer {
         return rotMatFromQuat(new float[]{-q[0], -q[1], -q[2], q[3]});
     }
 
+    /** 当前头位姿原值(桌面射线起点用;docs/07 §2 头系锚点) */
+    private float[] snapshotQ() {
+        float[] q = new float[4];
+        synchronized (mPoseLock) { System.arraycopy(mQ, 0, q, 0, 4); }
+        return q;
+    }
+
     private static void drawSceneEye(com.vrglass.glasstheater.desk.DeskScene s, float[] V,
             int vx, int vy, int vpw, int vph) {
         float[] proj = new float[16];
@@ -255,6 +262,7 @@ public class VrGlRenderer {
                 int rR = ((mode == 1) ? 90 : -90) + rotX;
                 if (mScene != null) {
                     com.vrglass.glasstheater.desk.DeskScene sc = mScene;
+                    sc.setHeadPose(snapshotQ());
                     float[] V = snapshotView();
                     drawSceneEye(sc, V, 0, 0, W / 2, H);
                     drawSceneEye(sc, V, W / 2, 0, W / 2, H);

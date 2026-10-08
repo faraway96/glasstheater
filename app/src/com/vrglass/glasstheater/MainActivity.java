@@ -197,6 +197,9 @@ public class MainActivity extends Activity {
         launch(new int[]{from});
     }
 
+    /** 桌面「巨幕」Dock 复用:最近一次手机端选中的播放清单(P2 接入点) */
+    public static volatile String[] sLastPaths, sLastTitles;
+
     private void launch(int[] idx) {
         ArrayList<String> p = new ArrayList<>(), n = new ArrayList<>();
         ArrayList<Integer> d = new ArrayList<>();
@@ -204,9 +207,11 @@ public class MainActivity extends Activity {
             if (i >= 0 && i < mPaths.size()) { p.add(mPaths.get(i)); n.add(mNames.get(i)); d.add(mDurs.get(i)); }
         }
         if (p.isEmpty()) return;
+        sLastPaths = p.toArray(new String[0]);
+        sLastTitles = n.toArray(new String[0]);
         Intent it = new Intent(this, GlassPlayActivity.class);
-        it.putExtra("paths", p.toArray(new String[0]));
-        it.putExtra("titles", n.toArray(new String[0]));
+        it.putExtra("paths", sLastPaths);
+        it.putExtra("titles", sLastTitles);
         startActivity(it);
     }
 

@@ -14,7 +14,10 @@ import android.view.Surface;
  * P2 起由桌面「媒体库」交互选片;P1 自动轮播兜底演示。
  */
 public class DeskMedia {
-    public interface Host { void onVideoSize(int w, int h); }
+    public interface Host {
+        void onVideoSize(int w, int h);
+        void onLibrary(String[] titles);   // 扫库完成(最新在前, ≤MAX_ITEMS)
+    }
 
     private static final String TAG = "DeskMedia";
     private static final int MAX_ITEMS = 20;
@@ -73,6 +76,15 @@ public class DeskMedia {
             if (c != null) c.close();
         }
         Log.i(TAG, "视频墙候选 " + mCount + " 条");
+        if (mHost != null) {
+            String[] titles = new String[mCount];
+            for (int i = 0; i < mCount; i++) {
+                String p = mPaths[i];
+                int k = p.lastIndexOf('/');
+                titles[i] = k >= 0 ? p.substring(k + 1) : p;
+            }
+            mHost.onLibrary(titles);
+        }
         if (mCount > 0) open(mIndex);
     }
 
@@ -111,6 +123,11 @@ public class DeskMedia {
             Log.w(TAG, "open fail: " + mPaths[idx] + " " + t);
             if (idx + 1 < mCount) open(idx + 1);
         }
+    }
+
+    /** 第 i 条候选路径(越界返回 null;媒体库行点击→playPath 用) */
+    public String pathAt(int i) {
+        return i >= 0 && i < mCount ? mPaths[i] : null;
     }
 
     /** 指定路径播放(P2 媒体库选片入口;不在候选集则插到队首) */

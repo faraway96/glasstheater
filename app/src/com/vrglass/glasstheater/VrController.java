@@ -94,6 +94,14 @@ public class VrController {
     private boolean mTiltInit;
     private float mTiltPitchPrev, mTiltRollPrev;     // 帧间差 → 角速度
 
+    /* 磁偏航(倾斜补偿罗盘): [8..13]=磁力计, yaw=atan2(m·east, m·north) */
+    public static volatile int MAG_INV_X = 0;   // 磁轴取反(方向不符时逐轴切换)
+    public static volatile int MAG_INV_Y = 0;
+    public static volatile int MAG_INV_Z = 0;
+    private float mYawAbs;                // 绝对磁航向(度, 平滑后)
+    private float mYaw0;                  // 回正参考
+    private boolean mYawInit;
+
     /* ---- 躯干跟随软回正(docs/09 §3.2-① 官方参数移植, 倾斜空间适配) ----
      *  静止(角速度<死区): 参考以时间常数 τ 指数靠拢当前倾斜 → 指针缓慢漂回画面中心;
      *  慢速重瞄准(死区..150°/s): 参考以官方权重 clamp((ω−0.2)/45,0,0.1) 限速跟随;
@@ -187,16 +195,20 @@ public class VrController {
 
     private static final String PREFS = "vrctrl";
 
-    /** 指针回正:当前倾斜角定义为指针画面中心 */
+    /** 指针回正:当前倾斜+磁航向定义为指针画面中心 */
     public static void recenter() {
         VrController i = sInst;
-        if (i != null) { i.mPitch0 = i.mTiltPitch; i.mRoll0 = i.mTiltRoll; }
+        if (i != null) {
+            i.mPitch0 = i.mTiltPitch;
+            i.mRoll0 = i.mTiltRoll;
+            i.mYaw0 = i.mYawAbs;
+        }
     }
 
-    /** 姿态重置(轴向预设切换后调用;倾斜参考归零,下一帧重新平滑) */
+    /** 姿态重置(轴向预设切换后调用;参考归零,下一帧重新平滑) */
     public static void resetAttitude() {
         VrController i = sInst;
-        if (i != null) { i.mPitch0 = 0; i.mRoll0 = 0; }
+        if (i != null) { i.mPitch0 = 0; i.mRoll0 = 0; i.mYaw0 = i.mYawAbs; }
     }
 
     /** 90° 校准向导回调:按实测 Δ 折算量程修正系数,立即生效并持久化 */
@@ -279,6 +291,7 @@ public class VrController {
         mPrevTouchX = -1; mPrevTouchY = -1;
         mPrevTouchOn = false;
         mLastTouchSent = 0;
+        mYawInit = false;   // 重连后磁航向重新初始化
     }
 
     private void resetBias() {
@@ -523,6 +536,29 @@ public class VrController {
                 mTiltPitch += TILT_ALPHA * (pitch - mTiltPitch);
                 mTiltRoll += TILT_ALPHA * (roll - mTiltRoll);
             }
+            // 磁偏航: up=normalize(accel), fwd=(0,0,-1); east=up×fwd, north=east×up
+            float ex = -ayn, ey = axn;                    // up × (0,0,-1) = (-uy, ux, 0)
+            float en = (float) Math.sqrt(ex * ex + ey * ey);
+            if (en > 0.05f) {
+                ex /= en; ey /= en;
+                float nx = ey * azn, ny = -ex * azn, nz = ex * ayn - ey * axn;   // east×up
+                float mx = le16(b, 8) * (MAG_INV_X != 0 ? -1f : 1f);
+                float my = le16(b, 10) * (MAG_INV_Y != 0 ? -1f : 1f);
+                float mz = le16(b, 12) * (MAG_INV_Z != 0 ? -1f : 1f);
+                float mh = mx * ex + my * ey;             // 磁水平 east 分量
+                float mn = mx * nx + my * ny + mz * nz;   // 磁水平 north 分量
+                float yaw = (float) Math.toDegrees(Math.atan2(mh, mn));
+                if (!mYawInit) {
+                    mYawAbs = yaw;
+                    mYaw0 = yaw;
+                    mYawInit = true;
+                } else {
+                    float d = yaw - mYawAbs;              // 回绕感知低通
+                    if (d > 180f) d -= 360f;
+                    if (d < -180f) d += 360f;
+                    mYawAbs += 0.25f * d;
+                }
+            }
         }
         torsoFollow(nowMs);
         if (mPrevTs == 0) {
@@ -568,15 +604,20 @@ public class VrController {
         }
     }
 
-    /** 倾斜姿态快照: out2 = {pitch(抬头+), roll(右倾+)} 相对回正, 单位度 */
-    public static void getTilt(float[] out2) {
+    /** 姿态快照: out3 = {pitch(抬头+), roll(右倾+), yaw(磁航向)} 相对回正, 单位度 */
+    public static void getTilt(float[] out3) {
         VrController i = sInst;
         if (i != null) {
-            out2[0] = i.mTiltPitch - i.mPitch0;
-            out2[1] = i.mTiltRoll - i.mRoll0;
+            out3[0] = i.mTiltPitch - i.mPitch0;
+            out3[1] = i.mTiltRoll - i.mRoll0;
+            float dy = i.mYawAbs - i.mYaw0;
+            if (dy > 180f) dy -= 360f;
+            if (dy < -180f) dy += 360f;
+            out3[2] = dy;
         } else {
-            out2[0] = 0;
-            out2[1] = 0;
+            out3[0] = 0;
+            out3[1] = 0;
+            out3[2] = 0;
         }
     }
 

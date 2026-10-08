@@ -259,7 +259,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="提示:触摸板已接入(GATT 触点[15]/[16])。滑动=拖动指针,轻点=确认;扳机=bit0。"
+            android:text="提示:触摸板已接入(GATT 触点[15]/[16])。手机贴近手柄会扰磁(yaw 基准偏移),回正后保持相对位置。"
             android:textSize="12sp"
             android:textColor="#888888"/>
     </LinearLayout>

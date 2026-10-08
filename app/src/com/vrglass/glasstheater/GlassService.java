@@ -183,20 +183,21 @@ public class GlassService extends Service {
     /** 姿态→内容坐标指针:指向投影模型。回调四元数即 qRel(相对最近一次回正),
      *  v = R(qRel)·(0,0,-1) 为指向单位向量,透视投影 px=800+(vx/−vz)·K,py=800−(vy/−vz)·K */
     private void handlePose(float[] q) {
-        // 倾斜解(加计绝对, 零漂移): FFB4 无陀螺源, 指针由俯仰/横滚驱动
-        float[] t = new float[2];
+        // 倾斜+磁偏航(e-compass): pitch 驱动纵向, yaw 驱动横向 → 完整 2D 指向
+        float[] t = new float[3];
         VrController.getTilt(t);
         float sx = PTR_INVERT_X != 0 ? -1f : 1f;
         float sy = PTR_INVERT_Y != 0 ? -1f : 1f;
         float pitchDeg = t[0] * sy;    // 抬头+
         float rollDeg = t[1] * sx;     // 右倾+
+        float yawDeg = t[2] * sx;      // 磁航向(相对回正, ±180)
         long nowMs = android.os.SystemClock.uptimeMillis();
-        float rawFx = S / 2f + rollDeg * PTR_K;
-        float rawFy = S / 2f - pitchDeg * PTR_K;
+        float rawFx = S / 2f + yawDeg * PTR_K;        // 磁偏航 → 左右跟手
+        float rawFy = S / 2f - pitchDeg * PTR_K;      // 俯仰 → 上下
         mPtrFx = clampf(mEuroX.filter(rawFx, nowMs), 120, S - 120);   // One Euro: 静稳+动态跟手
         mPtrFy = clampf(mEuroY.filter(rawFy, nowMs), 120, S - 120);
         // 欧拉角(测试页显示,相对回正参考)
-        mYaw = 0;                      // 无角速度源,偏航不可观
+        mYaw = yawDeg;
         mPitch = pitchDeg;
         mRoll = rollDeg;
         mPoseN++;

@@ -30,6 +30,7 @@ public class ControllerTestActivity extends Activity {
     private TextView mTouch, mTrail, mBatt;
     private TextView mRawGyro, mRawBias, mRawAccel;
     private final float[] mG3 = new float[3], mB3 = new float[3], mA3 = new float[3];
+    private final float[] mT3 = new float[3];
     private Button mConnect, mCalib, mAxis, mPredict, mSmooth;
     /** 预测档位(ms)与平滑三档参数(低/中/高) */
     private static final int[] PREDICT_STEPS = {0, 20, 45, 70};
@@ -54,15 +55,10 @@ public class ControllerTestActivity extends Activity {
             refreshRows();
         }
         @Override public void onPose(float[] q) {
-            float x = q[0], y = q[1], z = q[2], w = q[3];
-            float vx = -2f * (x * z + w * y);
-            float vy = -2f * (y * z - w * x);
-            float vz = -(1f - 2f * (x * x + y * y));
-            mYaw = (float) Math.toDegrees(Math.atan2(vx, -vz));
-            mPitch = (float) Math.toDegrees(Math.asin(Math.max(-1f, Math.min(1f, vy))));
-            float ry = 2f * (x * y + w * z);
-            mRoll = (float) Math.toDegrees(Math.atan2(ry,
-                    (float) Math.sqrt(Math.max(1e-6f, 1f - ry * ry))));
+            VrController.getTilt(mT3);
+            mYaw = mT3[2];
+            mPitch = mT3[0];
+            mRoll = mT3[1];
             long now = android.os.SystemClock.uptimeMillis();
             if (now - mLastUiMs < 50) return;   // 文本 20Hz 足够,省电
             mLastUiMs = now;

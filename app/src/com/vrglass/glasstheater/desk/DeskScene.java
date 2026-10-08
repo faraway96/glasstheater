@@ -327,9 +327,9 @@ public class DeskScene {
 
     private void buildPanels() {
         mDock = new Panel(0f, -1.28f, -2.16f, 1.62f, 0.46f, 0f, -30f);
-        mLeft = new Panel(-1.58f, 0.05f, -1.95f, 0.92f, 1.30f, 40f);
+        mLeft = new Panel(-1.18f, 0.05f, -2.22f, 0.92f, 1.30f, 28f);   // yaw 28deg: inside 78deg FOV (40deg fell off-screen)
         // P3: 右面板 = 设置 ViewPanel(16:9 实际绘制 1.46×0.82m, docs/06 §3 偏航 +40° 对侧)
-        mViewPanel = new ViewPanel(1.58f, 0.10f, -1.95f, 1.46f, 0.90f, -40f,
+        mViewPanel = new ViewPanel(1.18f, 0.10f, -2.22f, 1.46f, 0.90f, -28f, 
                 new ViewPanel.ViewHost() {
                     @Override public void onViewDisplayReady(android.view.Display d,
                             int w, int h) {

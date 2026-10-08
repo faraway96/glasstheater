@@ -100,6 +100,13 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(MainActivity.this, DeskActivity.class));
             }
         });
+        findViewById(R.id.desk3d).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                GlassService.enable3dDesk(MainActivity.this);
+                Toast.makeText(MainActivity.this,
+                        "3D desk starting (glasses required)", Toast.LENGTH_SHORT).show();
+            }
+        });
         findViewById(R.id.perm).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 startActivity(new Intent(MainActivity.this, PermActivity.class));

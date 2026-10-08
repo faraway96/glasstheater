@@ -223,6 +223,13 @@ public class GlassService extends Service {
     public static void notifyPhoneConfirm(Context c) { sendCmd(c, "phoneconfirm"); }
     public static void notifyPhoneRecenter(Context c) { sendCmd(c, "phonerecenter"); }
 
+    /** One-tap: desk mode + show now (glasses must be plugged) */
+    public static void enable3dDesk(Context c) {
+        sDeskMode = true;
+        start(c);
+        sendCmd(c, "desk3d");
+    }
+
     private static void sendCmd(Context c, String cmd) {
         try {
             Intent i = new Intent(c, GlassService.class);

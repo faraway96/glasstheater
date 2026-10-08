@@ -88,6 +88,13 @@
                 android:text="🔐 权限管理"/>
         </LinearLayout>
 
+        <Button
+            android:id="@+id/desk3d"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="3D desk on glasses"/>
+
         <ListView
             android:id="@+id/list"
             android:layout_width="match_parent"

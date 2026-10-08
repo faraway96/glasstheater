@@ -111,3 +111,54 @@ hit: 对每块面板求 t = dot(panelPos - origin, n) / dot(dir, n)
 - `boot_anim/*.png` 开机 168 帧 → P4
 - `meshes/`（参考用，程序化几何可替代）
 - Dock 图标：华为原版在 ETC2 图集未解出 → 直接自绘或用系统图标，观感无损失
+
+---
+
+## 9. P0-P4 实施记录（2026-10-08，新增章节；§1-§8 原文未动）
+
+四期 + 手机源全部落地（6 个里程碑提交），本节记录**实测修正**与**对上文方案的偏离**，供回看。
+
+### 9.1 实测修正（与 §8/§4 预期不符处）
+
+| 项 | 预期（上文） | 实测 | 处理 |
+|---|---|---|---|
+| aapt 打包 | `-A $ROOT/assets_vr` → 代码 `open("assets_vr/ui/...")` | `-A` 把 assets_vr **内容**落到 APK `assets/` 根，路径无 `assets_vr/` 前缀（即 `ui/background_1.png`） | `desk/DeskAssets` 按实际路径固化一处 |
+| 环境球文件名 | `cam20_R.png` | `cam20_R_144.png`（带版本后缀） | DeskAssets 常量以实测清单为准 |
+| boot 帧尺寸 | 未记 | **800×160 条带帧**（非全屏），168 帧 | 流式解码 RGBA_4444（≈256KB/帧），黑底居中条带，30fps≈5.6s |
+| boot 播放时机 | — | 每次进桌面都播会烦 | 进程级只播一次（`sBootPlayed`），巨幕退出回桌面不重播 |
+
+### 9.2 架构偏离：桌面宿主 = GlassService 内 Presentation（非 §2 的 DeskActivity2）
+
+§2 计划 `DeskActivity2.java` 组装场景。实施发现 Activity 路线撞后台启动限制（插眼镜自动进桌面需要 BAL 豁免），
+而 GlassService 的 `showIdle` 已是"插入即接管 + reconcile 每秒重建"的现成宿主——桌面改为 **service 内
+GlassPresentation（SurfaceView+VrGlRenderer+DeskScene）**，粘性恢复免费获得（START_STICKY/reconcile 原样不动）：
+
+- 入口：`GlassService.sDeskMode=true`（默认）→ 插眼镜直接出桌面；`cmd desk2d/desk3d` 可切回 2D 待机页调试
+- 让位：巨幕 Activity 置 `sPlaying=true` → reconcile 收桌面；退出巨幕桌面自动回来
+- 渲染：`VrGlRenderer` 加 `setScene(DeskScene)` 钩子，m3dof 分支每眼"场景 → 现有 drawEye3d 视频墙"；
+  null 时零回归（巨幕 V1-V3 不受影响）
+- IMU：service 侧 startDeskImu（已授权直启，未授权请求一次；失败=视角固定，§7 兜底成立）
+
+### 9.3 ViewPanel 落地方式（§4 的系统组件选型）
+
+§4 只说 VirtualDisplay+SurfaceTexture。实施用 **Presentation 承载 View 树**（VD 的 display 直接建
+Presentation）：系统负责 View 渲染/density（160dpi 自动正确），免手写 measure/layout/draw 循环。
+交互按 §4 注入路线：射线确认 → UV → `MotionEvent` → decorView.dispatchTouchEvent（按压沿途 ~30Hz MOVE，
+滑条可拖）。亮度不走 WRITE_SETTINGS：直接设桌面 GL Presentation 的窗口 `screenBrightness`（眼镜屏生效，零权限）。
+
+### 9.4 交互补充定案（§5 之外）
+
+- 双击触摸板（<300ms 且位移 <20）= 全源回正（docs/07 §4.6 落地）；设置面板另有「回正」按钮
+- 应用网格翻页 = 触摸板左右滑（dx>45，400ms 去抖），页码右上角指示
+- 组切换渐变：150ms 淡出 → 换纹理 → 200ms 淡入；boot 播完面板整体渐入
+- 手机源（docs/00 §2）双出口：桌面=射线（`PhoneGazeSource` 旋转矢量→ENU→GL 置换→回正记参考）；
+  2D 指针=与手柄同一 mPtrX/mPtrY 管线；确认=音量键（本 App Activity 前台时拦截）/触屏轻点
+
+### 9.5 待设备验收清单（docs/06 §6 标准需眼镜实测）
+
+- [ ] P1：眼镜里看到华为风桌面并播视频（环境球方向/镜像可调 `EnvSphere.UFLIP`；侧板 yaw 号向如反, 两处常量）
+- [ ] P2：射线指哪亮哪（hover×2 描边）+ Dock 点击切组 + 射线只画到命中点 + 光标贴面
+- [ ] C2：设置面板切「手机陀螺仪」→ 手机即激光笔；双指触屏回正；音量键确认（前台）
+- [ ] P3：网格点应用能启动；亮度/音量滑条射线可拖；电量 HUD 实时
+- [ ] P4：插眼镜开机动画一次、跳过有效、组切换/翻页渐变
+- [ ] 回归：巨幕（3DoF/SBS 3D）与待机页（指针/测试页）不受影响

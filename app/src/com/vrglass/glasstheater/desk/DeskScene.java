@@ -28,6 +28,7 @@ import java.util.List;
  */
 public class DeskScene {
     private static final String TAG = "DeskScene";
+    private static volatile boolean sBootPlayed;   // P4: 开机动画进程级只播一次
     /** Dock 五格(P1 贴图定序;P2 点击路由同序) */
     public static final String[] DOCK_ITEMS = {"媒体库", "设置", "投屏", "巨幕", "返回"};
 
@@ -312,8 +313,9 @@ public class DeskScene {
         }
         mLineTex = buildLineTex();
         rebuildGroupTex();
-        // P4: 开机动画(进桌面先播一遍;任意手柄键跳过)
-        if (mBoot == null && mAm != null) {
+        // P4: 开机动画(每次进程开机播一遍;任意手柄键跳过;巨幕退出回桌面不重播)
+        if (mBoot == null && mAm != null && !sBootPlayed) {
+            sBootPlayed = true;
             mBoot = new BootAnimPlayer(mAm);
             mBoot.prepare();
             mBoot.start();

@@ -25,6 +25,15 @@ public class VrGlRenderer {
     private volatile com.vrglass.glasstheater.desk.DeskScene mScene;
     public void setScene(com.vrglass.glasstheater.desk.DeskScene s) { mScene = s; kick(); }
 
+    /* 预览模式(无眼镜自测):整屏单眼渲染, 关闭=原双目半屏(glasses 真实路径) */
+    private volatile boolean mSingleEye;
+    public void setSingleEye(boolean b) { mSingleEye = b; kick(); }
+
+    /* 预览 FOV 覆盖(默认 78=glasses 标定值;preview 视口横纵比不同, 拉宽看全场景) */
+    private volatile float mFovY = -1f;
+    private float fovY() { return mFovY > 0f ? mFovY : FOV_Y; }
+    public void setFovY(float deg) { mFovY = deg; kick(); }
+
     /** 当前视图矩阵 R(G)ᵀ(渲染线程快照;drawEye3d 与桌面场景共用同一相机) */
     private float[] snapshotView() {
         float[] q = new float[4];
@@ -39,10 +48,10 @@ public class VrGlRenderer {
         return q;
     }
 
-    private static void drawSceneEye(com.vrglass.glasstheater.desk.DeskScene s, float[] V,
+    private void drawSceneEye(com.vrglass.glasstheater.desk.DeskScene s, float[] V,
             int vx, int vy, int vpw, int vph) {
         float[] proj = new float[16];
-        Matrix.perspectiveM(proj, 0, FOV_Y, vpw / (float) vph, 0.05f, 200f);
+        Matrix.perspectiveM(proj, 0, fovY(), vpw / (float) vph, 0.05f, 200f);
         s.drawEye(vx, vy, vpw, vph, proj, V);
     }
 
@@ -260,6 +269,16 @@ public class VrGlRenderer {
                  * SBS 3D:左眼取左半幅、右眼取右半幅(uCrop 半窗),宽高比按单眼内容算 */
                 int rL = ((mode == 1) ? -90 : 90) + rotX;
                 int rR = ((mode == 1) ? 90 : -90) + rotX;
+                if (mSingleEye) {
+                    /* 预览模式(无眼镜自测):整屏单眼, 无物理旋转 */
+                    if (mScene != null) {
+                        com.vrglass.glasstheater.desk.DeskScene sc = mScene;
+                        sc.setHeadPose(snapshotQ());
+                        drawSceneEye(sc, snapshotView(), 0, 0, W, H);
+                    }
+                    drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
+                            xform, cx0, cy0, cx1, cy1, 0, 0, W, H, vw2, vh2b, rotX);
+                } else {
                 if (mScene != null) {
                     com.vrglass.glasstheater.desk.DeskScene sc = mScene;
                     sc.setHeadPose(snapshotQ());
@@ -277,6 +296,7 @@ public class VrGlRenderer {
                             xform, cx0, cy0, cx1, cy1, 0, 0, W / 2, H, vw2, vh2b, rL);
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
                             xform, cx0, cy0, cx1, cy1, W / 2, 0, W / 2, H, vw2, vh2b, rR);
+                }
                 }
             } else if (mode == 0) {
                 drawViewport(aPos, uXform, 0, 0, W, H, vw2, vh2b, rotX, mFill, mScale);
@@ -346,7 +366,7 @@ public class VrGlRenderer {
 
         float[] V = rotMatFromQuat(new float[]{-G[0], -G[1], -G[2], G[3]});  // R(G)ᵀ
         float[] proj = new float[16];
-        Matrix.perspectiveM(proj, 0, FOV_Y, vpw / (float) vph, 0.05f, 200f);
+        Matrix.perspectiveM(proj, 0, fovY(), vpw / (float) vph, 0.05f, 200f);
         float[] Rcam = new float[16];
         Matrix.setIdentityM(Rcam, 0);
         Matrix.rotateM(Rcam, 0, rollImg, 0, 0, 1);       // 相机 roll +rollImg(实测:-号会 180° 颠倒)

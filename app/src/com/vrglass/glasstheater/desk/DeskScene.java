@@ -764,10 +764,11 @@ public class DeskScene {
             Canvas c = new Canvas(b);
             int n = DOCK_ITEMS.length;
             float cellW = DockW / (float) n;
+            // 实测(2026-10-08 预览): background_1.png 是白色面板 → 图标/文字用深色
             Paint icon = new Paint(Paint.ANTI_ALIAS_FLAG);
-            icon.setColor(Color.argb(235, 250, 250, 250));
+            icon.setColor(Color.argb(235, 42, 42, 48));
             Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
-            label.setColor(Color.argb(215, 235, 235, 235));
+            label.setColor(Color.argb(200, 60, 60, 66));
             label.setTextSize(40f);
             label.setTextAlign(Paint.Align.CENTER);
             float cy = DockH * 0.40f;
@@ -777,7 +778,7 @@ public class DeskScene {
                 drawGlyph(c, icon, i, cx, cy, s);
                 c.drawText(DOCK_ITEMS[i], cx, DockH - 26f, label);
                 Paint sep = new Paint(Paint.ANTI_ALIAS_FLAG);
-                sep.setColor(Color.argb(50, 255, 255, 255));
+                sep.setColor(Color.argb(70, 40, 40, 46));
                 sep.setStrokeWidth(2f);
                 if (i > 0) c.drawLine(cellW * i, DockH * 0.12f, cellW * i, DockH * 0.82f, sep);
             }

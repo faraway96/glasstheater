@@ -17,6 +17,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.view.Display;
+import android.view.Window;
 import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
@@ -752,118 +753,24 @@ public class GlassService extends Service {
         }
     }
 
-    /** 设置 UI:全部普通 Widget, 射线→MotionEvent 注入驱动(docs/06 §4) */
+    /** 设置 UI:委托 desk/SettingsUi 共享件(service 与无眼镜预览共用) */
     private android.view.View buildSettingsUi(final Presentation pres) {
-        android.content.Context c = pres.getContext();
-        float den = c.getResources().getDisplayMetrics().density;
-        android.widget.LinearLayout root = new android.widget.LinearLayout(c);
-        root.setOrientation(android.widget.LinearLayout.VERTICAL);
-        int pad = (int) (14 * den);
-        root.setPadding(pad, pad, pad, pad);
-        root.setBackgroundColor(0xF2101014);
-
-        android.widget.TextView title = new android.widget.TextView(c);
-        title.setText("设置");
-        title.setTextSize(20);
-        title.setTextColor(0xFFFFFFFF);
-        root.addView(title);
-
-        root.addView(label(c, "亮度(眼镜屏)"));
-        final android.widget.SeekBar bright = new android.widget.SeekBar(c);
-        bright.setMax(100);
-        WindowManager.LayoutParams la = mIdle != null ? mIdle.getWindow().getAttributes() : null;
-        float cur = la != null && la.screenBrightness > 0 ? la.screenBrightness : 0.6f;
-        bright.setProgress((int) (cur * 100f));
-        bright.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(android.widget.SeekBar s,
-                    int p, boolean fromUser) {
-                if (!fromUser || mIdle == null) return;
-                WindowManager.LayoutParams a = mIdle.getWindow().getAttributes();
-                a.screenBrightness = Math.max(0.02f, p / 100f);
-                try { mIdle.getWindow().setAttributes(a); } catch (Throwable ignored) { }
-            }
-            @Override public void onStartTrackingTouch(android.widget.SeekBar s) { }
-            @Override public void onStopTrackingTouch(android.widget.SeekBar s) { }
-        });
-        root.addView(bright);
-
-        root.addView(label(c, "媒体音量"));
-        final android.media.AudioManager am =
-                (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
-        final android.widget.SeekBar vol = new android.widget.SeekBar(c);
-        vol.setMax(am != null ? am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) : 15);
-        vol.setProgress(am != null ? am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) : 0);
-        vol.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(android.widget.SeekBar s,
-                    int p, boolean fromUser) {
-                if (!fromUser || am == null) return;
-                try {
-                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, p, 0);
-                } catch (Throwable ignored) { }
-            }
-            @Override public void onStartTrackingTouch(android.widget.SeekBar s) { }
-            @Override public void onStopTrackingTouch(android.widget.SeekBar s) { }
-        });
-        root.addView(vol);
-
-        root.addView(label(c, "控制源(手动, 不自动降级)"));
-        android.widget.LinearLayout srcRow = new android.widget.LinearLayout(c);
-        srcRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        String[] srcNames = {"倾斜", "触摸板", "手机陀螺仪"};
-        for (int i = 0; i < 3; i++) {
-            final int idx = i;
-            android.widget.Button b = new android.widget.Button(c);
-            b.setText(srcNames[i]);
-            b.setOnClickListener(new android.view.View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    VrController.POINTER_SRC = idx;
-                    syncPhoneGaze();
-                    toast("指针源 → " + (idx == 1 ? "触摸板拖动"
-                            : (idx == 0 ? "倾斜+磁偏航" : "手机陀螺仪")));
-                    if (mDeskScene != null) mDeskScene.invalidateSettings();
-                }
-            });
-            srcRow.addView(b, new android.widget.LinearLayout.LayoutParams(
-                    0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        }
-        root.addView(srcRow);
-
-        android.widget.LinearLayout btnRow = new android.widget.LinearLayout(c);
-        btnRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
-        android.widget.Button rc = new android.widget.Button(c);
-        rc.setText("回正(全源)");
-        rc.setOnClickListener(new android.view.View.OnClickListener() {
-            @Override public void onClick(View v) {
-                VrController.recenter();
-                if (mImu != null) mImu.recenter();
-                if (mPhoneGaze != null) mPhoneGaze.recenter();
-                mEuroX.reset(); mEuroY.reset(); mEuroGX.reset(); mEuroGY.reset();
-                toast("已回正: 视角对齐正前");
-            }
-        });
-        btnRow.addView(rc, new android.widget.LinearLayout.LayoutParams(
-                0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        android.widget.Button info = new android.widget.Button(c);
-        info.setText("电量刷新");
-        info.setOnClickListener(new android.view.View.OnClickListener() {
-            @Override public void onClick(View v) {
-                updateBatteryHud(true);
-            }
-        });
-        btnRow.addView(info, new android.widget.LinearLayout.LayoutParams(
-                0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        root.addView(btnRow);
-        return root;
-    }
-
-    private android.widget.TextView label(android.content.Context c, String s) {
-        android.widget.TextView t = new android.widget.TextView(c);
-        t.setText(s);
-        t.setTextSize(13);
-        t.setTextColor(0xFFCCCCCC);
-        int tp = (int) (6 * c.getResources().getDisplayMetrics().density);
-        t.setPadding(0, tp, 0, tp / 2);
-        return t;
+        return com.vrglass.glasstheater.desk.SettingsUi.build(this,
+                new com.vrglass.glasstheater.desk.SettingsUi.Hooks() {
+                    @Override public Window brightnessWindow() {
+                        return mIdle != null ? mIdle.getWindow() : null;
+                    }
+                    @Override public void onPointerSrc(int idx) {
+                        syncPhoneGaze();
+                        if (mDeskScene != null) mDeskScene.invalidateSettings();
+                    }
+                    @Override public void onRecenterAll() {
+                        com.vrglass.glasstheater.desk.SettingsUi.recenterAll(mImu, mPhoneGaze);
+                        mEuroX.reset(); mEuroY.reset(); mEuroGX.reset(); mEuroGY.reset();
+                    }
+                    @Override public void onRefreshHud() { updateBatteryHud(true); }
+                    @Override public void toast(String s) { GlassService.this.toast(s); }
+                });
     }
 
     /** P3: 电量 HUD 文本(手柄+手机;值变化才重建纹理) */

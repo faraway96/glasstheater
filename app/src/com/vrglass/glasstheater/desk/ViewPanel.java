@@ -137,10 +137,10 @@ public class ViewPanel extends Panel {
         GLES20.glUniform4f(DeskGL.oesUniformTint(), tint[0], tint[1], tint[2], mAlphaMul);
         mQuad.position(0);
         mQuad.put(new float[]{
-                -0.5f, -0.5f, 0f, 0f, 1f,
-                 0.5f, -0.5f, 0f, 1f, 1f,
-                -0.5f,  0.5f, 0f, 0f, 0f,
-                 0.5f,  0.5f, 0f, 1f, 0f}).position(0);
+                -0.5f, -0.5f, 0f, 0f, 0f,
+                 0.5f, -0.5f, 0f, 1f, 0f,
+                -0.5f,  0.5f, 0f, 0f, 1f,
+                 0.5f,  0.5f, 0f, 1f, 1f}).position(0);
         GLES20.glVertexAttribPointer(DeskGL.oesAttribPos(), 3, GLES20.GL_FLOAT, false, 20, mQuad);
         GLES20.glEnableVertexAttribArray(DeskGL.oesAttribPos());
         GLES20.glVertexAttribPointer(DeskGL.oesAttribUV(), 2, GLES20.GL_FLOAT,

@@ -162,3 +162,33 @@ Presentation）：系统负责 View 渲染/density（160dpi 自动正确），�
 - [ ] P3：网格点应用能启动；亮度/音量滑条射线可拖；电量 HUD 实时
 - [ ] P4：插眼镜开机动画一次、跳过有效、组切换/翻页渐变
 - [ ] 回归：巨幕（3DoF/SBS 3D）与待机页（指针/测试页）不受影响
+
+### 9.6 无眼镜预览 harness（2026-10-08 实测补充）
+
+`screencap` + adb 5555 闭环已在无眼镜条件下过完 §6 绝大部分验收（截图记录于 app/build/preview*.png）：
+
+| 验收项 | 结果 |
+|---|---|
+| P1 桌面渲染（环境球/面板/Dock/HUD） | ✓ 单眼平铺正确；Dock 白底深色图标可读（background_1 实为白面板） |
+| View-as-Texture 设置面板 | ✓ Presentation-on-VD 正立渲染（UV 翻转修复后），滑条/按钮齐全 |
+| P2 射线/光标 | ✓ 手机陀螺仪驱动可见；点击路由实测（dock click 日志） |
+| P2 媒体库点播 / 视频墙 | ✓ MediaStore 扫库 → 轮播（texTs≠0, videoWH=2304x480） |
+| P4 开机动画/渐变 | 代码路径同渲染管线，预览已覆盖渲染段 |
+| **双目 SBS-B 生产路径** | ✓ `am start --es mono 0` → 左右半视口 ±90°、双目同姿一致（= 眼镜屏实际画面） |
+
+用法：
+```
+su -c 'setprop service.adb.tcp.port 5555; stop adbd; start adbd'
+adb connect 127.0.0.1:5555   # 预推本机 adbkey.pub 到 /data/misc/adb/adb_keys 免确认
+adb shell pm grant com.vrglass.glasstheater android.permission.READ_MEDIA_VIDEO
+su -c 'am start -n com.vrglass.glasstheater/.DeskPreviewActivity'           # 单眼平铺
+su -c 'am start -n ... --es mono 0'                                          # 双目 SBS-B
+adb shell screencap -p /data/local/tmp/p.png && adb pull ...
+```
+预览专用改动（不影响眼镜路径）：`VrGlRenderer.setSingleEye/setFovY`（默认关/默认 78°）；
+`DeskPreviewActivity`（manifest 已注册, exported=false）；交互=音量键/点屏确认、双指回正。
+实测修复：DeskMedia 并发 attach 导致 setVideoSurfaceTexture -22 → 全部收敛主线程；
+ViewPanel OES 上下颠倒 → quad UV v 翻转；Dock 图标白底不可见 → 深色。本机注意：
+screencap 在多显示设备须落盘再 pull（stdout 混入警告文本），桌面插拔事件勿与预览混跑
+（误触旧版 DeskActivity 的「创建虚拟屏」会拉起 V2.5 流程）。
+

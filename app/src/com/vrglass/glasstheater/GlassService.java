@@ -192,7 +192,7 @@ public class GlassService extends Service {
         float rollDeg = t[1] * sx;     // 右倾+
         float yawDeg = t[2] * sx;      // 磁航向(相对回正, ±180)
         long nowMs = android.os.SystemClock.uptimeMillis();
-        float rawFx = S / 2f + yawDeg * PTR_K;        // 磁偏航 → 左右跟手
+        float rawFx = S / 2f + rollDeg * PTR_K;       // 右倾 → 右移(回退: 磁航向对角退化, 滚转横向稳定)
         float rawFy = S / 2f - pitchDeg * PTR_K;      // 俯仰 → 上下
         mPtrFx = clampf(mEuroX.filter(rawFx, nowMs), 120, S - 120);   // One Euro: 静稳+动态跟手
         mPtrFy = clampf(mEuroY.filter(rawFy, nowMs), 120, S - 120);

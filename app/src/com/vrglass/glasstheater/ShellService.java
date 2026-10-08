@@ -63,6 +63,25 @@ public class ShellService extends IShellService.Stub {
         }
     }
 
+    /** MANAGE_USB(shell) -> IUsbManager.grantDevicePermission; throws back on fail */
+    @Override public void grantGlassUsb(android.hardware.usb.UsbDevice dev, int uid) {
+        try {
+            if (dev == null) throw new IllegalArgumentException("dev null");
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            Object usb = sm.getMethod("getService", String.class).invoke(null, "usb");
+            if (usb == null) throw new IllegalStateException("usb service null");
+            Class<?> iusb = Class.forName("android.hardware.usb.IUsbManager");
+            java.lang.reflect.Method gm = iusb.getMethod("grantDevicePermission",
+                    android.hardware.usb.UsbDevice.class, int.class);
+            gm.invoke(usb, dev, uid);
+            android.util.Log.i("ShellService",
+                    "grantGlassUsb uid=" + uid + " dev=" + dev.getDeviceName());
+        } catch (Throwable t) {
+            android.util.Log.w("ShellService", "grantGlassUsb fail: " + t);
+            throw new RuntimeException(t);
+        }
+    }
+
     @Override public void destroyDisplay() {
         if (mDesk != null) { try { mDesk.release(); } catch (Exception ignored) { } mDesk = null; }
     }

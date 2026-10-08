@@ -830,6 +830,17 @@ public class GlassService extends Service {
         UsbDevice d = ImuReader.findDevice(um);
         if (d == null) return;
         if (!um.hasPermission(d)) {
+            try {   // Shizuku 静默授权优先(shell uid 持 MANAGE_USB, 2026-10-08 实测)
+                IShellService sh = PermShellHolder.user();
+                if (sh == null) PermShellHolder.bindUserService(this, null);
+                sh = PermShellHolder.user();
+                if (sh != null) {
+                    sh.grantGlassUsb(d, android.os.Process.myUid());
+                    android.util.Log.i("GlassService", "IMU 权限: Shizuku 静默授权");
+                }
+            } catch (Throwable t) {
+                android.util.Log.w("GlassService", "IMU 静默授权失败, 走弹窗: " + t);
+            }
             try {
                 Intent pi = new Intent("com.vrglass.glasstheater.GLASS_IMU_PERM")
                         .setPackage(getPackageName());

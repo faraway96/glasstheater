@@ -25,6 +25,11 @@ public interface IShellService extends android.os.IInterface {
     /** 销毁受信任虚拟屏 */
     void destroyDisplay() throws android.os.RemoteException;
 
+    /** Silent USB grant: MANAGE_USB via shell uid (Shizuku). dev comes from the
+     *  caller (enumeration needs no permission); uid = caller app uid. */
+    void grantGlassUsb(android.hardware.usb.UsbDevice dev, int uid)
+            throws android.os.RemoteException;
+
     abstract class Stub extends android.os.Binder implements IShellService {
         private static final String DESC = "com.vrglass.glasstheater.IShellService";
 
@@ -84,6 +89,15 @@ public interface IShellService extends android.os.IInterface {
                     reply.writeNoException();
                     return true;
                 }
+                case 7: { // grantGlassUsb
+                    data.enforceInterface(DESC);
+                    android.hardware.usb.UsbDevice _d =
+                            android.hardware.usb.UsbDevice.CREATOR.createFromParcel(data);
+                    int _uid = data.readInt();
+                    this.grantGlassUsb(_d, _uid);
+                    reply.writeNoException();
+                    return true;
+                }
             }
             return super.onTransact(code, data, reply, flags);
         }
@@ -96,6 +110,20 @@ public interface IShellService extends android.os.IInterface {
             @Override public android.os.IBinder asBinder() { return mRemote; }
 
             public String getInterfaceDescriptor() { return DESC; }
+
+            @Override public void grantGlassUsb(android.hardware.usb.UsbDevice dev,
+                    int uid) throws android.os.RemoteException {
+                android.os.Parcel d = android.os.Parcel.obtain();
+                android.os.Parcel r = android.os.Parcel.obtain();
+                try {
+                    d.writeInterfaceToken(DESC);
+                    dev.writeToParcel(d, 0);
+                    d.writeInt(uid);
+                    boolean ok = mRemote.transact(7, d, r, 0);
+                    if (!ok) throw new android.os.RemoteException("grantGlassUsb failed");
+                    r.readException();
+                } finally { r.recycle(); d.recycle(); }
+            }
 
             @Override public String exec(String cmd) throws android.os.RemoteException {
                 android.os.Parcel d = android.os.Parcel.obtain();

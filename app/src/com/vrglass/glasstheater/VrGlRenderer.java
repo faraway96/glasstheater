@@ -297,9 +297,9 @@ public class VrGlRenderer {
                     sc.setBootRoll(rL);
                     sc.setHeadPose(snapshotQ());
                     float[] V = snapshotView();
-                    drawSceneEye(sc, V, 0, 0, W / 2, H, 0);      // 实测: 场景与视频 quad 不同, 不需要半屏 roll 补偿
+                    drawSceneEye(sc, V, 0, 0, W / 2, H, rL);     // 场景与 boot/视频墙同规则: 每眼 rL/rR(boot 实测正立佐证)
                     sc.setBootRoll(rR);
-                    drawSceneEye(sc, V, W / 2, 0, W / 2, H, 0);
+                    drawSceneEye(sc, V, W / 2, 0, W / 2, H, rR);
                 }
                 if (mSbs3d) {
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,

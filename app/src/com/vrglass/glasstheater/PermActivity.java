@@ -190,6 +190,20 @@ public class PermActivity extends Activity {
             case "usb": {
                 UsbDevice d = findGlassUsb();
                 if (d == null) { toast("眼镜未插入"); break; }
+                if (!mUsb.hasPermission(d)) {
+                    IShellService sh = PermShellHolder.user();
+                    if (sh == null) PermShellHolder.bindUserService(this, null);
+                    if (sh != null) {
+                        try {
+                            sh.grantGlassUsb(d, android.os.Process.myUid());
+                            toast("已静默授权(Shizuku)");
+                            refresh();
+                            break;
+                        } catch (Throwable t) {
+                            android.util.Log.w("PermActivity", "silent grant: " + t);
+                        }
+                    }
+                }
                 PendingIntent pi = PendingIntent.getBroadcast(this, REQ_USB,
                         new Intent(ACT_USB_PERM).setPackage(getPackageName()),
                         PendingIntent.FLAG_MUTABLE);

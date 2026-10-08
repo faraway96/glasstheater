@@ -17,6 +17,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.view.Display;
+import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -31,6 +32,8 @@ import java.util.Locale;
 public class GlassService extends Service {
     public static volatile boolean sPlaying = false;  // 播放器接管期间为 true
     private static final String CH = "glass";
+    /** 平台定稿(docs/00 §0/§3): 插眼镜默认 3D 桌面(docs/06);false=回退 2D 待机页(调试用, cmd desk2d/desk3d 切) */
+    public static volatile boolean sDeskMode = true;
 
     private DisplayManager mDm;
     private Presentation mIdle;
@@ -96,6 +99,8 @@ public class GlassService extends Service {
 
     private StandbyView mStandby;
     private TestPadView mTestPad;
+    private com.vrglass.glasstheater.desk.DeskMedia mDeskMedia;
+    private ImuReader mImu;
     private boolean mTestMode;
     private boolean mWantTest;   /* 粘性: showIdle 重建视图时保留测试模式 */
     /** 待机页是否为 VrController 的启动者(hideIdle 时只停自己启的,防误杀播放页连接) */
@@ -428,6 +433,8 @@ public class GlassService extends Service {
             android.util.Log.i("GlassService", "外部命令: " + cmd);
             if ("test".equals(cmd)) enterTest();
             else if ("standby".equals(cmd)) exitTest();
+            else if ("desk3d".equals(cmd)) { sDeskMode = true; hideIdle(); }   // reconcile 下一秒重建
+            else if ("desk2d".equals(cmd)) { sDeskMode = false; hideIdle(); }
             else if ("calon".equals(cmd)) { VrController.CAL_LOG = true; toast("标定日志: 开"); }
             else if ("caloff".equals(cmd)) { VrController.CAL_LOG = false; toast("标定日志: 关"); }
             else if ("rawon".equals(cmd)) { VrController.LOG_RAW = true; toast("原始帧日志: 开"); }
@@ -448,6 +455,14 @@ public class GlassService extends Service {
     }
 
     private void showIdle(Display glass) {
+        if (sDeskMode) {
+            try {
+                showDesk(glass);
+                return;
+            } catch (Throwable t) {
+                android.util.Log.e("GlassService", "showDesk 失败, 本轮回退 2D 待机页", t);
+            }
+        }
         try {
             Presentation p = new Presentation(this, glass);
             FrameLayout root = new FrameLayout(this);
@@ -487,6 +502,74 @@ public class GlassService extends Service {
         }
     }
 
+    /** 3D 桌面上屏(docs/06 P1):GlassPresentation + DeskScene + 视频墙轮播 + IMU 视角 */
+    private void showDesk(Display glass) {
+        if (mDeskMedia == null) {
+            mDeskMedia = new com.vrglass.glasstheater.desk.DeskMedia(this,
+                    new com.vrglass.glasstheater.desk.DeskMedia.Host() {
+                        @Override public void onVideoSize(int w, int h) {
+                            if (mIdle instanceof GlassPresentation) {
+                                ((GlassPresentation) mIdle).setVideoSize(w, h);
+                            }
+                        }
+                    });
+        }
+        GlassPresentation p = new GlassPresentation(this, glass,
+                new GlassPresentation.SurfaceCb() {
+                    @Override public void onGlassSurface(Surface s) {
+                        if (mDeskMedia == null) return;
+                        if (s != null) mDeskMedia.attach(s); else mDeskMedia.detach();
+                    }
+                });
+        p.setScene(new com.vrglass.glasstheater.desk.DeskScene(this));
+        p.set3dof(true);
+        p.show();
+        mIdle = p;
+        mTestMode = false;
+        mVrOwned = true;
+        VrController.start(this, mVrListener);   // 手柄 P1 先连上(P2 桌面输入用), 电量数据同步取
+        startDeskImu();
+        android.util.Log.i("GlassService", "3D 桌面上屏 display=" + glass.getDisplayId());
+    }
+
+    /** 桌面 3DoF 视角:IMU 已授权直启;未授权请求一次(拒绝/失败=视角固定, docs/06 §7 兜底) */
+    private void startDeskImu() {
+        if (mImu != null) return;
+        UsbManager um = (UsbManager) getSystemService(USB_SERVICE);
+        UsbDevice d = ImuReader.findDevice(um);
+        if (d == null) return;
+        if (!um.hasPermission(d)) {
+            try {
+                Intent pi = new Intent("com.vrglass.glasstheater.GLASS_IMU_PERM")
+                        .setPackage(getPackageName());
+                um.requestPermission(d, android.app.PendingIntent.getBroadcast(
+                        this, 0, pi, android.app.PendingIntent.FLAG_MUTABLE));
+                android.util.Log.i("GlassService", "IMU 权限请求已发(拒绝则桌面视角固定)");
+            } catch (Throwable t) {
+                android.util.Log.w("GlassService", "IMU 权限请求失败 " + t);
+            }
+            return;
+        }
+        ImuReader r = new ImuReader();
+        r.setPoseSink(new ImuReader.PoseSink() {
+            @Override public void onPose(float x, float y, float z, float w) {
+                if (mIdle instanceof GlassPresentation) {
+                    ((GlassPresentation) mIdle).setPose(x, y, z, w);
+                }
+            }
+        });
+        r.start(um, d);
+        mImu = r;
+        android.util.Log.i("GlassService", "桌面 IMU 已启动(3DoF 视角)");
+    }
+
+    private void stopDeskImu() {
+        if (mImu != null) {
+            try { mImu.stop(); } catch (Throwable ignored) { }
+            mImu = null;
+        }
+    }
+
     private void hideIdle() {
         if (mIdle != null) {
             try { mIdle.dismiss(); } catch (Throwable ignored) { }
@@ -494,6 +577,8 @@ public class GlassService extends Service {
             mStandby = null;
             mTestPad = null;
             mTestMode = false;
+            if (mDeskMedia != null) mDeskMedia.detach();
+            stopDeskImu();
             if (mVrOwned) {
                 mVrOwned = false;
                 // 播放页接管期间(sPlaying)连接归播放页管,不停

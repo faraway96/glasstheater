@@ -74,7 +74,15 @@ public class GlassPresentation extends Presentation {
         if (m3dofOn) mGl.set3dof(true);
         if (mSbs3dOn) mGl.setSbs3d(true);
         if (mVideoW > 0) mGl.setVideoSize(mVideoW, mVideoH);
+        if (mDeskScene != null) mGl.setScene(mDeskScene);
     }
+
+    /** 3D 桌面场景挂载(重建 GL 后仍生效;null=纯巨幕) */
+    public void setScene(com.vrglass.glasstheater.desk.DeskScene s) {
+        mDeskScene = s;
+        if (mGl != null) mGl.setScene(s);
+    }
+    private volatile com.vrglass.glasstheater.desk.DeskScene mDeskScene;
 
     /** GL 渲染器的输入面(1280x720):外部内容源(虚拟屏桌面)可直接挂上 */
     public Surface glInputSurface() { return mGlInput; }

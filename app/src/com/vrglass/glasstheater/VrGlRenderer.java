@@ -20,6 +20,25 @@ import java.nio.FloatBuffer;
 public class VrGlRenderer {
     public interface Host { void onInputSurface(Surface s); }
 
+    /* ---- 3D 桌面场景钩子(docs/06 §1):null=纯巨幕(原行为, 零回归);
+     *   非 null 且 3DoF 开 → 每眼先画场景(环境球+面板), 再走 drawEye3d 画视频墙 ---- */
+    private volatile com.vrglass.glasstheater.desk.DeskScene mScene;
+    public void setScene(com.vrglass.glasstheater.desk.DeskScene s) { mScene = s; kick(); }
+
+    /** 当前视图矩阵 R(G)ᵀ(渲染线程快照;drawEye3d 与桌面场景共用同一相机) */
+    private float[] snapshotView() {
+        float[] q = new float[4];
+        synchronized (mPoseLock) { System.arraycopy(mQ, 0, q, 0, 4); }
+        return rotMatFromQuat(new float[]{-q[0], -q[1], -q[2], q[3]});
+    }
+
+    private static void drawSceneEye(com.vrglass.glasstheater.desk.DeskScene s, float[] V,
+            int vx, int vy, int vpw, int vph) {
+        float[] proj = new float[16];
+        Matrix.perspectiveM(proj, 0, FOV_Y, vpw / (float) vph, 0.05f, 200f);
+        s.drawEye(vx, vy, vpw, vph, proj, V);
+    }
+
     private volatile Thread mThread;
     private volatile boolean mRunning;
     private volatile Surface mPendingOut;
@@ -234,6 +253,12 @@ public class VrGlRenderer {
                  * SBS 3D:左眼取左半幅、右眼取右半幅(uCrop 半窗),宽高比按单眼内容算 */
                 int rL = ((mode == 1) ? -90 : 90) + rotX;
                 int rR = ((mode == 1) ? 90 : -90) + rotX;
+                if (mScene != null) {
+                    com.vrglass.glasstheater.desk.DeskScene sc = mScene;
+                    float[] V = snapshotView();
+                    drawSceneEye(sc, V, 0, 0, W / 2, H);
+                    drawSceneEye(sc, V, W / 2, 0, W / 2, H);
+                }
                 if (mSbs3d) {
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
                             xform, cx0, cy0, midX, cy1, 0, 0, W / 2, H, eyeW, vh2b, rL);

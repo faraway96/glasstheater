@@ -58,6 +58,9 @@ public class GlassService extends Service {
                 if (mIdle != null && !mTestMode) {
                     updateStandbyInfo();   // 每秒刷时钟/状态行
                 }
+                if (mDeskScene != null) {
+                    updateBatteryHud(false);   // P3: 电量 HUD(值变化才重建纹理)
+                }
                 if (mIdle != null) {       // V3 诊断:定位指针不显示问题
                     long dN = mPoseN - mPoseNLast;
                     mPoseNLast = mPoseN;
@@ -652,8 +655,26 @@ public class GlassService extends Service {
                                     mEuroGY.reset();
                                 }
                             }
+                            @Override public void onLaunchApp(String pkg) {   // P3: 应用网格
+                                try {
+                                    Intent i = getPackageManager()
+                                            .getLaunchIntentForPackage(pkg);
+                                    if (i != null) {
+                                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                        startActivity(i);
+                                    }
+                                } catch (Throwable t) {
+                                    android.util.Log.w("GlassService", "启动应用失败 " + pkg + " " + t);
+                                }
+                            }
+                            @Override public void onViewPanelReady(          // P3: 设置 VD 就绪
+                                    com.vrglass.glasstheater.desk.ViewPanel vp,
+                                    android.view.Display d, int w, int h) {
+                                showSettingsPanel(vp, d);
+                            }
                         });
         mDeskScene = scene;
+        loadAppsInto(scene);
         GlassPresentation p = new GlassPresentation(this, glass,
                 new GlassPresentation.SurfaceCb() {
                     @Override public void onGlassSurface(Surface s) {
@@ -671,6 +692,195 @@ public class GlassService extends Service {
         startDeskImu();
         syncPhoneGaze();   // C2: 源=2 时手机陀螺仪射线接管(docs/00 §2)
         android.util.Log.i("GlassService", "3D 桌面上屏 display=" + glass.getDisplayId());
+    }
+
+    /* ---- P3: 应用网格数据 + 设置 ViewPanel + 电量 HUD ---- */
+
+    private android.app.Presentation mVpPres;      // 设置面板 Presentation(VD 上)
+    private int mLastHandleBatt = -2, mLastPhoneBatt = -2;
+
+    /** 启动器应用(按名排序, 跳过自己, 前 8 个) → 场景网格 */
+    private void loadAppsInto(com.vrglass.glasstheater.desk.DeskScene scene) {
+        try {
+            android.content.pm.PackageManager pm = getPackageManager();
+            Intent li = new Intent(Intent.ACTION_MAIN);
+            li.addCategory(Intent.CATEGORY_LAUNCHER);
+            java.util.List<android.content.pm.ResolveInfo> rl =
+                    pm.queryIntentActivities(li, 0);
+            java.util.ArrayList<String> names = new java.util.ArrayList<String>();
+            java.util.ArrayList<String> pkgs = new java.util.ArrayList<String>();
+            java.util.Collections.sort(rl, new java.util.Comparator<android.content.pm.ResolveInfo>() {
+                @Override public int compare(android.content.pm.ResolveInfo a,
+                        android.content.pm.ResolveInfo b) {
+                    String an = a.loadLabel(getPackageManager()) == null ? ""
+                            : a.loadLabel(getPackageManager()).toString();
+                    String bn = b.loadLabel(getPackageManager()) == null ? ""
+                            : b.loadLabel(getPackageManager()).toString();
+                    return an.compareToIgnoreCase(bn);
+                }
+            });
+            for (android.content.pm.ResolveInfo r : rl) {
+                String pkg = r.activityInfo != null ? r.activityInfo.packageName : null;
+                if (pkg == null || getPackageName().equals(pkg)) continue;
+                CharSequence lb = r.loadLabel(pm);
+                names.add(lb != null ? lb.toString() : pkg);
+                pkgs.add(pkg);
+                if (pkgs.size() >= 8) break;   // docs/06 §6 验收: 能启动手机应用(一页 2×4)
+            }
+            scene.setApps(names.toArray(new String[0]), pkgs.toArray(new String[0]));
+        } catch (Throwable t) {
+            android.util.Log.w("GlassService", "应用扫描失败 " + t);
+        }
+    }
+
+    /** P3: 设置 ViewPanel — Presentation 承载普通 View(亮度/音量滑条 + 控制源 + 回正) */
+    private void showSettingsPanel(final com.vrglass.glasstheater.desk.ViewPanel vp,
+            android.view.Display d) {
+        try {
+            if (mVpPres != null) { try { mVpPres.dismiss(); } catch (Throwable ignored) { } }
+            mVpPres = new Presentation(this, d) {
+                @Override protected void onCreate(android.os.Bundle b) {
+                    super.onCreate(b);
+                    setContentView(buildSettingsUi(this));
+                }
+            };
+            mVpPres.show();
+            vp.setDecor(mVpPres.getWindow().getDecorView());
+            android.util.Log.i("GlassService", "设置 ViewPanel 上屏 display=" + d.getDisplayId());
+        } catch (Throwable t) {
+            android.util.Log.w("GlassService", "设置 ViewPanel 失败 " + t);
+        }
+    }
+
+    /** 设置 UI:全部普通 Widget, 射线→MotionEvent 注入驱动(docs/06 §4) */
+    private android.view.View buildSettingsUi(final Presentation pres) {
+        android.content.Context c = pres.getContext();
+        float den = c.getResources().getDisplayMetrics().density;
+        android.widget.LinearLayout root = new android.widget.LinearLayout(c);
+        root.setOrientation(android.widget.LinearLayout.VERTICAL);
+        int pad = (int) (14 * den);
+        root.setPadding(pad, pad, pad, pad);
+        root.setBackgroundColor(0xF2101014);
+
+        android.widget.TextView title = new android.widget.TextView(c);
+        title.setText("设置");
+        title.setTextSize(20);
+        title.setTextColor(0xFFFFFFFF);
+        root.addView(title);
+
+        root.addView(label(c, "亮度(眼镜屏)"));
+        final android.widget.SeekBar bright = new android.widget.SeekBar(c);
+        bright.setMax(100);
+        WindowManager.LayoutParams la = mIdle != null ? mIdle.getWindow().getAttributes() : null;
+        float cur = la != null && la.screenBrightness > 0 ? la.screenBrightness : 0.6f;
+        bright.setProgress((int) (cur * 100f));
+        bright.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar s,
+                    int p, boolean fromUser) {
+                if (!fromUser || mIdle == null) return;
+                WindowManager.LayoutParams a = mIdle.getWindow().getAttributes();
+                a.screenBrightness = Math.max(0.02f, p / 100f);
+                try { mIdle.getWindow().setAttributes(a); } catch (Throwable ignored) { }
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar s) { }
+            @Override public void onStopTrackingTouch(android.widget.SeekBar s) { }
+        });
+        root.addView(bright);
+
+        root.addView(label(c, "媒体音量"));
+        final android.media.AudioManager am =
+                (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+        final android.widget.SeekBar vol = new android.widget.SeekBar(c);
+        vol.setMax(am != null ? am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) : 15);
+        vol.setProgress(am != null ? am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) : 0);
+        vol.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar s,
+                    int p, boolean fromUser) {
+                if (!fromUser || am == null) return;
+                try {
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, p, 0);
+                } catch (Throwable ignored) { }
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar s) { }
+            @Override public void onStopTrackingTouch(android.widget.SeekBar s) { }
+        });
+        root.addView(vol);
+
+        root.addView(label(c, "控制源(手动, 不自动降级)"));
+        android.widget.LinearLayout srcRow = new android.widget.LinearLayout(c);
+        srcRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        String[] srcNames = {"倾斜", "触摸板", "手机陀螺仪"};
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            android.widget.Button b = new android.widget.Button(c);
+            b.setText(srcNames[i]);
+            b.setOnClickListener(new android.view.View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    VrController.POINTER_SRC = idx;
+                    syncPhoneGaze();
+                    toast("指针源 → " + (idx == 1 ? "触摸板拖动"
+                            : (idx == 0 ? "倾斜+磁偏航" : "手机陀螺仪")));
+                    if (mDeskScene != null) mDeskScene.invalidateSettings();
+                }
+            });
+            srcRow.addView(b, new android.widget.LinearLayout.LayoutParams(
+                    0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        root.addView(srcRow);
+
+        android.widget.LinearLayout btnRow = new android.widget.LinearLayout(c);
+        btnRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+        android.widget.Button rc = new android.widget.Button(c);
+        rc.setText("回正(全源)");
+        rc.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override public void onClick(View v) {
+                VrController.recenter();
+                if (mImu != null) mImu.recenter();
+                if (mPhoneGaze != null) mPhoneGaze.recenter();
+                mEuroX.reset(); mEuroY.reset(); mEuroGX.reset(); mEuroGY.reset();
+                toast("已回正: 视角对齐正前");
+            }
+        });
+        btnRow.addView(rc, new android.widget.LinearLayout.LayoutParams(
+                0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        android.widget.Button info = new android.widget.Button(c);
+        info.setText("电量刷新");
+        info.setOnClickListener(new android.view.View.OnClickListener() {
+            @Override public void onClick(View v) {
+                updateBatteryHud(true);
+            }
+        });
+        btnRow.addView(info, new android.widget.LinearLayout.LayoutParams(
+                0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(btnRow);
+        return root;
+    }
+
+    private android.widget.TextView label(android.content.Context c, String s) {
+        android.widget.TextView t = new android.widget.TextView(c);
+        t.setText(s);
+        t.setTextSize(13);
+        t.setTextColor(0xFFCCCCCC);
+        int tp = (int) (6 * c.getResources().getDisplayMetrics().density);
+        t.setPadding(0, tp, 0, tp / 2);
+        return t;
+    }
+
+    /** P3: 电量 HUD 文本(手柄+手机;值变化才重建纹理) */
+    private void updateBatteryHud(boolean force) {
+        if (mDeskScene == null) return;
+        int hb = VrController.getBattery();
+        int pb;
+        try {
+            android.os.BatteryManager bm =
+                    (android.os.BatteryManager) getSystemService(BATTERY_SERVICE);
+            pb = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        } catch (Throwable t) { pb = -1; }
+        if (!force && hb == mLastHandleBatt && pb == mLastPhoneBatt) return;
+        mLastHandleBatt = hb;
+        mLastPhoneBatt = pb;
+        mDeskScene.setBatteryHud("🎮 " + (hb >= 0 ? hb + "%" : "--")
+                + "    📱 " + (pb >= 0 ? pb + "%" : "--"));
     }
 
     /** 桌面 3DoF 视角:IMU 已授权直启;未授权请求一次(拒绝/失败=视角固定, docs/06 §7 兜底) */
@@ -718,10 +928,17 @@ public class GlassService extends Service {
             mStandby = null;
             mTestPad = null;
             mTestMode = false;
-            mDeskScene = null;
             if (mDeskMedia != null) mDeskMedia.detach();
             stopDeskImu();
             syncPhoneGaze();   // C2: 下屏后手机源一并停
+            if (mVpPres != null) {
+                try { mVpPres.dismiss(); } catch (Throwable ignored) { }
+                mVpPres = null;
+            }
+            if (mDeskScene != null) {
+                try { mDeskScene.releaseGl(); } catch (Throwable ignored) { }
+                mDeskScene = null;
+            }
             if (mVrOwned) {
                 mVrOwned = false;
                 // 播放页接管期间(sPlaying)连接归播放页管,不停

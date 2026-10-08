@@ -21,10 +21,11 @@ public class Panel {
     private volatile int mState = NORMAL;
 
     private volatile int mTex;       // 主纹理(0=未就绪)
+    private volatile boolean mOes;   // OES 模式(ViewPanel 子类)
     private volatile float mAspect = 1f;   // 纹理宽高比(装载后校准)
     /** 实际绘制宽/高(米, 按纹理纵横比校准;rayHit 与 UV 映射以此为几何) */
     private volatile float mDrawW, mDrawH;
-    private final float[] mModel = new float[16];
+    protected final float[] mModel = new float[16];   // draw 后 = 最终 MVP(子类读)
     private final float[] mMVP = new float[16];
     private static final float[] sTintN = {0.85f, 0.85f, 0.85f, 0.92f};  // 常态:微暗底
     private static final float[] sTintH = {1.7f, 1.7f, 1.7f, 1.0f};      // hover:白描边×2 观感
@@ -42,14 +43,29 @@ public class Panel {
 
     /** GL 线程装载纹理(同时校准实际绘制尺寸) */
     public void setTexture(int tex, int texW, int texH) {
+        mOes = false;
         mTex = tex;
         if (tex > 0 && texH > 0) mAspect = texW / (float) texH;
+        calibrateDraw();
+    }
+
+    /** OES 模式(ViewPanel):纹理是 EXTERNAL_OES, updateTexImage 后流内容随宽高比固定 */
+    public void setOesMode(int texW, int texH) {
+        mOes = true;
+        mTex = 1;   // 占位非 0, 真纹理 id 在 ViewPanel 内部自持
+        if (texW > 0 && texH > 0) mAspect = texW / (float) texH;
+        calibrateDraw();
+    }
+
+    private void calibrateDraw() {
         float ww = w, hh = h;
         if (mAspect > 0) ww = h * mAspect;          // 以 h 为准, 宽按纹理比(不拉伸)
         if (ww > w * 1.35f) { ww = w; hh = w / mAspect; }   // 超宽则以 w 为准
         mDrawW = ww;
         mDrawH = hh;
     }
+
+    public boolean isOes() { return mOes; }
 
     public int getTexture() { return mTex; }
     public void setState(int s) { mState = s; }
@@ -98,24 +114,31 @@ public class Panel {
     public float drawW() { return mDrawW; }
     public float drawH() { return mDrawH; }
 
+    /** 模型→MVP(子类 OES 绘制复用);最终矩阵在 mModel */
+    protected void computeMvp(float[] proj, float[] view) {
+        Matrix.setIdentityM(mModel, 0);
+        Matrix.translateM(mModel, 0, x, y, z);
+        Matrix.rotateM(mModel, 0, yawDeg, 0, 1, 0);
+        Matrix.rotateM(mModel, 0, pitchDeg, 1, 0, 0);
+        Matrix.scaleM(mModel, 0, mDrawW, mDrawH, 1);
+        Matrix.multiplyMM(mMVP, 0, view, 0, mModel, 0);
+        Matrix.multiplyMM(mModel, 0, proj, 0, mMVP, 0);
+    }
+
+    protected float[] tintOf() {
+        return mState == NORMAL ? sTintN : sTintH;
+    }
+
     /**
      * 单眼绘制(proj 与 V 由 DeskScene 每眼一次构建)。
      * 几何 = setTexture 校准的 mDrawW/mDrawH(与 rayHit 一致)。
      */
     public void draw(int vpX, int vpY, int vpW, int vpH, float[] proj, float[] view) {
         int tex = mTex;
-        if (tex == 0) return;
+        if (tex == 0 || mOes) return;   // OES 由子类 ViewPanel 自绘
         int prog = DeskGL.program();
         if (prog == 0) return;
-        float ww = mDrawW, hh = mDrawH;
-
-        Matrix.setIdentityM(mModel, 0);
-        Matrix.translateM(mModel, 0, x, y, z);
-        Matrix.rotateM(mModel, 0, yawDeg, 0, 1, 0);
-        Matrix.rotateM(mModel, 0, pitchDeg, 1, 0, 0);
-        Matrix.scaleM(mModel, 0, ww, hh, 1);
-        Matrix.multiplyMM(mMVP, 0, view, 0, mModel, 0);
-        Matrix.multiplyMM(mModel, 0, proj, 0, mMVP, 0);
+        computeMvp(proj, view);
 
         GLES20.glViewport(vpX, vpY, vpW, vpH);
         GLES20.glUseProgram(prog);
@@ -123,7 +146,7 @@ public class Panel {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
         GLES20.glUniform1i(DeskGL.uniformTex(), 0);
         GLES20.glUniformMatrix4fv(DeskGL.uniformMVP(), 1, false, mModel, 0);
-        float[] tint = mState == NORMAL ? sTintN : sTintH;
+        float[] tint = tintOf();
         GLES20.glUniform4f(DeskGL.uniformTint(), tint[0], tint[1], tint[2],
                 mState == ACTIVE ? 1f : tint[3]);
         FloatBuffer fb = DeskGL.unitQuad();

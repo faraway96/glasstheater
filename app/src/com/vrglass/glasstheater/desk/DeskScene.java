@@ -40,15 +40,20 @@ public class DeskScene {
         void onPlayMedia(int libIndex);      // 媒体库行点击
         void onPointerSrcCycle();            // 设置「控制源」行点击
         void onPhoneRecenter();              // C2: 「回正」行点击(手机源记参考)
+        void onLaunchApp(String pkg);        // P3: 应用网格点击
+        void onViewPanelReady(ViewPanel vp, android.view.Display d, int w, int h);  // P3: 设置 VD 就绪
     }
 
     private final EnvSphere mEnv = new EnvSphere();
     private final List<Panel> mPanels = new ArrayList<Panel>();
+    private final Context mCtx;
     private final AssetManager mAm;
     private final Host mHost;
     private volatile boolean mLoaded;
 
-    private Panel mDock, mLeft, mRight;
+    private Panel mDock, mLeft;
+    private ViewPanel mViewPanel;                      // P3: 右面板=设置 ViewPanel
+    private Panel mHud;                                // P3: 电量 HUD(无深度小面板)
     private volatile int mGroup = G_HOME;
 
     /* ---- 输入状态(service 写 / GL 读, mInputLock 保护) ---- */
@@ -68,11 +73,19 @@ public class DeskScene {
     private long mPendingSince;
     private long mActiveUntil;
 
-    /* ---- 组纹理(预构建) ---- */
-    private final int[] mTexL = new int[4], mTexR = new int[4];
+    /* ---- 组纹理(预构建;P3 起右面板为 ViewPanel, 组纹理仅左面板) ---- */
+    private final int[] mTexL = new int[4];
     private volatile boolean mRelibPending;            // 媒体库到位重建
     private volatile boolean mResetPending;            // 设置面板重绘(控制源轮换)
     private String[] mLibTitles;
+    /* ---- P3: 应用网格 + 电量 HUD ---- */
+    private String[] mAppNames, mAppPkgs;
+    private android.graphics.Bitmap[] mAppIcons;
+    private volatile boolean mAppsPending;             // 图标线程装载完成 → 重建 HOME 左
+    private volatile String mHudText = "…";
+    private volatile boolean mHudPending;
+    private boolean mVpPressed;                        // ViewPanel 触控按压中
+    private long mLastVpMoveMs;
 
     /* ---- 光标/射线资源 ---- */
     private int mGazeTex, mLineTex;
@@ -84,6 +97,7 @@ public class DeskScene {
     private final float[] mMVP = new float[16];
 
     public DeskScene(Context ctx, Host host) {
+        mCtx = ctx;
         mAm = ctx != null ? ctx.getAssets() : null;
         mHost = host;
     }
@@ -102,7 +116,15 @@ public class DeskScene {
 
     /** 手柄按键(docs/07 §4:bit0 触摸板/bit1 扳机=确认, bit5 返回) */
     public void onButton(int bit, boolean down) {
-        if (!down) return;
+        if (!down) {                                 // 释放:ViewPanel 拖动收尾(滑条)
+            if ((bit == 0 || bit == 1) && mVpPressed && mViewPanel != null) {
+                mVpPressed = false;
+                float u, v;
+                synchronized (mInputLock) { u = mLastHitU; v = mLastHitV; }
+                mViewPanel.dispatchTouch(u, v, android.view.MotionEvent.ACTION_UP);
+            }
+            return;
+        }
         Panel p;
         float u, v;
         synchronized (mInputLock) {
@@ -131,6 +153,20 @@ public class DeskScene {
                     break;
                 default: mGroup = G_HOME; break;
             }
+        } else if (p == mViewPanel) {
+            // P3: 设置 ViewPanel 射线确认 → MotionEvent 注入(滑条拖动沿途 MOVE)
+            if (mViewPanel != null) {
+                mVpPressed = true;
+                mViewPanel.dispatchTouch(u, v, android.view.MotionEvent.ACTION_DOWN);
+            }
+        } else if (mGroup == G_HOME && p == mLeft) {
+            // P3: 应用网格 2×4
+            int col = u < 0.5f ? 0 : 1;
+            int row = rowOf(v);
+            if (row >= 0 && mAppPkgs != null) {
+                int i = row * 2 + col;
+                if (i < mAppPkgs.length && mHost != null) mHost.onLaunchApp(mAppPkgs[i]);
+            }
         } else if (mGroup == G_LIBRARY && p == mLeft && mLibTitles != null) {
             int row = rowOf(v);
             if (row >= 0 && mHost != null) mHost.onPlayMedia(row);
@@ -141,13 +177,70 @@ public class DeskScene {
         }
     }
 
-    /** 触摸板(docs/07 §4.4 滚动;P2 列表未滚动, 留管线) */
+    /** 触摸板(docs/07 §4.4 滚动;P4 列表翻页接, 留管线) */
     public void onTouch(int x, int y, boolean contact) { }
 
     /** DeskMedia 扫库完成 → 重建媒体库面板(GL 帧头消费) */
     public void setLibrary(String[] titles) {
         mLibTitles = titles;
         mRelibPending = true;
+    }
+
+    /** P3: 应用清单(名字+包名对齐;图标后台线程加载, 完成后重建 HOME 左) */
+    public void setApps(String[] names, String[] pkgs) {
+        mAppNames = names;
+        mAppPkgs = pkgs;
+        mAppIcons = null;
+        mAppsPending = true;
+        if (mCtx == null || pkgs == null || pkgs.length == 0) return;
+        final android.content.pm.PackageManager pm = mCtx.getPackageManager();
+        final String[] pk = pkgs;
+        new Thread(new Runnable() { @Override public void run() {
+            android.graphics.Bitmap[] icons = new android.graphics.Bitmap[pk.length];
+            android.content.pm.PackageManager pmm = pm;
+            for (int i = 0; i < pk.length; i++) {
+                try {
+                    android.graphics.drawable.Drawable dr = pmm.getApplicationIcon(pk[i]);
+                    icons[i] = drawableToBitmap(dr, 128);
+                } catch (Throwable t) {
+                    icons[i] = null;
+                }
+            }
+            mAppIcons = icons;
+            mAppsPending = true;   // GL 帧头消费(docs/06 §2 IconLoader 同款)
+        }}, "desk-appicons").start();
+    }
+
+    private static android.graphics.Bitmap drawableToBitmap(
+            android.graphics.drawable.Drawable d, int size) {
+        if (d instanceof android.graphics.drawable.BitmapDrawable) {
+            android.graphics.Bitmap src = ((android.graphics.drawable.BitmapDrawable) d)
+                    .getBitmap();
+            if (src != null) {
+                android.graphics.Bitmap r = android.graphics.Bitmap
+                        .createScaledBitmap(src, size, size, true);
+                return r;
+            }
+        }
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(size, size,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(b);
+        d.setBounds(0, 0, size, size);
+        d.draw(c);
+        return b;
+    }
+
+    /** P3: 电量 HUD 文本(手柄+手机电量;service 1s tick 比对后调) */
+    public void setBatteryHud(String text) {
+        if (text != null && !text.equals(mHudText)) {
+            mHudText = text;
+            mHudPending = true;
+        }
+    }
+
+    /** P3: 桌面下屏释放 GL 资源(ViewPanel VD/纹理) */
+    public void releaseGl() {
+        if (mViewPanel != null) mViewPanel.releaseGl();
     }
 
     /** 设置面板重绘请求(控制源轮换后调) */
@@ -164,7 +257,7 @@ public class DeskScene {
 
     /* ================= 场景构建(GL 线程) ================= */
 
-    /** GL 线程首帧装载(幂等):环境图 + 全组面板位图 + 光标/射线贴图 */
+    /** GL 线程首帧装载(幂等):环境图 + 面板 + ViewPanel + 光标/射线贴图 */
     private void ensureLoaded() {
         if (mLoaded) return;
         mLoaded = true;
@@ -180,13 +273,46 @@ public class DeskScene {
     private void buildPanels() {
         mDock = new Panel(0f, -1.28f, -2.16f, 1.62f, 0.46f, 0f, -30f);
         mLeft = new Panel(-1.58f, 0.05f, -1.95f, 0.92f, 1.30f, 40f);
-        mRight = new Panel(1.58f, 0.05f, -1.95f, 0.92f, 1.30f, -40f);
+        // P3: 右面板 = 设置 ViewPanel(16:9 实际绘制 1.46×0.82m, docs/06 §3 偏航 +40° 对侧)
+        mViewPanel = new ViewPanel(1.58f, 0.10f, -1.95f, 1.46f, 0.90f, -40f,
+                new ViewPanel.ViewHost() {
+                    @Override public void onViewDisplayReady(android.view.Display d,
+                            int w, int h) {
+                        if (mHost != null) mHost.onViewPanelReady(mViewPanel, d, w, h);
+                    }
+                });
+        if (mCtx != null) {
+            Object svc = mCtx.getSystemService(Context.DISPLAY_SERVICE);
+            if (svc instanceof android.hardware.display.DisplayManager) {
+                mViewPanel.initGl((android.hardware.display.DisplayManager) svc);
+            }
+        }
+        // P3: 电量 HUD(顶部小面板)
+        mHud = new Panel(0f, 1.05f, -2.2f, 0.86f, 0.13f, 0f);
+        mHud.setTexture(texOf(drawHudBitmap()), HudW, HudH);
         Bitmap d = drawDockBitmap();
         if (d != null) mDock.setTexture(texOf(d), DockW, DockH);
         rebuildGroupTex();
         mPanels.add(mDock);
         mPanels.add(mLeft);
-        mPanels.add(mRight);
+        mPanels.add(mViewPanel);
+        mPanels.add(mHud);
+    }
+
+    /** P3: 电量 HUD 位图 */
+    private static final int HudW = 512, HudH = 76;
+    private Bitmap drawHudBitmap() {
+        Bitmap b = Bitmap.createBitmap(HudW, HudH, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.argb(150, 10, 10, 12));
+        c.drawRoundRect(new RectF(0, 0, HudW, HudH), 30f, 30f, p);
+        Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+        t.setColor(Color.argb(235, 245, 245, 245));
+        t.setTextSize(44f);
+        t.setTextAlign(Paint.Align.CENTER);
+        c.drawText(mHudText, HudW / 2f, HudH * 0.68f, t);
+        return b;
     }
 
     private void applyGroupTex() {
@@ -194,37 +320,68 @@ public class DeskScene {
         if (mLeft != null && mTexL[g] != 0) {
             mLeft.setTexture(mTexL[g], SideW, SideH);
         }
-        if (mRight != null && mTexR[g] != 0) {
-            mRight.setTexture(mTexR[g], SideW, SideH);
-        }
+        // P3: 右面板为 ViewPanel(常驻设置), 组切换只换左面板
     }
 
-    /** 预构建组位图纹理(HOME/库/设置/投屏 × 左右)并应用当前组 */
+    /** 预构建组位图纹理(仅左面板)并应用当前组 */
     private void rebuildGroupTex() {
         for (int g = 0; g < 4; g++) {
-            Bitmap bl = sideBitmapFor(g, true), br = sideBitmapFor(g, false);
+            Bitmap bl = sideBitmapFor(g);
             if (mTexL[g] != 0) DeskGL.deleteTextureLater(mTexL[g]);
-            if (mTexR[g] != 0) DeskGL.deleteTextureLater(mTexR[g]);
             mTexL[g] = texOf(bl);
-            mTexR[g] = texOf(br);
         }
         applyGroupTex();
     }
 
-    private Bitmap sideBitmapFor(int group, boolean left) {
-        if (!left) {
-            switch (group) {
-                case G_HOME:     return drawSideBitmap("设置",
-                        new String[]{"亮度", "音量", "控制源", "指针灵敏度"});
-                case G_SETTINGS: return drawSideBitmap("显示",
-                        new String[]{"巨幕距离 3m", "巨幕张角 70°", "亮度联动 开", "待机时钟 开"});
-                default:         return drawSideBitmap("说明",
-                        new String[]{"手机镜像投屏", "P3 接入 MirrorActivity", "——", "——"});
-            }
+    /** P3: 应用网格位图(2×4, 图标线程装载) */
+    private Bitmap drawAppsGrid() {
+        if (mAppNames == null) {
+            return drawSideBitmap("应用", new String[]{"扫描中…", "——", "——", "——"});
         }
+        try {
+            Bitmap b = panelBase(SideW, SideH);
+            Canvas c = new Canvas(b);
+            Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+            t.setColor(Color.WHITE);
+            t.setTextSize(64f);
+            t.setFakeBoldText(true);
+            c.drawText("应用", 56f, 110f, t);
+            Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+            line.setColor(Color.argb(90, 255, 255, 255));
+            line.setStrokeWidth(3f);
+            c.drawLine(48f, 148f, SideW - 48f, 148f, line);
+            Paint lb = new Paint(Paint.ANTI_ALIAS_FLAG);
+            lb.setColor(Color.argb(225, 240, 240, 240));
+            lb.setTextSize(34f);
+            lb.setTextAlign(Paint.Align.CENTER);
+            float top = 210f, rh = (SideH - 210f) / 4f;
+            float cw = SideW / 2f;
+            for (int i = 0; i < 8; i++) {
+                float cx = cw * (i % 2) + cw / 2f;
+                float cy = top + rh * (i / 2) + rh / 2f - 22f;
+                android.graphics.Bitmap ic = mAppIcons != null
+                        && i < mAppIcons.length ? mAppIcons[i] : null;
+                if (ic != null) {
+                    c.drawBitmap(ic, null, new RectF(cx - 58f, cy - 58f, cx + 58f, cy + 58f),
+                            new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));
+                } else {
+                    Paint ph = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    ph.setColor(Color.argb(70, 255, 255, 255));
+                    c.drawCircle(cx, cy, 52f, ph);
+                }
+                String nm = i < mAppNames.length ? mAppNames[i] : "";
+                if (nm.length() > 9) nm = nm.substring(0, 9);
+                c.drawText(nm, cx, top + rh * (i / 2) + rh - 26f, lb);
+            }
+            return b;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private Bitmap sideBitmapFor(int group) {
         switch (group) {
-            case G_HOME: return drawSideBitmap("最近媒体",
-                    new String[]{"▶ 待选择", "▶ 待选择", "▶ 待选择", "▶ 待选择"});
+            case G_HOME: return drawAppsGrid();
             case G_LIBRARY: {
                 String[] t = mLibTitles;
                 String[] rows = new String[4];
@@ -244,7 +401,7 @@ public class DeskScene {
                                 "回正 ←点我(手机源)", "灵敏度 1.0"});
             }
             default: return drawSideBitmap("投屏",
-                    new String[]{"手机镜像", "P3 接入 MirrorActivity", "——", "——"});
+                    new String[]{"手机镜像", "P4 转场接入", "——", "——"});
         }
     }
 
@@ -294,6 +451,13 @@ public class DeskScene {
         DeskGL.consumeDeletes();
         if (mRelibPending) { mRelibPending = false; rebuildGroupTex(); }
         if (mResetPending) { mResetPending = false; rebuildGroupTex(); }
+        if (mAppsPending) { mAppsPending = false; rebuildGroupTex(); }
+        if (mHudPending) {
+            mHudPending = false;
+            int old = mHud.getTexture();
+            mHud.setTexture(texOf(drawHudBitmap()), HudW, HudH);
+            if (old != 0) DeskGL.deleteTextureLater(old);
+        }
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glDisable(GLES20.GL_CULL_FACE);
         mEnv.draw(vpX, vpY, vpW, vpH, proj, view);            // 1) 环境球
@@ -301,11 +465,25 @@ public class DeskScene {
         GLES20.glEnable(GLES20.GL_BLEND);                      // 3) 面板
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
         if (mLeft != null) mLeft.draw(vpX, vpY, vpW, vpH, proj, view);
-        if (mRight != null) mRight.draw(vpX, vpY, vpW, vpH, proj, view);
+        if (mViewPanel != null) {
+            maybeVpMove();                                     // 按压中沿途 MOVE(~30Hz)
+            mViewPanel.draw(vpX, vpY, vpW, vpH, proj, view);   // OES 自绘
+        }
         if (mDock != null) mDock.draw(vpX, vpY, vpW, vpH, proj, view);
+        if (mHud != null) mHud.draw(vpX, vpY, vpW, vpH, proj, view);
         Matrix.multiplyMM(mVP, 0, proj, 0, view, 0);           // 4) 射线+光标(最后)
         drawRayAndCursor(vpX, vpY, vpW, vpH);
         GLES20.glDisable(GLES20.GL_BLEND);
+    }
+
+    /** ViewPanel 按压拖动:射线在面板上持续 MOVE(滑条跟手), ~30Hz 节流 */
+    private void maybeVpMove() {
+        if (!mVpPressed || mViewPanel == null) return;
+        if (mHit.panel != mViewPanel) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - mLastVpMoveMs < 33) return;
+        mLastVpMoveMs = now;
+        mViewPanel.dispatchTouch(mHit.u, mHit.v, android.view.MotionEvent.ACTION_MOVE);
     }
 
     private void updateRayAndHover() {

@@ -192,3 +192,22 @@ ViewPanel OES 上下颠倒 → quad UV v 翻转；Dock 图标白底不可见 →
 screencap 在多显示设备须落盘再 pull（stdout 混入警告文本），桌面插拔事件勿与预览混跑
 （误触旧版 DeskActivity 的「创建虚拟屏」会拉起 V2.5 流程）。
 
+### 9.7 眼镜插入崩溃分析(2026-10-08, QCM 双面板机实测)
+
+插入时序(logcat 实证): USB 插入 → GlassService(FGS) → [T+55s] 眼镜 DP 屏挂载
+`HUAWEIAV03 3200×1600@90Hz FLAG_SECURE EXTERNAL` → **T+1.1s 本应用 reconcile 上 GL 桌面
+→ sreminder/Launcher 集体 `DisplayEventReceiver EPIPE(-32)` → T+9s system_server 重启(软重启)。
+结论: 热插拔窗口内立即上 GL Presentation 与显示栈崩溃强相关(也不能排除平台对这块 90Hz
+FLAG_SECURE 外接屏的热插拔本身不稳, 待复现区分)。
+
+处置:
+- `GlassService.sDeskMode` 默认回退 `false`(插眼镜 → 2D 待机页, 长期验证稳定);
+  桌面 `cmd desk3d` 手动开;
+- showIdle 桌面路径加 **4s 稳定窗**(延迟+复验仍在屏+非播放) 再上 GL;
+- 激活语义澄清: 显示点亮=系统 DP 协商, 应用不发显示命令; IMU 激活=ImuReader.activateLadder
+  (HID SET_REPORT 0x0304/0x0305) 仅在 USB 权限授予后执行, 本次崩溃发生在权限授予前;
+  `claimInterface(force=true)` 抢占内核 HID 驱动——与 DP 协商并发时的安全性待复测, 复测时
+  建议: 插入后先在系统弹窗授权, 观察桌面稳定 ≥10s 再进 GL 桌面。
+- 测试纪律: 眼镜插入实验前 force-stop 预览进程(其 surface 抖动会建删 VD, 干扰归因)。
+
+

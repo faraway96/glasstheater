@@ -34,7 +34,7 @@ public class GlassService extends Service {
     public static volatile boolean sPlaying = false;  // 播放器接管期间为 true
     private static final String CH = "glass";
     /** 平台定稿(docs/00 §0/§3): 插眼镜默认 3D 桌面(docs/06);false=回退 2D 待机页(调试用, cmd desk2d/desk3d 切) */
-    public static volatile boolean sDeskMode = true;
+    public static volatile boolean sDeskMode = false;   // 2026-10-08 实测插入即上 GL 桌面崩显示栈(system_server 重启), 回退 2D 待机; desk3d 手动开
 
     private DisplayManager mDm;
     private Presentation mIdle;
@@ -113,6 +113,7 @@ public class GlassService extends Service {
     private final OneEuro mEuroGY = new OneEuro(1f, 0.007f, 1f);
     private long mLastGazeMs;
     private boolean mTestMode;
+    private boolean mDeskSettlePosted;   // 桌面 4s 稳定窗在途标志
     private boolean mWantTest;   /* 粘性: showIdle 重建视图时保留测试模式 */
     /** 待机页是否为 VrController 的启动者(hideIdle 时只停自己启的,防误杀播放页连接) */
     private boolean mVrOwned;
@@ -556,12 +557,26 @@ public class GlassService extends Service {
 
     private void showIdle(Display glass) {
         if (sDeskMode) {
-            try {
-                showDesk(glass);
-                return;
-            } catch (Throwable t) {
-                android.util.Log.e("GlassService", "showDesk 失败, 本轮回退 2D 待机页", t);
+            // 热插拔稳定窗(2026-10-08 实测: 眼镜 DP 屏挂载后 1.1s 内上 GL 桌面伴随
+            // system_server 重启) → 延迟 4s 且复验仍在屏才上桌; 2D 待机页不受此限
+            if (!mDeskSettlePosted && mIdle == null) {
+                mDeskSettlePosted = true;
+                mHandler.postDelayed(new Runnable() { @Override public void run() {
+                    mDeskSettlePosted = false;
+                    Display g = findGlass();
+                    if (g != null && !sPlaying && mIdle == null && sDeskMode) {
+                        try {
+                            showDesk(g);
+                            return;
+                        } catch (Throwable t) {
+                            android.util.Log.e("GlassService",
+                                    "showDesk 失败, 回退 2D 待机页", t);
+                        }
+                        showIdle(g);
+                    }
+                }}, 4000);
             }
+            return;
         }
         try {
             Presentation p = new Presentation(this, glass);
@@ -835,6 +850,7 @@ public class GlassService extends Service {
             mStandby = null;
             mTestPad = null;
             mTestMode = false;
+            mDeskSettlePosted = false;   // 桌面稳定窗复位(拔插重新计时)
             if (mDeskMedia != null) mDeskMedia.detach();
             stopDeskImu();
             syncPhoneGaze();   // C2: 下屏后手机源一并停

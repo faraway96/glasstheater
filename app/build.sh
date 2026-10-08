@@ -2,6 +2,7 @@
 # GlassTheater 无 Gradle 构建管线: aapt → ecj → d8 → zipalign → apksigner
 set -e
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+PROJ="$(cd "$ROOT/.." && pwd)"          # 项目根: assets_vr/ 在这里(docs/06 §8)
 WORK="$HOME/build/glasstheater"
 SDK="$HOME/android_jar/android-33.jar"
 KEYSTORE="$ROOT/keystore/glasstheater.keystore"
@@ -30,6 +31,7 @@ test -f "$WORK/classes.dex"
 
 echo "[4/6] 打包资源"
 aapt package -f -M "$ROOT/AndroidManifest.xml" -S "$ROOT/res" \
+    -A "$PROJ/assets_vr" \
     -I "$SDK" -F "$WORK/unsigned.apk" \
     --min-sdk-version 33 --target-sdk-version 33
 (cd "$WORK" && aapt add unsigned.apk classes.dex) >/dev/null

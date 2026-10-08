@@ -1,0 +1,33 @@
+#!/data/data/com.dsharnessmobile.shell/files/usr/bin/bash
+# GlassTheater 纯 JVM 单元测试管线(VER-01 先行落地 DEV-T2 六件套可测子集)
+# 风格对齐 app/build.sh; 零三方库(无 JUnit), 断言器见 app/tests/.../T.java
+# 覆盖: AttitudeSolver / GlassService$OneEuro / PhoneGazeSource.deltaQuat / Ray+Panel.rayHit
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="$HOME/build/glasstheater-tests"
+SDK="$HOME/android_jar/android-33.jar"
+LIBS="$ROOT/app/libs/api-13.1.5.jar:$ROOT/app/libs/provider-13.1.5.jar:$ROOT/app/libs/runtime-3.1.1.jar"
+
+rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/gen"
+
+echo "[1/3] aapt 生成 R.java(与 build.sh 步骤 1 同参)"
+aapt package -f -m -M "$ROOT/app/AndroidManifest.xml" -S "$ROOT/app/res" \
+    -I "$SDK" -J "$WORK/gen" --min-sdk-version 33 --target-sdk-version 33
+
+echo "[2/3] ecj 编译 产品源+测试源(纯 JVM 可执行子集)"
+java -jar "$HOME/ecj/ecj.jar" -source 1.8 -target 1.8 -encoding UTF-8 \
+    -bootclasspath "$SDK" -classpath "$LIBS" -nowarn -proc:none \
+    -d "$WORK/classes" \
+    $(find "$ROOT/app/src" "$ROOT/app/tests" "$WORK/gen" -name '*.java')
+
+echo "[3/3] 运行测试套件"
+FAIL=0
+for T in com.vrglass.glasstheater.AttitudeSolverTest \
+         com.vrglass.glasstheater.OneEuroTest \
+         com.vrglass.glasstheater.PhoneGazeDeltaQuatTest \
+         com.vrglass.glasstheater.desk.RayPanelTest; do
+    if java -cp "$WORK/classes:$SDK" "$T"; then :; else FAIL=1; fi
+done
+
+if [ "$FAIL" -eq 0 ]; then echo "✔ 单元测试全部通过"; else echo "✘ 存在失败用例"; fi
+exit "$FAIL"

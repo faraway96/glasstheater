@@ -204,32 +204,11 @@ public class DeskPreviewActivity extends Activity {
         }
     };
 
-    /* ---- 应用清单(与 GlassService.loadAppsInto 同逻辑的预览版) ---- */
+    /* ---- 应用清单(C8/VER-02: 与 GlassService.loadAppsInto 共用 LauncherApps.load) ---- */
     private void loadApps() {
         try {
-            android.content.pm.PackageManager pm = getPackageManager();
-            android.content.Intent li = new android.content.Intent(android.content.Intent.ACTION_MAIN);
-            li.addCategory(android.content.Intent.CATEGORY_LAUNCHER);
-            java.util.List<android.content.pm.ResolveInfo> rl =
-                    pm.queryIntentActivities(li, 0);
-            java.util.Collections.sort(rl, new java.util.Comparator<android.content.pm.ResolveInfo>() {
-                @Override public int compare(android.content.pm.ResolveInfo a,
-                        android.content.pm.ResolveInfo b) {
-                    String an = String.valueOf(a.loadLabel(pm));
-                    String bn = String.valueOf(b.loadLabel(pm));
-                    return an.compareToIgnoreCase(bn);
-                }
-            });
-            java.util.ArrayList<String> names = new java.util.ArrayList<String>();
-            java.util.ArrayList<String> pkgs = new java.util.ArrayList<String>();
-            for (android.content.pm.ResolveInfo r : rl) {
-                String pkg = r.activityInfo != null ? r.activityInfo.packageName : null;
-                if (pkg == null || getPackageName().equals(pkg)) continue;
-                names.add(r.loadLabel(pm) != null ? r.loadLabel(pm).toString() : pkg);
-                pkgs.add(pkg);
-                if (pkgs.size() >= 24) break;
-            }
-            mScene.setApps(names.toArray(new String[0]), pkgs.toArray(new String[0]));
+            String[][] np = LauncherApps.load(this);
+            mScene.setApps(np[0], np[1]);
         } catch (Throwable t) {
             android.util.Log.w(TAG, "应用扫描失败 " + t);
         }

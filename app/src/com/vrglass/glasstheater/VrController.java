@@ -415,7 +415,7 @@ public class VrController {
     /* ---------------- 帧解析(100Hz,Binder 线程) ---------------- */
 
     /** 原始帧日志开关(已定案: [15]=触点X [16]=触点Y, 默认关) */
-    public static volatile boolean LOG_RAW = true;   // 临时: 姿态诊断抓包, 定位后关闭
+    public static volatile boolean LOG_RAW = false;   // C1(VER-02 R4): 生产默认关; 姿态抓包经 cmd rawon 临时开
     /** 标定日志开关(90° 翻转/快甩参数标定用, 平时关) */
     public static volatile boolean CAL_LOG = false;
     private static int mRawSeq = 0;

@@ -79,8 +79,8 @@ public class GlassService extends Service {
 
     /* ---- V3: 待机页手柄交互 ---- */
     private static final int S = 1600;              // 内容逻辑坐标(与 StandbyView 一致)
-    /** 透视系数:半屏 800px 对应 ±30° FOV → K=800/tan30°≈1386(指哪打哪的指向投影) */
-    public static volatile float PTR_K = 22f;   /* 线性映射: 每度 22px(±36° 全屏), 均匀跟手 */
+    /** 线性系数: 每度 22px(±36° 全屏, 均匀跟手)——实现即本值; 旧「透视 K≈1386」注释与实现漂移已清(VER-02 C5/EXP-01 R8) */
+    public static volatile float PTR_K = 22f;
     /** 方向反转身开关(实测若左右/上下反了,置 1;作用于指向向量 vx/vy) */
     public static volatile int PTR_INVERT_X = 0;
     public static volatile int PTR_INVERT_Y = 1;   /* 实测(2026-10-08): 倾斜指向上/下与十字相反, 默认反转 */
@@ -114,7 +114,7 @@ public class GlassService extends Service {
     private long mLastGazeMs;
     private boolean mTestMode;
     private boolean mDeskSettlePosted;   // 桌面 4s 稳定窗在途标志
-    /** 桌面滚转微调(镜下 deskcw 循环;VrGlRenderer.drawSceneEye 消费) */
+    /** 桌面滚转旋钮(死旋钮: cmd deskcw 仅计数回显; VrGlRenderer.mDeskRoll 是实例字段且 setDeskRoll 全仓无调用——VER-02 C4/C5 注释漂移已清) */
     public static volatile int DESK_ROLL = 0;
     private boolean mWantTest;   /* 粘性: showIdle 重建视图时保留测试模式 */
     /** 待机页是否为 VrController 的启动者(hideIdle 时只停自己启的,防误杀播放页连接) */
@@ -837,35 +837,11 @@ public class GlassService extends Service {
     private android.app.Presentation mVpPres;      // 设置面板 Presentation(VD 上)
     private int mLastHandleBatt = -2, mLastPhoneBatt = -2;
 
-    /** 启动器应用(按名排序, 跳过自己, 前 8 个) → 场景网格 */
+    /** 启动器应用(按名排序, 跳过自己, 前 24 个) → 场景网格(C8/VER-02: 公共抽取见 LauncherApps) */
     private void loadAppsInto(com.vrglass.glasstheater.desk.DeskScene scene) {
         try {
-            android.content.pm.PackageManager pm = getPackageManager();
-            Intent li = new Intent(Intent.ACTION_MAIN);
-            li.addCategory(Intent.CATEGORY_LAUNCHER);
-            java.util.List<android.content.pm.ResolveInfo> rl =
-                    pm.queryIntentActivities(li, 0);
-            java.util.ArrayList<String> names = new java.util.ArrayList<String>();
-            java.util.ArrayList<String> pkgs = new java.util.ArrayList<String>();
-            java.util.Collections.sort(rl, new java.util.Comparator<android.content.pm.ResolveInfo>() {
-                @Override public int compare(android.content.pm.ResolveInfo a,
-                        android.content.pm.ResolveInfo b) {
-                    String an = a.loadLabel(getPackageManager()) == null ? ""
-                            : a.loadLabel(getPackageManager()).toString();
-                    String bn = b.loadLabel(getPackageManager()) == null ? ""
-                            : b.loadLabel(getPackageManager()).toString();
-                    return an.compareToIgnoreCase(bn);
-                }
-            });
-            for (android.content.pm.ResolveInfo r : rl) {
-                String pkg = r.activityInfo != null ? r.activityInfo.packageName : null;
-                if (pkg == null || getPackageName().equals(pkg)) continue;
-                CharSequence lb = r.loadLabel(pm);
-                names.add(lb != null ? lb.toString() : pkg);
-                pkgs.add(pkg);
-                if (pkgs.size() >= 24) break;   // 3 页 × 2×4(P4 触摸板翻页)
-            }
-            scene.setApps(names.toArray(new String[0]), pkgs.toArray(new String[0]));
+            String[][] np = LauncherApps.load(this);
+            scene.setApps(np[0], np[1]);
         } catch (Throwable t) {
             android.util.Log.w("GlassService", "应用扫描失败 " + t);
         }

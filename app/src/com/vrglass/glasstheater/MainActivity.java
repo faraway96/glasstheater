@@ -70,6 +70,14 @@ public class MainActivity extends Activity {
 
     private boolean mMediaPermAsked;   // P0-7: 本次进程内只自动申请一次
 
+    /** C2(VER-02 §2.6): DisplayListener 提为字段供 onDestroy 注销(此前匿名注册,Activity 每次重建泄漏一个) */
+    private final DisplayManager.DisplayListener mDispListener =
+            new DisplayManager.DisplayListener() {
+                @Override public void onDisplayAdded(int id) { updateStatus(); bindGlassCard(); }
+                @Override public void onDisplayRemoved(int id) { updateStatus(); bindGlassCard(); }
+                @Override public void onDisplayChanged(int id) { updateStatus(); bindGlassCard(); }
+            };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -228,11 +236,7 @@ public class MainActivity extends Activity {
         initTabs();   // 启动落影院 tab:不弹权限窗,只显示权限条(DES-01 §3.2 定稿流)
 
         // P0-7: 启动不再立即申请媒体权限(原 :128-131 移除);切进影院 tab 时申请
-        mDm.registerDisplayListener(new DisplayManager.DisplayListener() {
-            @Override public void onDisplayAdded(int id) { updateStatus(); bindGlassCard(); }
-            @Override public void onDisplayRemoved(int id) { updateStatus(); bindGlassCard(); }
-            @Override public void onDisplayChanged(int id) { updateStatus(); bindGlassCard(); }
-        }, null);
+        mDm.registerDisplayListener(mDispListener, null);   // C2: 字段注册,onDestroy 注销
 
         ensureNotifPermOnce();   // P1-12: POST_NOTIFICATIONS 一次性申请,失败不阻塞
 
@@ -659,5 +663,11 @@ public class MainActivity extends Activity {
                     Toast.LENGTH_LONG).show();
         }
         // REQ_BLE / REQ_NOTIF: 结果不阻塞,由对应页面自查
+    }
+
+    @Override
+    protected void onDestroy() {
+        mDm.unregisterDisplayListener(mDispListener);   // C2(VER-02 §2.6 C5): 修复重建泄漏
+        super.onDestroy();
     }
 }

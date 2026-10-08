@@ -103,7 +103,7 @@ final class BootAnimPlayer {
      * 全屏 2D 绘制(每眼一次):黑透明底(清屏即黑) + 居中条带(宽=眼宽 50%);
      * 结尾 300ms alpha 淡出。
      */
-    void draw(int vpX, int vpY, int vpW, int vpH) {
+    void draw(int vpX, int vpY, int vpW, int vpH, int rollDeg) {
         if (mTex == 0) return;
         int prog = DeskGL.program();
         if (prog == 0) return;
@@ -129,7 +129,8 @@ final class BootAnimPlayer {
         float sx = 1f, sy = 0.2f * vpW / (float) vpH;
         float[] m = new float[16];
         Matrix.setIdentityM(m, 0);
-        Matrix.scaleM(m, 0, sx, sy, 1);
+        Matrix.rotateM(m, 0, rollDeg, 0, 0, 1);          // 半屏物理旋转补偿(与视频墙 rL/rR 同规则)
+        Matrix.scaleM(m, 0, sx * 1.5f, sy * 1.5f, 1);    // 旋转过扫, 防露角
         GLES20.glUniformMatrix4fv(DeskGL.uniformMVP(), 1, false, m, 0);
         mQuad.position(0);
         mQuad.put(new float[]{

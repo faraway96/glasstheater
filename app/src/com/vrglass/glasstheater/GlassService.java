@@ -114,6 +114,8 @@ public class GlassService extends Service {
     private long mLastGazeMs;
     private boolean mTestMode;
     private boolean mDeskSettlePosted;   // 桌面 4s 稳定窗在途标志
+    /** 桌面滚转微调(镜下 deskcw 循环;VrGlRenderer.drawSceneEye 消费) */
+    public static volatile int DESK_ROLL = 0;
     private boolean mWantTest;   /* 粘性: showIdle 重建视图时保留测试模式 */
     /** 待机页是否为 VrController 的启动者(hideIdle 时只停自己启的,防误杀播放页连接) */
     private boolean mVrOwned;
@@ -520,7 +522,16 @@ public class GlassService extends Service {
             android.util.Log.i("GlassService", "外部命令: " + cmd);
             if ("test".equals(cmd)) enterTest();
             else if ("standby".equals(cmd)) exitTest();
-            else if ("desk3d".equals(cmd)) { sDeskMode = true; hideIdle(); }   // reconcile 下一秒重建
+            else if ("desk3d".equals(cmd)) { sDeskMode = true; hideIdle(); }
+            else if ("deskrc".equals(cmd)) {   // 镜下回正: 当前视线=桌面正前
+                com.vrglass.glasstheater.desk.SettingsUi.recenterAll(mImu, mPhoneGaze);
+                mEuroX.reset(); mEuroY.reset(); mEuroGX.reset(); mEuroGY.reset();
+                toast("已回正: 当前视线=桌面正前");
+            }
+            else if ("deskcw".equals(cmd)) {   // 桌面滚转微调(镜下 90° 步进循环)
+                DESK_ROLL = (DESK_ROLL + 90) % 360;
+                toast("桌面滚转 → " + DESK_ROLL + "°");
+            }   // reconcile 下一秒重建
             else if ("desk2d".equals(cmd)) { sDeskMode = false; hideIdle(); }
             else if ("phoneconfirm".equals(cmd)) {                     // C2: 手机音量键/轻点=确认
                 if (VrController.POINTER_SRC == 2) {

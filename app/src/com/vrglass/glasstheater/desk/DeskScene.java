@@ -89,6 +89,7 @@ public class DeskScene {
     private long mLastVpMoveMs;
     /* ---- P4: 开机动画 + 组切换渐变 + 应用翻页 ---- */
     private BootAnimPlayer mBoot;
+    private volatile int mBootRoll;                    // 本眼 boot roll(渲染器按 rL/rR 注入)
     private int mAnimPhase;                            // 0 无 1 淡出 2 淡入
     private float mGroupAlpha = 1f;
     private int mPendingGroup = -1;
@@ -520,7 +521,7 @@ public class DeskScene {
                 mGroupAlpha = 0f;                  // 播完 → 面板渐入
                 mAnimPhase = 2;
             } else if (mBoot.isActive()) {
-                mBoot.draw(vpX, vpY, vpW, vpH);
+                mBoot.draw(vpX, vpY, vpW, vpH, mBootRoll);
                 return;                            // 动画期跳过整场景渲染(功耗)
             }
         }
@@ -554,6 +555,9 @@ public class DeskScene {
         drawRayAndCursor(vpX, vpY, vpW, vpH);
         GLES20.glDisable(GLES20.GL_BLEND);
     }
+
+    /** 渲染器每眼注入 boot roll(左 rL/右 rR, 与视频墙同规则) */
+    public void setBootRoll(int r) { mBootRoll = r; }
 
     /** P4: 组渐变步进(帧间隔驱动;150ms 出 / 200ms 入) */
     private void stepGroupAnim() {

@@ -34,6 +34,11 @@ public class VrGlRenderer {
     private float fovY() { return mFovY > 0f ? mFovY : FOV_Y; }
     public void setFovY(float deg) { mFovY = deg; kick(); }
 
+    /* 桌面全局 roll(镜下实测: SBS-B 两半视口同向旋转, 桌面所有元素双眼同 roll;
+     * 纯巨幕不受影响仍走 rL/rR) */
+    private volatile int mDeskRoll;
+    public void setDeskRoll(int deg) { mDeskRoll = deg; kick(); }
+
     /** 当前视图矩阵 R(G)ᵀ(渲染线程快照;drawEye3d 与桌面场景共用同一相机) */
     private float[] snapshotView() {
         float[] q = new float[4];
@@ -48,11 +53,18 @@ public class VrGlRenderer {
         return q;
     }
 
+    /** 桌面单眼(带 SBS 半屏物理旋转的相机 roll 补偿, 与 drawEye3d 的 rollImg 同规则;
+     *  2026-10-08 镜下实测: 无补偿时整个场景旋转 90°——背景倒置/宽面板变竖条) */
     private void drawSceneEye(com.vrglass.glasstheater.desk.DeskScene s, float[] V,
-            int vx, int vy, int vpw, int vph) {
+            int vx, int vy, int vpw, int vph, int rollImg) {
+        float[] Rcam = new float[16];
+        Matrix.setIdentityM(Rcam, 0);
+        Matrix.rotateM(Rcam, 0, rollImg, 0, 0, 1);
+        float[] Veye = new float[16];
+        Matrix.multiplyMM(Veye, 0, Rcam, 0, V, 0);
         float[] proj = new float[16];
         Matrix.perspectiveM(proj, 0, fovY(), vpw / (float) vph, 0.05f, 200f);
-        s.drawEye(vx, vy, vpw, vph, proj, V);
+        s.drawEye(vx, vy, vpw, vph, proj, Veye);
     }
 
     private volatile Thread mThread;
@@ -273,18 +285,21 @@ public class VrGlRenderer {
                     /* 预览模式(无眼镜自测):整屏单眼, 无物理旋转 */
                     if (mScene != null) {
                         com.vrglass.glasstheater.desk.DeskScene sc = mScene;
+                        sc.setBootRoll(rotX);
                         sc.setHeadPose(snapshotQ());
-                        drawSceneEye(sc, snapshotView(), 0, 0, W, H);
+                        drawSceneEye(sc, snapshotView(), 0, 0, W, H, 0);   // 镜下实测(2026-10-08): 场景无 roll 才正
                     }
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
                             xform, cx0, cy0, cx1, cy1, 0, 0, W, H, vw2, vh2b, rotX);
                 } else {
                 if (mScene != null) {
                     com.vrglass.glasstheater.desk.DeskScene sc = mScene;
+                    sc.setBootRoll(rL);
                     sc.setHeadPose(snapshotQ());
                     float[] V = snapshotView();
-                    drawSceneEye(sc, V, 0, 0, W / 2, H);
-                    drawSceneEye(sc, V, W / 2, 0, W / 2, H);
+                    drawSceneEye(sc, V, 0, 0, W / 2, H, 0);      // 实测: 场景与视频 quad 不同, 不需要半屏 roll 补偿
+                    sc.setBootRoll(rR);
+                    drawSceneEye(sc, V, W / 2, 0, W / 2, H, 0);
                 }
                 if (mSbs3d) {
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,

@@ -520,7 +520,9 @@ public class GlassService extends Service {
             /* DEV-POINT: 新模型=切线投影 + 头系参考;旧模型=线性 + 世界系(A/B: projtan/projlin)。
              * 头系(EXP-05 §A1.3): w = conj(头Q)·u——头Q=眼镜 IMU 回正系快照(ImuReader.getPose,
              * 数值系=回正体轴 x右/y上/z后, 与 GL 一一对应, VrGlRenderer「G=Q 直接用」实测定案);
-             * u=R(qDelta)·(0,0,−1)=手机相对回正方向(联合回正语义: 回正刻手机前向=头前向=屏法向,
+             * u=R(qDelta)·(0,0,−1)=手机相对回正方向(DEV-POINT: qDelta 现为持机回正系全姿态相对
+             * ——PhoneGazeSource 已修「方向差 roll 盲」根因, 持机横滚不再旋转响应图案;
+             * 联合回正语义: 回正刻手机前向=头前向=屏法向,
              * 双回正链 mRecenterRun 同拍还原)。头动时指针在头固定的 2D 页上钉住。
              * 无 IMU/位姿过期 → 退回世界系 yaw/pitch(原行为, EXP-05 §A1.3 退回语义)。 */
             float yawP = yawDeg, pitchP = pitchDeg;

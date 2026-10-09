@@ -26,7 +26,7 @@ echo "[3/3] 运行测试套件"
 FAIL=0
 for T in com.vrglass.glasstheater.AttitudeSolverTest \
          com.vrglass.glasstheater.OneEuroTest \
-         com.vrglass.glasstheater.PhoneGazeDeltaQuatTest \
+         com.vrglass.glasstheater.GyroGripFrameTest \
          com.vrglass.glasstheater.Ffb4FrameParserTest \
          com.vrglass.glasstheater.ImuReaderPlausibleTest \
          com.vrglass.glasstheater.VirtualPadSourceTest \

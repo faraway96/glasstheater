@@ -32,6 +32,7 @@ for T in com.vrglass.glasstheater.AttitudeSolverTest \
          com.vrglass.glasstheater.VirtualPadSourceTest \
          com.vrglass.glasstheater.desk.RayPanelTest \
          com.vrglass.glasstheater.desk.DeskRowOfTest \
+         com.vrglass.glasstheater.desk.DeskDesk3dTest \
          com.vrglass.glasstheater.GyroProjectTest \
          com.vrglass.glasstheater.GyroIntegrationTest \
          com.vrglass.glasstheater.CmdPadSourceTest; do

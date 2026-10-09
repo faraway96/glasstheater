@@ -119,8 +119,9 @@ public class DeskPreviewActivity extends Activity {
             @Override public void onVideoSize(int w, int h) {
                 if (mGl != null) mGl.setVideoSize(w, h);
             }
-            @Override public void onLibrary(String[] titles) {
-                if (mScene != null) mScene.setLibrary(titles);
+            @Override public void onLibrary(String[] titles, long[] durMs,
+                    int resumeIdx, long resumeMs) {
+                if (mScene != null) mScene.setLibrary(titles, durMs, resumeIdx, resumeMs);
             }
         });
         mGaze = new PhoneGazeSource();
@@ -162,6 +163,12 @@ public class DeskPreviewActivity extends Activity {
         mScene.setBatteryHud("预览 📱 " + phoneBattery() + "% · " + GAZE_NAMES[mGazeMode]);
         loadApps();
         mGl.setScene(mScene);
+        // DEV-DESK3D: 预算自测钩子(渲染器 KNOB 帧计数只读快照, 15s 一条进 logcat;仅预览 harness)
+        mUi.postDelayed(new Runnable() { @Override public void run() {
+            if (mGl == null) return;
+            android.util.Log.i(TAG, "DEV-DESK3D " + VrGlRenderer.statFrameSplit());
+            mUi.postDelayed(this, 15000);
+        }}, 15000);
         if (mGaze != null && mGazeMode != GAZE_OFF) mGaze.recenter();   // 重建 GL 后从恒等起(确定性)
         toast("预览: 顶栏「陀螺仪」按钮切 射线/视角/关, 点屏/音量键=确认, 双指=回正");
     }
@@ -214,6 +221,12 @@ public class DeskPreviewActivity extends Activity {
         @Override public void onPlayMedia(int libIndex) {
             String p = mMedia != null ? mMedia.pathAt(libIndex) : null;
             if (p != null && mMedia != null) mMedia.playPath(p);
+        }
+        @Override public void onWallTap() {   // DES-06 N1 §5-1: 海报墙点击=播当前片(预览同链路)
+            if (mMedia != null) mMedia.playCurrent();
+        }
+        @Override public void onWallSwipe(int dir) {   // N1 §5-2: 轻扫切海报
+            if (mMedia != null) mMedia.stepPoster(dir);
         }
         @Override public void onPointerSrcCycle() {
             SettingsUi.toast(DeskPreviewActivity.this,

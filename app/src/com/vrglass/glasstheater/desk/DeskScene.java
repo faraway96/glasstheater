@@ -29,11 +29,29 @@ import java.util.List;
 public class DeskScene {
     private static final String TAG = "DeskScene";
     private static volatile boolean sBootPlayed;   // P4: 开机动画进程级只播一次
-    /** Dock 五格(P1 贴图定序;P2 点击路由同序) */
-    public static final String[] DOCK_ITEMS = {"媒体库", "设置", "投屏", "巨幕", "返回"};
+    /**
+     * Dock 五格(DES-06 §2.2 重排定案: 媒体库/应用/巨幕/投屏/设置;「返回」格删除——
+     * bit5 返回键现成回 HOME, 格位浪费)。索引即点击路由序(dockCellAction)。
+     */
+    public static final String[] DOCK_ITEMS = {"媒体库", "应用", "巨幕", "投屏", "设置"};
 
     /** 面板组 */
     public static final int G_HOME = 0, G_LIBRARY = 1, G_SETTINGS = 2, G_CAST = 3;
+
+    /* ---- DES-06 §3.1 token(DES-03 的 3D 转译;位图烘焙用) ---- */
+    /** gt_bg_card #1C1C1E @ 88% alpha(浮岛底, 半透明透出环境保留空间感;字面量=纯 JVM 可测, android.jar stub 会炸 clinit) */
+    static final int TOK_BG_CARD = 0xE01C1C1E;   // a=224
+    /** gt_divider #38383A(常态描边;烘焙时 alpha=255 构成 uHover 琥珀掩码带) */
+    static final int TOK_DIVIDER = 0xFF38383A;
+    /** gt_text_primary/secondary/tertiary 三级灰(烘焙 alpha≤240, 避开 0.98 掩码阈值) */
+    static final int TOK_TXT_P = 0xF0FFFFFF;   // a=240(≤240 避开 0.98 hover 掩码阈)
+    static final int TOK_TXT_S = 0xE4AEAEB2;   // a=228
+    static final int TOK_TXT_T = 0xCD8E8E93;   // a=205
+    /** gt_accent #FF9D3F(选中/激活/hover)与 16% soft(选中行底) */
+    static final int TOK_ACCENT = 0xFFFF9D3F;
+    static final int TOK_ACCENT_SOFT = 0x29FF9D3F;
+    /** gt_warning #FFD60A(HUD 电量 <20%) */
+    static final int TOK_WARN = 0xFFFFD60A;
 
     /** 上层回调(GlassService 实现;service 主线程调用) */
     public interface Host {
@@ -43,6 +61,9 @@ public class DeskScene {
         void onPhoneRecenter();              // C2: 「回正」行点击(手机源记参考)
         void onLaunchApp(String pkg);        // P3: 应用网格点击
         void onViewPanelReady(ViewPanel vp, android.view.Display d, int w, int h);  // P3: 设置 VD 就绪
+        /* ---- DES-06 N1 §5-1/§5-2: 海报墙点击=播当前片 / 左右轻扫=切海报 ---- */
+        void onWallTap();                    // 海报墙命中确认
+        void onWallSwipe(int dir);           // +1 下一张 / -1 上一张
     }
 
     private final EnvSphere mEnv = new EnvSphere();
@@ -55,6 +76,14 @@ public class DeskScene {
     private Panel mDock, mLeft;
     private ViewPanel mViewPanel;                      // P3: 右面板=设置 ViewPanel
     private Panel mHud;                                // P3: 电量 HUD(无深度小面板)
+    /**
+     * DES-06 N1 §5-1: 视频墙命中代理(纹理=0 → Panel.draw 早退, 零 draw)。
+     * 几何=渲染器 drawEye3d 巨幕 quad 同式(mDist=3.0/mScreenDeg=62°, 16:9):
+     * halfW=3·tan31°=1.803 → 3.606×2.028m @ z=-3。海报像素本体=DeskMedia 把海报位图
+     * 画进渲染器现成输入 Surface(lockCanvas→SurfaceTexture→OES 同一纹理), 本代理只承担
+     * 射线命中/光标贴面/点击路由(点击=播当前片, 轻扫=切海报)。
+     */
+    private Panel mWall;
     private volatile int mGroup = G_HOME;
 
     /* ---- 输入状态(service 写 / GL 读, mInputLock 保护) ---- */
@@ -82,9 +111,13 @@ public class DeskScene {
     private volatile boolean mRelibPending;            // 媒体库到位重建
     private volatile boolean mResetPending;            // 设置面板重绘(控制源轮换)
     private volatile String[] mLibTitles;              // DEV-T1(A1): 主线程写(setLibrary)/GL 读(sideBitmapFor)
+    private volatile long[] mLibDurs;                  // DES-06 §4.3: 行卡时长副行(与 titles 同序同写纪律)
+    private volatile int mResumeIdx = -1;              // N1: PlayHistory 断点行(置顶行)
+    private volatile long mResumeMs;
     /* ---- P3: 应用网格 + 电量 HUD ---- */
     private volatile String[] mAppNames, mAppPkgs;     // DEV-T1(A1 同类): 主线程写(setApps)/GL 读(drawAppsGrid/maxAppPage)
     private volatile android.graphics.Bitmap[] mAppIcons;   // DEV-T1(N3): 图标线程写/GL 读, 仅 mAppsPending volatile 不保数组引用可见
+    private volatile boolean[] mAppVd;                 // DES-06 N3: VD 可上镜角标(主线程 setApps 算好/GL 只读)
     private volatile boolean mAppsPending;             // 图标线程装载完成 → 重建 HOME 左
     private volatile String mHudText = "…";
     private volatile boolean mHudPending;
@@ -100,6 +133,11 @@ public class DeskScene {
     private volatile int mAppPage;                     // DEV-T1(A1): 主线程写(onTouch/setApps)/GL 读(drawAppsGrid)
     private int mLastTouchX = -1;
     private long mLastFlipMs;
+    /* ---- DES-06 §5-3: 设置 ViewPanel 显隐 + Dock 激活格重绘(事件频度, 非每帧) ---- */
+    private volatile boolean mVpShown = true;          // 显隐意图(GL 淡出完成后才真正跳过绘制)
+    private volatile float mVpAlpha = 1f;              // 面板渐变乘子(GL 读写)
+    private volatile int mVpAnim;                      // 0 无 1 淡出 2 淡入(GL 读写)
+    private volatile boolean mDockPending;             // Dock 位图重绘请求(激活格变化)
 
     /* ---- 光标/射线资源 ---- */
     private int mGazeTex, mLineTex;
@@ -151,8 +189,9 @@ public class DeskScene {
             u = mLastHitU;
             v = mLastHitV;
         }
-        if (bit == 5) {                              // 返回 → 回 HOME 组
-            if (mGroup != G_HOME) switchGroup(G_HOME);
+        if (bit == 5) {                              // 返回 → 收设置面板(DES-06 §5-3), 否则回 HOME 组
+            if (mVpShown) toggleViewPanel();
+            else if (mGroup != G_HOME) switchGroup(G_HOME);
             return;
         }
         if (bit != 0 && bit != 1) return;
@@ -163,14 +202,14 @@ public class DeskScene {
             if (idx < 0) idx = 0;
             if (idx >= DOCK_ITEMS.length) idx = DOCK_ITEMS.length - 1;
             android.util.Log.i(TAG, "dock click: " + DOCK_ITEMS[idx]);
-            switch (idx) {
-                case 0: switchGroup(G_LIBRARY); break;
-                case 1: switchGroup(G_SETTINGS); break;
-                case 2: switchGroup(G_CAST); break;
-                case 3:
+            switch (dockCellAction(idx)) {
+                case ACT_LIBRARY: switchGroup(G_LIBRARY); break;
+                case ACT_HOME: switchGroup(G_HOME); break;
+                case ACT_CAST: switchGroup(G_CAST); break;
+                case ACT_THEATER:
                     if (mHost != null) mHost.onLaunchTheater();
                     break;
-                default: switchGroup(G_HOME); break;
+                default: toggleViewPanel(); break;   // DES-06 §5-3: 「设置」=ViewPanel 显隐
             }
         } else if (p == mViewPanel) {
             // P3: 设置 ViewPanel 射线确认 → MotionEvent 注入(滑条拖动沿途 MOVE)
@@ -178,6 +217,9 @@ public class DeskScene {
                 mVpPressed = true;
                 mViewPanel.dispatchTouch(u, v, android.view.MotionEvent.ACTION_DOWN);
             }
+        } else if (p == mWall) {
+            // DES-06 §5-1: 海报墙点击=播当前海报片(命中区=整墙, 无需 UV 细分)
+            if (mHost != null) mHost.onWallTap();
         } else if (mGroup == G_HOME && p == mLeft) {
             // P3/P4: 应用网格 2×4 × N 页
             int col = u < 0.5f ? 0 : 1;
@@ -203,20 +245,57 @@ public class DeskScene {
         mAnimPhase = 1;
     }
 
-    /** P4: 触摸板滑动 → 应用网格翻页(dx<0 左滑=下一页;docs/07 §4.4 管线) */
+    /* ---- DES-06 §5-3: Dock「设置」=ViewPanel 显隐(alpha 渐变复用 150/200ms 节奏)
+     *  动作常量包私有(单测 DeskDesk3dTest 断言路由映射;static final 不可变) ---- */
+    static final int ACT_LIBRARY = 0, ACT_HOME = 1, ACT_THEATER = 2, ACT_CAST = 3, ACT_PANEL = 4;
+
+    /** Dock 格→动作映射(纯函数, 单测钉住重排后的路由序) */
+    static int dockCellAction(int cell) {
+        switch (cell) {
+            case 0: return ACT_LIBRARY;   // 媒体库
+            case 1: return ACT_HOME;      // 应用(主页网格)
+            case 2: return ACT_THEATER;   // 巨幕
+            case 3: return ACT_CAST;      // 投屏
+            default: return ACT_PANEL;    // 设置=面板显隐
+        }
+    }
+
+    /** 当前 Dock 激活格(琥珀描边+图标;-1=无)。组切换/面板显隐后重绘 Dock 位图。 */
+    private int dockActiveCell() {
+        if (mGroup == G_LIBRARY) return 0;
+        if (mGroup == G_HOME) return 1;
+        if (mGroup == G_CAST) return 3;
+        if (mVpShown) return 4;
+        return -1;
+    }
+
+    private void toggleViewPanel() {
+        mVpShown = !mVpShown;
+        mVpAnim = mVpShown ? 2 : 1;   // 2=淡入(先显后渐) 1=淡出(渐完再隐)
+        if (mVpShown) mVpAlpha = 0f;
+        mDockPending = true;          // Dock 激活格随显隐重绘
+    }
+
+    /** P4: 触摸板滑动 → 应用网格翻页 / 海报墙轻扫切海报(dx<0 左滑=下一张;docs/07 §4.4 管线) */
     public void onTouch(int x, int y, boolean contact) {
         if (!contact) { mLastTouchX = -1; return; }
-        if (mLastTouchX >= 0 && mGroup == G_HOME && mAnimPhase == 0) {
+        if (mLastTouchX >= 0 && mAnimPhase == 0) {
             int dx = x - mLastTouchX;
             long now = android.os.SystemClock.uptimeMillis();
             if (Math.abs(dx) > 45 && now - mLastFlipMs > 400) {
-                int max = maxAppPage();
-                int np = mAppPage + (dx < 0 ? 1 : -1);
-                if (np >= 0 && np <= max && np != mAppPage) {
-                    mAppPage = np;
-                    mAppsPending = true;           // GL 帧头重建当前页
-                    mGroupAlpha = 0.2f;            // 轻渐变
-                    mAnimPhase = 2;
+                Panel last;
+                synchronized (mInputLock) { last = mLastPanel; }
+                if (last == mWall) {                     // DES-06 §5-2: 作用域=海报墙命中 → 切海报
+                    if (mHost != null) mHost.onWallSwipe(dx < 0 ? 1 : -1);
+                } else if (mGroup == G_HOME) {           // 现状: 主页组 → 应用网格翻页
+                    int max = maxAppPage();
+                    int np = mAppPage + (dx < 0 ? 1 : -1);
+                    if (np >= 0 && np <= max && np != mAppPage) {
+                        mAppPage = np;
+                        mAppsPending = true;           // GL 帧头重建当前页
+                        mGroupAlpha = 0.2f;            // 轻渐变
+                        mAnimPhase = 2;
+                    }
                 }
                 mLastFlipMs = now;
             }
@@ -231,14 +310,29 @@ public class DeskScene {
 
     /** DeskMedia 扫库完成 → 重建媒体库面板(GL 帧头消费) */
     public void setLibrary(String[] titles) {
+        setLibrary(titles, null, -1, 0);
+    }
+
+    /** DES-06 §4.3/N1: 含时长副行与断点行(PlayHistory 首条已由 DeskMedia 置顶到 0 行)。 */
+    public void setLibrary(String[] titles, long[] durMs, int resumeIdx, long resumeMs) {
         mLibTitles = titles;
+        mLibDurs = durMs;
+        mResumeIdx = resumeIdx;
+        mResumeMs = resumeMs;
         mRelibPending = true;
     }
 
     /** P3: 应用清单(名字+包名对齐;图标后台线程加载, 完成后重建 HOME 左) */
     public void setApps(String[] names, String[] pkgs) {
+        setApps(names, pkgs, null);
+    }
+
+    /** DES-06 N3: 含 VD 可上镜角标(宿主经 LauncherApps.vdUsable 预计算, 与 tryLaunchVd
+     *  守卫同源;desk 包不依赖 VdSession——宿主同包可见性收口)。 */
+    public void setApps(String[] names, String[] pkgs, boolean[] vdUsable) {
         mAppNames = names;
         mAppPkgs = pkgs;
+        mAppVd = vdUsable;
         mAppIcons = null;
         mAppPage = 0;
         mAppsPending = true;
@@ -350,6 +444,8 @@ public class DeskScene {
         // P3: 电量 HUD(顶部小面板)
         mHud = new Panel(0f, 1.05f, -2.2f, 0.86f, 0.13f, 0f);
         mHud.setTexture(texOf(drawHudBitmap()), HudW, HudH);
+        // DES-06 N1 §5-1: 视频墙命中代理(无纹理, 不产生 draw call)
+        mWall = new Panel(0f, 0f, -3.0f, 3.606f, 2.028f, 0f, 0f);
         Bitmap d = drawDockBitmap();
         if (d != null) mDock.setTexture(texOf(d), DockW, DockH);
         rebuildGroupTex();
@@ -357,22 +453,45 @@ public class DeskScene {
         mPanels.add(mLeft);
         mPanels.add(mViewPanel);
         mPanels.add(mHud);
+        mPanels.add(mWall);
     }
 
-    /** P3: 电量 HUD 位图 */
+    /** P3: 电量 HUD 位图(DES-06 §4.2: 深色浮岛同底样式;任一电量 <20% → gt_warning) */
     private static final int HudW = 512, HudH = 76;
     private Bitmap drawHudBitmap() {
         Bitmap b = Bitmap.createBitmap(HudW, HudH, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(Color.argb(150, 10, 10, 12));
-        c.drawRoundRect(new RectF(0, 0, HudW, HudH), 30f, 30f, p);
+        p.setColor(TOK_BG_CARD);
+        float rad = 24f;
+        RectF rr = new RectF(4, 4, HudW - 4, HudH - 4);
+        c.drawRoundRect(rr, rad, rad, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(2f);
+        p.setColor(TOK_DIVIDER);
+        c.drawRoundRect(rr, rad, rad, p);
         Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
-        t.setColor(Color.argb(235, 245, 245, 245));
-        t.setTextSize(44f);
+        t.setColor(lowBatt(mHudText) ? TOK_WARN : TOK_TXT_P);   // DES-06 §3.1: 低电量语义色
+        t.setTextSize(40f);
         t.setTextAlign(Paint.Align.CENTER);
         c.drawText(mHudText, HudW / 2f, HudH * 0.68f, t);
         return b;
+    }
+
+    /** HUD 文本内任一「NN%」≤20 → true(纯函数, 单测钉住)。 */
+    static boolean lowBatt(String hud) {
+        if (hud == null) return false;
+        for (int i = 0; i < hud.length(); i++) {
+            if (hud.charAt(i) != '%') continue;
+            int j = i - 1, v = 0, mul = 1;
+            while (j >= 0 && hud.charAt(j) >= '0' && hud.charAt(j) <= '9') {
+                v += (hud.charAt(j) - '0') * mul;
+                mul *= 10;
+                j--;
+            }
+            if (mul > 1 && v <= 20) return true;
+        }
+        return false;
     }
 
     private void applyGroupTex() {
@@ -380,6 +499,7 @@ public class DeskScene {
         if (mLeft != null && mTexL[g] != 0) {
             mLeft.setTexture(mTexL[g], SideW, SideH);
         }
+        mDockPending = true;   // DES-06 §4.2: 激活格随当前组切换(琥珀描边+图标两态)
         // P3: 右面板为 ViewPanel(常驻设置), 组切换只换左面板
     }
 
@@ -402,23 +522,22 @@ public class DeskScene {
             Bitmap b = panelBase(SideW, SideH);
             Canvas c = new Canvas(b);
             Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
-            t.setColor(Color.WHITE);
-            t.setTextSize(64f);
-            t.setFakeBoldText(true);
+            t.setColor(TOK_TXT_S);
+            t.setTextSize(36f);
             c.drawText("应用", 56f, 110f, t);
             Paint pg = new Paint(Paint.ANTI_ALIAS_FLAG);
-            pg.setColor(Color.argb(180, 220, 220, 220));
-            pg.setTextSize(36f);
+            pg.setColor(TOK_TXT_T);
+            pg.setTextSize(28f);
             pg.setTextAlign(Paint.Align.RIGHT);
             int max = maxAppPage();
             c.drawText((mAppPage + 1) + "/" + (max + 1) + (max > 0 ? "  ←滑" : ""),
                     SideW - 48f, 110f, pg);
             Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
-            line.setColor(Color.argb(90, 255, 255, 255));
-            line.setStrokeWidth(3f);
+            line.setColor(TOK_DIVIDER);
+            line.setStrokeWidth(2f);
             c.drawLine(48f, 148f, SideW - 48f, 148f, line);
             Paint lb = new Paint(Paint.ANTI_ALIAS_FLAG);
-            lb.setColor(Color.argb(225, 240, 240, 240));
+            lb.setColor(TOK_TXT_P);
             lb.setTextSize(34f);
             lb.setTextAlign(Paint.Align.CENTER);
             float top = 210f, rh = (SideH - 210f) / 4f;
@@ -436,13 +555,26 @@ public class DeskScene {
                             new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));
                 } else {
                     Paint ph = new Paint(Paint.ANTI_ALIAS_FLAG);
-                    ph.setColor(has ? Color.argb(70, 255, 255, 255)
-                            : Color.argb(28, 255, 255, 255));
+                    ph.setColor(has ? TOK_TXT_T : TOK_DIVIDER);
+                    ph.setAlpha(has ? 70 : 40);
                     c.drawCircle(cx, cy, 52f, ph);
                 }
                 String nm = has ? mAppNames[idx] : "";
+                boolean vd = mAppVd != null && idx < mAppVd.length && mAppVd[idx];
                 if (nm.length() > 9) nm = nm.substring(0, 9);
+                if (has && !vd) {   // DES-06 N3: 仅手机应用=灰点+「·手机」副行缀(三级灰名)
+                    lb.setColor(TOK_TXT_T);
+                    if (nm.length() > 7) nm = nm.substring(0, 7);
+                    nm = nm + "·手机";
+                } else {
+                    lb.setColor(TOK_TXT_P);
+                }
                 c.drawText(nm, cx, top + rh * (i / 2) + rh - 26f, lb);
+                if (has) {   // N3 角标: 右上 8dp 琥珀点(VD 可上镜)/灰点(仅手机)
+                    Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    dot.setColor(vd ? TOK_ACCENT : TOK_TXT_T);
+                    c.drawCircle(cx + 46f, cy - 46f, 9f, dot);
+                }
             }
             return b;
         } catch (Throwable e) {
@@ -453,16 +585,8 @@ public class DeskScene {
     private Bitmap sideBitmapFor(int group) {
         switch (group) {
             case G_HOME: return drawAppsGrid();
-            case G_LIBRARY: {
-                String[] t = mLibTitles;
-                String[] rows = new String[4];
-                for (int i = 0; i < 4; i++) {
-                    String s = t != null && i < t.length ? t[i] : "——";
-                    if (s.length() > 14) s = s.substring(0, 14) + "…";
-                    rows[i] = "▶ " + (i + 1) + ". " + s;
-                }
-                return drawSideBitmap("媒体库", rows);
-            }
+            case G_LIBRARY:
+                return drawLibraryBitmap();
             case G_SETTINGS: {
                 int src = VrController.getPointerSrc();   // ARCH-1②: 读走 getter
                 String name = src == 1 ? "触摸板拖动"
@@ -532,9 +656,18 @@ public class DeskScene {
             }
         }
         stepGroupAnim();
+        stepVpAnim();
         if (mRelibPending) { mRelibPending = false; rebuildGroupTex(); }
         if (mResetPending) { mResetPending = false; rebuildGroupTex(); }
         if (mAppsPending) { mAppsPending = false; rebuildGroupTex(); }
+        if (mDockPending) {
+            mDockPending = false;
+            if (mDock != null) {                        // DES-06 §4.2: Dock 激活格两态(烘焙位图切换)
+                int old = mDock.getTexture();
+                mDock.setTexture(texOf(drawDockBitmap()), DockW, DockH);
+                if (old != 0) DeskGL.deleteTextureLater(old);
+            }
+        }
         if (mHudPending) {
             mHudPending = false;
             int old = mHud.getTexture();
@@ -551,8 +684,9 @@ public class DeskScene {
             mLeft.setAlphaMul(mGroupAlpha);                    // P4: 组渐变
             mLeft.draw(vpX, vpY, vpW, vpH, proj, view);
         }
-        if (mViewPanel != null) {
+        if (mViewPanel != null && mVpAlpha > 0.02f) {
             maybeVpMove();                                     // 按压中沿途 MOVE(~30Hz)
+            mViewPanel.setAlphaMul(mVpAlpha);                  // DES-06 §5-3: 显隐渐变
             mViewPanel.draw(vpX, vpY, vpW, vpH, proj, view);   // OES 自绘
         }
         if (mDock != null) mDock.draw(vpX, vpY, vpW, vpH, proj, view);
@@ -565,11 +699,26 @@ public class DeskScene {
     /** 渲染器每眼注入 boot roll(左 rL/右 rR, 与视频墙同规则) */
     public void setBootRoll(int r) { mBootRoll = r; }
 
+    /** DES-06 §5-3: ViewPanel 显隐渐变步进(与组渐变同节奏:150ms 出 / 200ms 入)。
+     *  帧间隔由 stepGroupAnim 统一测得写入 mFrameDt(其先更新 mLastFrameNs, 本方法须后跑)。 */
+    private void stepVpAnim() {
+        if (mVpAnim == 1) {
+            mVpAlpha -= mFrameDt / 150f;
+            if (mVpAlpha <= 0f) { mVpAlpha = 0f; mVpAnim = 0; }
+        } else if (mVpAnim == 2) {
+            mVpAlpha += mFrameDt / 200f;
+            if (mVpAlpha >= 1f) { mVpAlpha = 1f; mVpAnim = 0; }
+        }
+    }
+
+    private float mFrameDt = 16f;
+
     /** P4: 组渐变步进(帧间隔驱动;150ms 出 / 200ms 入) */
     private void stepGroupAnim() {
         long now = android.os.SystemClock.uptimeMillis();
         long dt = mLastFrameNs == 0 ? 16 : Math.min(100, now - mLastFrameNs);
         mLastFrameNs = now;
+        mFrameDt = dt;
         if (mAnimPhase == 1) {
             mGroupAlpha -= dt / 150f;
             if (mGroupAlpha <= 0f) {
@@ -609,6 +758,7 @@ public class DeskScene {
         mHit.panel = null;
         for (int i = 0; i < mPanels.size(); i++) {
             Panel p = mPanels.get(i);
+            if (p == mViewPanel && mVpAlpha <= 0.05f) continue;   // DES-06 §5-3: 面板隐藏期不参与命中(数学零改动)
             if (p.rayHit(mRayO, mRayD, mBest)
                     && (!mHasHit || mBest.t < mHit.t)) {
                 mHasHit = true;
@@ -657,6 +807,7 @@ public class DeskScene {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glUniform1i(DeskGL.uniformTex(), 0);
         GLES20.glUniformMatrix4fv(DeskGL.uniformMVP(), 1, false, mVP, 0);
+        GLES20.glUniform4f(DeskGL.uniformHover(), 0f, 0f, 0f, 0f);   // 射线/光标不进 hover 掩码
         float ex, ey, ez;
         if (mHasHit) {
             ex = mHit.px; ey = mHit.py; ez = mHit.pz;          // 只画到命中点(docs/07 §4.1)
@@ -704,7 +855,8 @@ public class DeskScene {
             Matrix.multiplyMM(mMVP, 0, mVP, 0, mModel, 0);
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mGazeTex);
             GLES20.glUniformMatrix4fv(DeskGL.uniformMVP(), 1, false, mMVP, 0);
-            GLES20.glUniform4f(DeskGL.uniformTint(), 1f, 1f, 1f, 1f);
+            // DES-06 §3.1: 光标环 gt_accent 着色(Gaze_1 白环 × 琥珀 tint, uniform 零重烘焙)
+            GLES20.glUniform4f(DeskGL.uniformTint(), 1f, Panel.HOVER_G, Panel.HOVER_B, 1f);
             FloatBuffer fb = DeskGL.unitQuad();
             GLES20.glVertexAttribPointer(DeskGL.attribPos(), 3, GLES20.GL_FLOAT,
                     false, 20, fb);
@@ -717,47 +869,46 @@ public class DeskScene {
         }
     }
 
-    /* ================= 面板位图(华为观感, 沿用 P1) ================= */
+    /* ================= 面板位图(DES-06 深色提纯浮岛, 全自绘) ================= */
 
     private static final int DockW = 1024, DockH = 288;
     private static final int SideW = 640, SideH = 896;
 
+    /**
+     * 浮岛底样式(DES-06 §3.1/§4.2):底 gt_bg_card #1C1C1E@88% 半透明透出环境 + gt_divider
+     * 描边(线宽按画布宽归一:640 画布 2px / 1024 画布 3px, 镜内 ≈1 物理像素的发丝线)。
+     * 描边 alpha=255、面 alpha=224 —— 255 带即 hover 琥珀 uniform 的着色器掩码(DeskGL), 零重烘焙。
+     * 原华为 background_1.png(白面板)退役:DES-06 §3.2「继续自绘深化」路线, 常量保留仅作接口。
+     */
     private Bitmap panelBase(int w, int h) {
-        Bitmap bg = mAm != null ? DeskAssets.readBitmap(mAm, DeskAssets.PANEL_BG) : null;
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
-        if (bg != null) {
-            Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
-            c.drawBitmap(bg, null, new RectF(0, 0, w, h), p);
-            bg.recycle();
-        } else {
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setColor(Color.argb(178, 10, 10, 12));
-            float rad = h / 12f;
-            c.drawRoundRect(new RectF(4, 4, w - 4, h - 4), rad, rad, p);
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(6f);
-            p.setColor(Color.argb(230, 245, 245, 245));
-            c.drawRoundRect(new RectF(10, 10, w - 10, h - 10), rad, rad, p);
-        }
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        float rad = h / 12f;
+        p.setColor(TOK_BG_CARD);
+        c.drawRoundRect(new RectF(4, 4, w - 4, h - 4), rad, rad, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(2f, w / 320f));
+        p.setColor(TOK_DIVIDER);
+        c.drawRoundRect(new RectF(4, 4, w - 4, h - 4), rad, rad, p);
         return b;
     }
 
+    /** 侧板通用位图(标题=二级灰 36px, 行=一级白 44px;行几何与 rowOf 精确对齐, DEV-T2 钉住) */
     private Bitmap drawSideBitmap(String title, String[] rows) {
         try {
             Bitmap b = panelBase(SideW, SideH);
             Canvas c = new Canvas(b);
             Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
-            t.setColor(Color.WHITE);
-            t.setTextSize(64f);
-            t.setFakeBoldText(true);
+            t.setColor(TOK_TXT_S);
+            t.setTextSize(36f);
             c.drawText(title, 56f, 110f, t);
             Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
-            line.setColor(Color.argb(90, 255, 255, 255));
-            line.setStrokeWidth(3f);
+            line.setColor(TOK_DIVIDER);
+            line.setStrokeWidth(2f);
             c.drawLine(48f, 148f, SideW - 48f, 148f, line);
-            t.setTextSize(52f);
-            t.setColor(Color.argb(225, 240, 240, 240));
+            t.setTextSize(44f);
+            t.setColor(TOK_TXT_P);
             float rowH = (SideH - 210f) / rows.length;
             for (int i = 0; i < rows.length; i++) {
                 c.drawText(rows[i], 64f, 210f + rowH * i + rowH * 0.62f, t);
@@ -768,27 +919,120 @@ public class DeskScene {
         }
     }
 
+    /**
+     * 媒体库行卡(DES-06 §4.3 信息层级):片名 44px 一级白 + 序号 28px 三级灰;
+     * 行高沿用 rowOf 几何(4 行;8 行版与 DEV-T2 行判定/网格命中区冲突, P1 单独议)。
+     * N1 批接 DeskMedia 后追加时长副行与断点琥珀行。
+     */
+    private Bitmap drawLibraryBitmap() {
+        try {
+            String[] t = mLibTitles;
+            Bitmap b = panelBase(SideW, SideH);
+            Canvas c = new Canvas(b);
+            Paint title = new Paint(Paint.ANTI_ALIAS_FLAG);
+            title.setColor(TOK_TXT_S);
+            title.setTextSize(36f);
+            c.drawText("媒体库", 56f, 110f, title);
+            Paint pg = new Paint(Paint.ANTI_ALIAS_FLAG);
+            pg.setColor(TOK_TXT_T);
+            pg.setTextSize(28f);
+            pg.setTextAlign(Paint.Align.RIGHT);
+            if (t == null) {
+                c.drawText("扫描中…", SideW - 48f, 110f, pg);
+                return b;
+            }
+            if (t.length == 0) {   // DES-06 §4.3 空态
+                Paint empty = new Paint(Paint.ANTI_ALIAS_FLAG);
+                empty.setColor(TOK_TXT_T);
+                empty.setTextSize(32f);
+                empty.setTextAlign(Paint.Align.CENTER);
+                c.drawText("媒体库为空 · 可在手机 App 添加", SideW / 2f, SideH / 2f, empty);
+                return b;
+            }
+            pg.setTextAlign(Paint.Align.LEFT);
+            Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+            line.setColor(TOK_DIVIDER);
+            line.setStrokeWidth(2f);
+            c.drawLine(48f, 148f, SideW - 48f, 148f, line);
+            Paint num = new Paint(Paint.ANTI_ALIAS_FLAG);
+            num.setColor(TOK_TXT_T);
+            num.setTextSize(28f);
+            Paint name = new Paint(Paint.ANTI_ALIAS_FLAG);
+            name.setColor(TOK_TXT_P);
+            name.setTextSize(44f);
+            Paint sub = new Paint(Paint.ANTI_ALIAS_FLAG);
+            sub.setTextSize(28f);
+            float rowH = (SideH - 210f) / 4f;
+            for (int i = 0; i < 4; i++) {
+                String s = i < t.length ? t[i] : "——";
+                if (s.length() > 11) s = s.substring(0, 11) + "…";
+                float rowTop = 210f + rowH * i;
+                c.drawText(String.valueOf(i + 1), 56f, rowTop + rowH * 0.58f, num);
+                c.drawText(s, 118f, rowTop + rowH * 0.50f, name);
+                if (i < t.length) {   // DES-06 §4.3: 副行=时长(三级灰);断点行=「▶ 看到 mm:ss」琥珀
+                    boolean resume = i == mResumeIdx;
+                    sub.setColor(resume ? TOK_ACCENT : TOK_TXT_T);
+                    if (resume) {
+                        sub.setTextAlign(Paint.Align.LEFT);
+                        c.drawText("▶ 看到 " + DeskMedia.mmss(mResumeMs), 118f,
+                                rowTop + rowH * 0.84f, sub);
+                    } else {
+                        long dur = mLibDurs != null && i < mLibDurs.length ? mLibDurs[i] : 0;
+                        sub.setTextAlign(Paint.Align.RIGHT);
+                        if (dur > 0) c.drawText(DeskMedia.mmss(dur), SideW - 48f,
+                                rowTop + rowH * 0.84f, sub);
+                    }
+                }
+                if (i < 3) c.drawLine(48f, 210f + rowH * (i + 1), SideW - 48f,
+                        210f + rowH * (i + 1), line);
+            }
+            return b;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /**
+     * Dock 位图(DES-06 §4.2 重排定案):五格 媒体库/应用/巨幕/投屏/设置。
+     * 激活格=琥珀描边圆角框+图标 gt_accent(dockActiveCell, 烘焙两态位图切换——事件频度重绘,
+     * 组切换/面板显隐时走 mDockPending);非激活图标/文字=三级灰。深色底由 panelBase 出。
+     */
     private Bitmap drawDockBitmap() {
         try {
             Bitmap b = panelBase(DockW, DockH);
             Canvas c = new Canvas(b);
             int n = DOCK_ITEMS.length;
             float cellW = DockW / (float) n;
-            // 实测(2026-10-08 预览): background_1.png 是白色面板 → 图标/文字用深色
+            int active = dockActiveCell();
             Paint icon = new Paint(Paint.ANTI_ALIAS_FLAG);
-            icon.setColor(Color.argb(235, 42, 42, 48));
+            icon.setColor(TOK_TXT_T);
+            Paint iconActive = new Paint(Paint.ANTI_ALIAS_FLAG);
+            iconActive.setColor(TOK_ACCENT);
+            iconActive.setAlpha(240);
             Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
-            label.setColor(Color.argb(200, 60, 60, 66));
+            label.setColor(TOK_TXT_S);
             label.setTextSize(40f);
             label.setTextAlign(Paint.Align.CENTER);
+            Paint labelActive = new Paint(label);
+            labelActive.setColor(TOK_ACCENT);
             float cy = DockH * 0.40f;
             float s = DockH * 0.34f;
             for (int i = 0; i < n; i++) {
                 float cx = cellW * i + cellW / 2f;
-                drawGlyph(c, icon, i, cx, cy, s);
-                c.drawText(DOCK_ITEMS[i], cx, DockH - 26f, label);
+                boolean on = i == active;
+                if (on) {   // 激活格: 琥珀描边圆角框(烘焙态)
+                    Paint hl = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    hl.setStyle(Paint.Style.STROKE);
+                    hl.setStrokeWidth(4f);
+                    hl.setColor(TOK_ACCENT);
+                    c.drawRoundRect(new RectF(cellW * i + 22f, 22f, cellW * (i + 1) - 22f,
+                            DockH - 22f), 36f, 36f, hl);
+                }
+                drawGlyph(c, on ? iconActive : icon, i, cx, cy, s);
+                c.drawText(DOCK_ITEMS[i], cx, DockH - 26f, on ? labelActive : label);
                 Paint sep = new Paint(Paint.ANTI_ALIAS_FLAG);
-                sep.setColor(Color.argb(70, 40, 40, 46));
+                sep.setColor(TOK_DIVIDER);
+                sep.setAlpha(160);
                 sep.setStrokeWidth(2f);
                 if (i > 0) c.drawLine(cellW * i, DockH * 0.12f, cellW * i, DockH * 0.82f, sep);
             }
@@ -798,52 +1042,69 @@ public class DeskScene {
         }
     }
 
-    /** 极简线条图标(华为 Dock 原版在 ETC2 图集未解出 → 自绘, docs/06 §8) */
+    /**
+     * 极简线条图标(desk-alpha1 自绘延续;DES-06 重排后语义序:0 媒体库(胶片条)
+     * 1 应用(四宫格) 2 巨幕(播放) 3 投屏(屏+底座) 4 设置(齿轮))。
+     */
     private void drawGlyph(Canvas c, Paint p, int which, float cx, float cy, float s) {
         switch (which) {
-            case 0:
-                float g = s * 0.42f, o = s * 0.16f;
-                c.drawRect(cx - g - o, cy - g - o, cx - o, cy - o, p);
-                c.drawRect(cx + o, cy - g - o, cx + g + o, cy - o, p);
-                c.drawRect(cx - g - o, cy + o, cx - o, cy + g + o, p);
-                c.drawRect(cx + o, cy + o, cx + g + o, cy + g + o, p);
+            case 0: {   // 媒体库: 胶片条(圆角矩形+两侧齿孔+中缝)
+                Paint st = new Paint(p);
+                st.setStyle(Paint.Style.STROKE);
+                st.setStrokeWidth(s * 0.14f);
+                st.setStrokeJoin(Paint.Join.ROUND);
+                c.drawRoundRect(new RectF(cx - s * 0.8f, cy - s * 0.55f,
+                        cx + s * 0.8f, cy + s * 0.55f), s * 0.16f, s * 0.16f, st);
+                c.drawLine(cx - s * 0.42f, cy - s * 0.55f, cx - s * 0.42f, cy + s * 0.55f, st);
+                c.drawLine(cx + s * 0.42f, cy - s * 0.55f, cx + s * 0.42f, cy + s * 0.55f, st);
                 break;
+            }
             case 1:
-                c.drawCircle(cx, cy, s * 0.8f, p);
-                Paint hole = new Paint(Paint.ANTI_ALIAS_FLAG);
-                hole.setColor(Color.argb(255, 20, 20, 24));
-                c.drawCircle(cx, cy, s * 0.34f, hole);
-                c.drawRect(cx - s * 0.12f, cy - s, cx + s * 0.12f, cy - s * 0.62f, p);
-                c.drawRect(cx - s * 0.12f, cy + s * 0.62f, cx + s * 0.12f, cy + s, p);
+                float g = s * 0.42f, o = s * 0.16f;
+                c.drawRoundRect(new RectF(cx - g - o, cy - g - o, cx - o, cy - o), 6f, 6f, p);
+                c.drawRoundRect(new RectF(cx + o, cy - g - o, cx + g + o, cy - o), 6f, 6f, p);
+                c.drawRoundRect(new RectF(cx - g - o, cy + o, cx - o, cy + g + o), 6f, 6f, p);
+                c.drawRoundRect(new RectF(cx + o, cy + o, cx + g + o, cy + g + o), 6f, 6f, p);
                 break;
-            case 2:
-                c.drawRect(cx - s * 0.85f, cy - s * 0.62f, cx + s * 0.85f, cy + s * 0.55f, p);
-                Paint arc = new Paint(Paint.ANTI_ALIAS_FLAG);
-                arc.setStyle(Paint.Style.STROKE);
-                arc.setStrokeWidth(s * 0.14f);
-                arc.setColor(Color.argb(255, 20, 20, 24));
-                c.drawLine(cx - s * 0.5f, cy + s * 0.85f, cx + s * 0.5f, cy + s * 0.85f, arc);
-                break;
-            case 3: {
+            case 2: {   // 巨幕: 圆角屏+播放三角
+                Paint st = new Paint(p);
+                st.setStyle(Paint.Style.STROKE);
+                st.setStrokeWidth(s * 0.14f);
+                st.setStrokeJoin(Paint.Join.ROUND);
+                c.drawRoundRect(new RectF(cx - s * 0.85f, cy - s * 0.62f,
+                        cx + s * 0.85f, cy + s * 0.62f), s * 0.14f, s * 0.14f, st);
                 Path t = new Path();
-                t.moveTo(cx - s * 0.45f, cy - s * 0.75f);
-                t.lineTo(cx + s * 0.75f, cy);
-                t.lineTo(cx - s * 0.45f, cy + s * 0.75f);
+                t.moveTo(cx - s * 0.18f, cy - s * 0.26f);
+                t.lineTo(cx + s * 0.30f, cy);
+                t.lineTo(cx - s * 0.18f, cy + s * 0.26f);
                 t.close();
                 c.drawPath(t, p);
                 break;
             }
-            default: {
-                Path a = new Path();
-                a.moveTo(cx + s * 0.4f, cy - s * 0.7f);
-                a.lineTo(cx - s * 0.45f, cy);
-                a.lineTo(cx + s * 0.4f, cy + s * 0.7f);
+            case 3: {   // 投屏: 屏+发射弧
                 Paint st = new Paint(p);
                 st.setStyle(Paint.Style.STROKE);
-                st.setStrokeWidth(s * 0.28f);
+                st.setStrokeWidth(s * 0.14f);
                 st.setStrokeJoin(Paint.Join.ROUND);
-                st.setStrokeCap(Paint.Cap.ROUND);
-                c.drawPath(a, st);
+                c.drawRoundRect(new RectF(cx - s * 0.8f, cy - s * 0.75f,
+                        cx + s * 0.8f, cy + s * 0.30f), s * 0.14f, s * 0.14f, st);
+                c.drawLine(cx - s * 0.5f, cy + s * 0.7f, cx + s * 0.5f, cy + s * 0.7f, st);
+                c.drawCircle(cx, cy - s * 0.22f, s * 0.13f, p);
+                break;
+            }
+            default: {  // 设置: 齿轮(描边环+齿;全 alpha≤240 不进 hover 掩码带)
+                Paint st = new Paint(p);
+                st.setStyle(Paint.Style.STROKE);
+                st.setStrokeWidth(s * 0.16f);
+                c.drawCircle(cx, cy, s * 0.42f, st);
+                for (int k = 0; k < 8; k++) {
+                    double a = k * Math.PI / 4f;
+                    float x1 = cx + (float) Math.cos(a) * s * 0.58f;
+                    float y1 = cy + (float) Math.sin(a) * s * 0.58f;
+                    float x2 = cx + (float) Math.cos(a) * s * 0.78f;
+                    float y2 = cy + (float) Math.sin(a) * s * 0.78f;
+                    c.drawLine(x1, y1, x2, y2, st);
+                }
                 break;
             }
         }

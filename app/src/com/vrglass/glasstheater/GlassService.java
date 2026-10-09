@@ -2113,8 +2113,11 @@ public class GlassService extends Service {
                                 ((GlassPresentation) mIdle).setVideoSize(w, h);
                             }
                         }
-                        @Override public void onLibrary(String[] titles) {
-                            if (mDeskScene != null) mDeskScene.setLibrary(titles);
+                        @Override public void onLibrary(String[] titles, long[] durMs,
+                                int resumeIdx, long resumeMs) {
+                            if (mDeskScene != null) {
+                                mDeskScene.setLibrary(titles, durMs, resumeIdx, resumeMs);
+                            }
                         }
                     });
         }
@@ -2161,6 +2164,12 @@ public class GlassService extends Service {
                                     com.vrglass.glasstheater.desk.ViewPanel vp,
                                     android.view.Display d, int w, int h) {
                                 showSettingsPanel(vp, d);
+                            }
+                            @Override public void onWallTap() {   // DES-06 N1 §5-1: 海报墙点击=播当前片
+                                if (mDeskMedia != null) mDeskMedia.playCurrent();
+                            }
+                            @Override public void onWallSwipe(int dir) {   // N1 §5-2: 轻扫切海报
+                                if (mDeskMedia != null) mDeskMedia.stepPoster(dir);
                             }
                         });
         mDeskScene = scene;

@@ -42,6 +42,48 @@ public class DiagnosticsActivity extends Activity {
                         android.widget.Toast.LENGTH_LONG).show();
             }
         });
+        // ---- DEV-KNOB: 调参 A/B 旋钮(ImuReader 静态旋钮全局生效,含眼镜端桌面/播放链) ----
+        mStPred = (android.widget.TextView) findViewById(R.id.knob_predict_state);
+        mStSink = (android.widget.TextView) findViewById(R.id.knob_sink_state);
+        refreshKnobCaptions();
+        findViewById(R.id.knob_predict).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                // 开↔关切换: 关→恢复最近一次非 0 设定;开→归零(与旧版逐位一致)
+                ImuReader.setPredictMs(ImuReader.predictMs() > 0 ? 0 : ImuReader.predictLast());
+                refreshKnobCaptions();
+                toast("头动外推 " + (ImuReader.predictMs() > 0 ? "开 " : "关 ")
+                        + ImuReader.knobState());
+            }
+        });
+        findViewById(R.id.knob_sink).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                ImuReader.setSinkIntervalMs(ImuReader.sinkIntervalMs() <= 5 ? 10 : 5);
+                refreshKnobCaptions();
+                toast("姿态推送 " + ImuReader.knobState());
+            }
+        });
+        findViewById(R.id.knob_framesnap).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                android.util.Log.i("GlassService", "framesnap(诊断页) " + VrGlRenderer.statFrameSplit());
+                toast("帧计时已 dump: logcat 过滤 framesnap");
+            }
+        });
+    }
+
+    private android.widget.TextView mStPred, mStSink;
+
+    /** 旋钮行副标题回显当前值(进页/每次点按刷新) */
+    private void refreshKnobCaptions() {
+        if (mStPred != null) mStPred.setText("当前: "
+                + (ImuReader.predictMs() > 0 ? "开 " + ImuReader.predictMs() + "ms" : "关")
+                + " · 点按切换开/关");
+        if (mStSink != null) mStSink.setText("当前: "
+                + (1000 / ImuReader.sinkIntervalMs()) + "Hz("
+                + ImuReader.sinkIntervalMs() + "ms) · 点按切换");
+    }
+
+    private void toast(String s) {
+        android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show();
     }
     private void bind(int id, final Class<?> target) {
         findViewById(id).setOnClickListener(new View.OnClickListener() {

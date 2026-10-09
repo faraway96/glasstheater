@@ -37,15 +37,52 @@ public class ImuReader {
         void onImuEvent(String what);   // started / error / ended
     }
 
-    /** 位姿消费口(IMU 线程节流 ~100Hz 推送;GL 侧 volatile 写,便宜) */
+    /** 位姿消费口(IMU 线程节流推送,默认 ~200Hz 可调;GL 侧 volatile 写,便宜) */
     public interface PoseSink { void onPose(float x, float y, float z, float w); }
 
     public static class Stats {
         public volatile String phase = "idle";
         public volatile boolean running;
         public volatile int hz, frames, errs, other;   // other=非ReportID1状态包(2/3/6),不算错
+        public volatile int preds;                     // DEV-KNOB: 实际执行了外推的推送次数(0=从未外推,验证开关生效用)
         public volatile float ax, ay, az, gx, gy, gz, mx, my, mz;
         public volatile String ifaceDesc = "-";
+    }
+
+    /* ---- DEV-KNOB: 头动陀螺外推旋钮 ----
+     * 背景(EXP-04): 头动姿态零预测外推,转头画面滞后/畸变感。渲染消费的姿态=最近一次
+     * Mahony 输出,从采样到上镜的管线延迟(USB到达+节流+1帧渲染+显示)全靠"旧姿态"硬扛。
+     * 方案: IMU 线程推送前,用最新陀螺角速度(体轴系,与解算器同源同镜像约定)把显示位姿
+     * Q 沿 ω 方向前推 predictMs(右乘 Δq,推导: Q=conj(P0)⊗P 且 Ṗ=½P⊗ω_body
+     * ⟹ Q̇=½Q⊗ω_body,体轴系右乘)。等价于把姿态时间轴整体前移 predictMs,
+     * 每次推送同一偏移→无跳变无断档。
+     * 安全: ①旋钮 0=完全跳过外推代码路径,与旧行为逐位一致;②静止保护: 陀螺模长低于
+     * GYRO_REST_RADPS 不外推(噪声量级 0.0017~0.012 rad/s,阈值 0.02 在其上、慢转其下);
+     * ③全程 try/catch,任何异常保持原姿态(自动退化为无外推,绝不黑屏/跳变)。 */
+    private static final float GYRO_REST_RADPS = 0.02f;   // 静止保护阈值(rad/s ≈1.15°/s)
+    private static volatile int sPredictMs = 8;           // 外推毫秒(0=关;默认 8ms≈1帧@90Hz 减去流水线富余)
+    private static volatile int sPredictLast = 8;         // 最近一次非 0 设定(A/B 切回用,诊断页恢复值)
+    private static volatile int sSinkIntervalMs = 5;      // 姿态推送最小间隔 ms(5≈200Hz;10=旧 100Hz,A/B 用)
+
+    /** 设头动外推毫秒(0=关;钳位 0..16)。任意线程可调,IMU 线程 volatile 读 */
+    public static void setPredictMs(int ms) {
+        int v = ms < 0 ? 0 : (ms > 16 ? 16 : ms);
+        sPredictMs = v;
+        if (v > 0) sPredictLast = v;
+    }
+    public static int predictMs() { return sPredictMs; }
+    /** 最近一次非 0 外推设定(诊断页 A/B 开关恢复用,只读) */
+    public static int predictLast() { return sPredictLast; }
+
+    /** 设姿态推送最小间隔 ms(默认 5=200Hz;旧值 10=100Hz)。钳位 1..50 */
+    public static void setSinkIntervalMs(int ms) {
+        sSinkIntervalMs = ms < 1 ? 1 : (ms > 50 ? 50 : ms);
+    }
+    public static int sinkIntervalMs() { return sSinkIntervalMs; }
+
+    /** 旋钮状态一行(诊断 dump/logcat 用,只读) */
+    public static String knobState() {
+        return "外推=" + sPredictMs + "ms 推送=" + sSinkIntervalMs + "ms(" + (1000 / sSinkIntervalMs) + "Hz)";
     }
 
     private final Stats mStats = new Stats();
@@ -366,14 +403,24 @@ public class ImuReader {
 
                 // ⚠️ 实测(2026-10-06):陀螺原始单位是 °/s(静止噪声 0.1~0.7,慢转均值 10~26),
                 // docs/03 误记为 rad/s → 必须转 rad/s 再进滤波器,否则姿态角速度放大 57 倍
-                mSolver.update(gx * D2R, gy * D2R, gz * D2R, ax, ay, az, mx, my, mz, dt);
+                float mgx = gx * D2R, mgy = gy * D2R, mgz = gz * D2R;
+                mSolver.update(mgx, mgy, mgz, ax, ay, az, mx, my, mz, dt);
+                // DEV-KNOB: 外推用陀螺须与解算器实际积分值同约定——solver 内部 MIRROR 时 gy 取反
+                // (此处再镜像一份专供外推,solver 入参保持原值不动,镜像开关行为零变化)
+                float egx = mgx, egy = mgy, egz = mgz;
+                if (AttitudeSolver.MIRROR != 0) egy = -egy;
                 mSolver.getPose(mPose);
                 mPoseMs = now;
-                if (mSink != null && now - lastSink >= 10) {   // ~100Hz 推给渲染侧
+                int sinkIv = sSinkIntervalMs;                  // DEV-KNOB: 一次读快照,循环内稳定
+                if (mSink != null && now - lastSink >= sinkIv) {   // 默认 5ms≈200Hz(旧 10ms=100Hz)
                     lastSink = now;
                     synchronized (mPose) {
                         pose[0] = mPose[0]; pose[1] = mPose[1];
                         pose[2] = mPose[2]; pose[3] = mPose[3];
+                    }
+                    int pms = sPredictMs;                      // DEV-KNOB: 0=关(完全不进外推,逐位同旧)
+                    if (pms > 0 && applyGyroExtrapolation(pose, egx, egy, egz, pms * 0.001f)) {
+                        mStats.preds++;
                     }
                     mSink.onPose(pose[0], pose[1], pose[2], pose[3]);
                 }
@@ -401,7 +448,8 @@ public class ImuReader {
                         float[] e = new float[3];
                         mSolver.getEulerDeg(e);
                         log("流 " + mStats.hz + "Hz 帧=" + mStats.frames + " 错=" + mStats.errs
-                                + " 其他包=" + mStats.other
+                                + " 其他包=" + mStats.other + " 外推推送=" + mStats.preds
+                                + " [" + knobState() + "]"
                                 + String.format(" yaw=%.0f pitch=%.0f roll=%.0f", e[0], e[1], e[2])
                                 + String.format(" |a|=%.2f |m|=%.0f",
                                         Math.sqrt(ax * ax + ay * ay + az * az),
@@ -412,6 +460,36 @@ public class ImuReader {
         } finally {
             try { req.cancel(); } catch (Exception ignored) { }
             try { req.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    /**
+     * DEV-KNOB: 头动陀螺短时外推。q(显示位姿 x,y,z,w,回正后)原位前推 dtSec:
+     *   Q' = Q ⊗ Δq,Δq = (ω̂·sin(|ω|·dt/2), cos(|ω|·dt/2)),ω=体轴系角速度(rad/s)。
+     * 推导: Q=conj(P0)⊗P,Mahony 以 Q̇=½Q⊗ω_body 右乘积分 ⟹ 体轴系右乘外推。
+     * 返回 true=执行了外推;false=跳过(静止/退化),q 保持原值。
+     * 任何异常吞掉并保持原值(自动退化=无外推,绝不黑屏/姿态跳变)。零堆分配(原位+标量)。
+     */
+    private static boolean applyGyroExtrapolation(float[] q, float gx, float gy, float gz, float dtSec) {
+        try {
+            float w2 = gx * gx + gy * gy + gz * gz;
+            if (!isFin(w2) || w2 <= 0f) return false;
+            float wm = (float) Math.sqrt(w2);
+            if (wm < GYRO_REST_RADPS) return false;        // 静止保护: 不外推防噪声抖动
+            float h = 0.5f * wm * dtSec;
+            float s = (float) Math.sin(h), c = (float) Math.cos(h);
+            float ix = gx / wm * s, iy = gy / wm * s, iz = gz / wm * s, iw = c;
+            float x = q[0], y = q[1], z = q[2], w = q[3];  // q ⊗ i(哈密顿积,与 VrGlRenderer.quatMul 同式)
+            float nx = w * ix + x * iw + y * iz - z * iy;
+            float ny = w * iy - x * iz + y * iw + z * ix;
+            float nz = w * iz + x * iy - y * ix + z * iw;
+            float nw = w * iw - x * ix - y * iy - z * iz;
+            float n = (float) Math.sqrt(nx * nx + ny * ny + nz * nz + nw * nw);
+            if (!(n > 1e-6f) || !isFin(n)) return false;   // 数值退化 → 放弃外推保持原值
+            q[0] = nx / n; q[1] = ny / n; q[2] = nz / n; q[3] = nw / n;
+            return true;
+        } catch (Throwable t) {
+            return false;                                  // 自动退化: 无外推
         }
     }
 

@@ -24,5 +24,26 @@ public class VdDiagReceiver extends BroadcastReceiver {
             android.util.Log.i("VdDiag", "broadcast: 强制回收触发");
             GlassService.vdStop(c);
         }
+        /* ---- DEV-KNOB: A/B 旋钮 shell 出口(同款白名单+无参数+幂等;ROM 禁 shell 直启
+         *   service,broadcast 是唯一 adb 通道。全部只写 ImuReader 静态旋钮,零副作用) ---- */
+        else if ("com.vrglass.glasstheater.KNOB_PRED_OFF".equals(a)) {
+            ImuReader.setPredictMs(0);
+            android.util.Log.i("VdDiag", "broadcast: 头动外推关 " + ImuReader.knobState());
+        } else if ("com.vrglass.glasstheater.KNOB_PRED_8".equals(a)) {
+            ImuReader.setPredictMs(8);
+            android.util.Log.i("VdDiag", "broadcast: 头动外推 8ms " + ImuReader.knobState());
+        } else if ("com.vrglass.glasstheater.KNOB_PRED_16".equals(a)) {
+            ImuReader.setPredictMs(16);
+            android.util.Log.i("VdDiag", "broadcast: 头动外推 16ms " + ImuReader.knobState());
+        } else if ("com.vrglass.glasstheater.KNOB_SINK_200".equals(a)) {
+            ImuReader.setSinkIntervalMs(5);
+            android.util.Log.i("VdDiag", "broadcast: 姿态推送 200Hz " + ImuReader.knobState());
+        } else if ("com.vrglass.glasstheater.KNOB_SINK_100".equals(a)) {
+            ImuReader.setSinkIntervalMs(10);
+            android.util.Log.i("VdDiag", "broadcast: 姿态推送 100Hz " + ImuReader.knobState());
+        } else if ("com.vrglass.glasstheater.KNOB_FRAMESNAP".equals(a)) {
+            android.util.Log.i("VdDiag", "broadcast framesnap " + VrGlRenderer.statFrameSplit()
+                    + " " + ImuReader.knobState());
+        }
     }
 }

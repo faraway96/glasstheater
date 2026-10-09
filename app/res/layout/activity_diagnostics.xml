@@ -133,6 +133,72 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- DEV-KNOB: 头动外推/推送节流 A/B 对比旋钮(戴镜实时对比体感;cmd 总线同源) -->
+        <TextView style="@style/GT.SectionHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_section"
+            android:layout_marginBottom="@dimen/space_item_gap"
+            android:text="调参 A/B"/>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="@drawable/bg_card">
+
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/knob_predict">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="头动外推 A/B"/>
+                    <TextView style="@style/GT.Caption"
+                        android:id="@+id/knob_predict_state"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="转头滞后对比 · 点按切换开/关"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
+
+            <View style="@style/GT.Hairline"/>
+
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/knob_sink">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="姿态推送频率 A/B"/>
+                    <TextView style="@style/GT.Caption"
+                        android:id="@+id/knob_sink_state"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="点按切换 200Hz/100Hz"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
+
+            <View style="@style/GT.Hairline"/>
+
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/knob_framesnap">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="帧计时快照"/>
+                    <TextView style="@style/GT.Caption"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="渲染段/swap 段拆分 · dump 到 logcat"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
+        </LinearLayout>
+
         <TextView style="@style/GT.SectionHeader"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

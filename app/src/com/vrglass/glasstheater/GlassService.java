@@ -1331,6 +1331,35 @@ public class GlassService extends Service {
             else if ("caloff".equals(cmd)) { VrController.CAL_LOG = false; toast("标定日志: 关"); }
             else if ("rawon".equals(cmd)) { VrController.LOG_RAW = true; toast("原始帧日志: 开"); }
             else if ("rawoff".equals(cmd)) { VrController.LOG_RAW = false; toast("原始帧日志: 关"); }
+            /* ---- DEV-KNOB: A/B 对比旋钮(cmd 总线;诊断中心同名控件同源,ImuReader 静态旋钮全局生效) ---- */
+            else if ("predoff".equals(cmd)) {          // 头动外推关(与旧版逐位一致)
+                ImuReader.setPredictMs(0);
+                toast("头动外推: 关" + ImuReader.knobState());
+            }
+            else if ("pred8".equals(cmd)) {            // 头动外推默认值 8ms
+                ImuReader.setPredictMs(8);
+                toast("头动外推: 开 8ms" + ImuReader.knobState());
+            }
+            else if ("pred16".equals(cmd)) {           // 头动外推上限 16ms
+                ImuReader.setPredictMs(16);
+                toast("头动外推: 开 16ms" + ImuReader.knobState());
+            }
+            else if ("hz200".equals(cmd)) {            // 姿态推送 200Hz(新默认)
+                ImuReader.setSinkIntervalMs(5);
+                toast("姿态推送: 200Hz" + ImuReader.knobState());
+            }
+            else if ("hz100".equals(cmd)) {            // 姿态推送 100Hz(旧值,A/B 用)
+                ImuReader.setSinkIntervalMs(10);
+                toast("姿态推送: 100Hz" + ImuReader.knobState());
+            }
+            else if ("framesnap".equals(cmd)) {        // 帧计时拆分快照(logcat 过滤 GlassService)
+                ImuReader.Stats st = mImu != null ? mImu.stats() : null;
+                String line = VrGlRenderer.statFrameSplit()
+                        + " IMU[" + (st != null ? "帧=" + st.frames + " 外推推送=" + st.preds + " " : "未启动 ")
+                        + ImuReader.knobState() + "]";
+                android.util.Log.i("GlassService", "framesnap " + line);
+                toast("帧计时已 dump: logcat 过滤 framesnap");
+            }
         }
         return START_STICKY;
     }
@@ -1355,7 +1384,8 @@ public class GlassService extends Service {
                         + " (0=倾斜+磁偏航 1=触摸板 2=手机陀螺仪)"
                         + " ptr=(" + (int) mPtrX + "," + (int) mPtrY + ")"
                         + " invert=" + PTR_INVERT_X + "/" + PTR_INVERT_Y + " K=" + PTR_K,
-                "deskdiag ④IMU " + imu,
+                "deskdiag ④IMU " + imu + " " + ImuReader.knobState()   // DEV-KNOB: 旋钮态随 dump 一并可见
+                        + " 外推推送=" + (st != null ? st.preds : 0),
                 "deskdiag 环境 scene=" + (mDeskScene != null) + " idle=" + (mIdle != null)
                         + " deskPres=" + (mDeskPres != null) + " playing=" + sPlaying
                         + " deskMode=" + sDeskMode + " screenOff=" + ModePrefs.screenOff(this)

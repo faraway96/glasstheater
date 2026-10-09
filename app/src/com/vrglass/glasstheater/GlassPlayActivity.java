@@ -640,7 +640,10 @@ public class GlassPlayActivity extends Activity {
         GlassService.notifyTheater(this, false);   // ARCH-1②: 接管解除走 cmd
         mFinished = true;
         stopImu();
-        VrController.stop();
+        // ARCH-1:5(B6, VER-02 §2.6 C4): stop() 会杀掉其他页(addListener)共享的 BLE 连接,
+        // 改为只注销本页监听——连接归 GlassService mVrOwned 所有权语义管(批次内唯一
+        // 有意行为变化: 播放退出后手柄连接/测试页不再被误杀)
+        VrController.removeListener(mVrListener);
         mHandler.removeCallbacks(mPoll);
         unregisterReceiver(mUsbDetach);
         unregisterReceiver(mUsbPerm);

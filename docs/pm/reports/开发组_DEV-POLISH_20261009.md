@@ -102,4 +102,4 @@
 
 **改动清单**（6 改 6 增）：`GlassService.java`、`MainActivity.java`、`GlassPlayActivity.java`、`PermActivity.java`、`activity_main.xml`、`activity_glass_play.xml`；新增 `item_media_row.xml`、`item_history_row.xml`、`item_perm_row.xml`、`btn_round_primary.xml`、`ic_play.xml`、`ic_pause.xml`。验证截图存 `apk_work/polish_*.png`（工作区，不入库）。
 
-**环境交代**：测试机为折叠屏（display 1 = 748x720 为交互主屏；adb input/截屏需 `-d 1`/HWC display-id 指定，uiautomator dump 对 ScrollView 内 ListView 不可靠，本轮以截图目验为准）；本机无眼镜，任务 2 镜下重插实测 1 项留实机清单。
+**环境交代**：测试机为折叠屏 SM-F7310。**内外屏实测拓扑**（本批踩中 VD1 教训后确认）：CLOSED 折叠态下，外屏=port 132/DisplayManager id 1/748×720/state ON（**App 与全部 UI 自动化实际发生地**），内屏=port 131/DisplayManager id 0/1080×2640/state OFF（黑屏，input 默认路由至此=「点了没反应」假象）。**两套 id 体系勿混**：`input -d N` 用 DisplayManager id（本批全部 `-d 1`）；`screencap -d` 用 SurfaceFlinger `--display-id` 列出的 HWC 大数 id；`uiautomator dump` 对 ScrollView 内 ListView 子项不可靠，以截图目验为准。本批全程未强制 device_state（未用 `state 3`），测毕防御性 `state reset`（无覆盖=零操作），committed state=0 CLOSED 物理铰链控制，符合 VD2 测试纪律；force-stop 后进程 0 残留、crash buffer 0 记录；本机无眼镜，任务 2 镜下重插实测 1 项留实机清单。

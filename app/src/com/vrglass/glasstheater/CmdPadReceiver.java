@@ -18,6 +18,8 @@ import android.content.Intent;
  *   adb shell am broadcast -a com.vrglass.glasstheater.CMDPAD_MOVE --ei x 200 --ei y 150 -n com.vrglass.glasstheater/.CmdPadReceiver
  *   adb shell am broadcast -a com.vrglass.glasstheater.CMDPAD_TAP --ei x 155 --ei y 215 -n com.vrglass.glasstheater/.CmdPadReceiver
  *   adb shell am broadcast -a com.vrglass.glasstheater.CMDPAD_GYRO --ef yaw 30 --ef pitch 0 -n com.vrglass.glasstheater/.CmdPadReceiver
+ *   adb shell am broadcast -a com.vrglass.glasstheater.CMDPAD_PROJTAN -n com.vrglass.glasstheater/.CmdPadReceiver   (DEV-POINT A/B 新)
+ *   adb shell am broadcast -a com.vrglass.glasstheater.CMDPAD_PROJLIN -n com.vrglass.glasstheater/.CmdPadReceiver   (DEV-POINT A/B 旧)
  *   adb shell am broadcast -a com.vrglass.glasstheater.CMDPAD_OFF -n com.vrglass.glasstheater/.CmdPadReceiver
  */
 public class CmdPadReceiver extends BroadcastReceiver {
@@ -42,6 +44,15 @@ public class CmdPadReceiver extends BroadcastReceiver {
         } else if ("com.vrglass.glasstheater.CMDPAD_GYRO".equals(a)) {
             GlassService.cmdPad(c, "padgyro " + clampF(i.getFloatExtra("yaw", 0f), -180f, 180f)
                     + " " + clampF(i.getFloatExtra("pitch", 0f), -90f, 90f));
+        } else if ("com.vrglass.glasstheater.CMDPAD_PROJTAN".equals(a)) {
+            GlassService.cmdPad(c, "projtan");   // DEV-POINT: A/B 新切线透视(默认)
+        } else if ("com.vrglass.glasstheater.CMDPAD_PROJLIN".equals(a)) {
+            GlassService.cmdPad(c, "projlin");   // DEV-POINT: A/B 旧线性角度
+        } else if ("com.vrglass.glasstheater.CMDPAD_STATE".equals(a)) {
+            GlassService.cmdPad(c, "padstate");  // DEV-POINT: 位置取证(logcat ptr=/proj=)
+        } else if ("com.vrglass.glasstheater.CMDPAD_GAZESENS".equals(a)) {
+            int gi = clamp(i.getIntExtra("idx", 1), 0, 2);
+            GlassService.cmdPad(c, "gazesens " + gi);   // DEV-POINT: 灵敏度设档(取证归一用)
         }
         /* 白名单外动作静默忽略(与 VdDiagReceiver 同纪律) */
     }

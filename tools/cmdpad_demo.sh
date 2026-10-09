@@ -70,8 +70,8 @@ expect "cmdpad padtap 回显" "cmdpad padtap 155 215"
 echo "[4/6] 返回键(bit5)收浮层 → 陀螺命令扫视角(padgyro)"
 bc BTN 5 1; sleep 0.3; bc BTN 5 0
 expect "返回键到达(padbtn 5 down)" "cmdpad padbtn 5 down"
-bc GYRO 30 0; sleep 0.4         # 右转 30° → 指针右移 660px(±灵敏度)
-bc GYRO 30 20; sleep 0.4        # 抬头 20° → 上移 440px
+bc GYRO 30 0; sleep 0.4         # 右转 30° → 指针右移 769px(DEV-POINT 切线 f·tan30; 旧线性 660)
+bc GYRO 30 20; sleep 0.4        # 抬头 20° → 上移 484px(切线 f·tan20; 旧线性 440)
 bc GYRO 0 0
 expect "陀螺命令投影(padgyro 30 0)" "cmdpad padgyro 30 0"
 

@@ -125,6 +125,17 @@ public class GlassService extends Service {
     private final float[] mProj = new float[2];        // DEV-CMDPAD(A): handlePose 投影暂存(零堆分配)
     private final float[] mGazeProj = new float[2];    // DEV-CMDPAD(A): mGazeSink 投影暂存(同上)
 
+    /* ---- DEV-POINT: 指针投影 A/B(切线透视=新 / 线性角度=旧, EXP-05 §A1) ----
+     * 默认=新切线模型(projectGaze, f=FOCAL_PX 灵敏度后置 + 手机源头系参考);
+     * cmd projlin 临时切回旧路径(projectGazeLinear + 世界系 + 桌面射线恒等, 与旧版逐位一致),
+     * projtan 切回。会话级不落盘(KNOB 批 A/B 同款: 诊断回退用, 默认即交付语义)。
+     * 无新 public static 可变字段: 状态=本私有实例字段, 暂存数组全实例私有。 */
+    private boolean mProjTan = true;
+    private final float[] mQIdent = {0, 0, 0, 1};      // A/B 旧档桌面射线恒等(禁改内容, 旧行为还原)
+    private final float[] mHeadQ4 = new float[4];      // 手机源 2D 头系变换暂存(头 Q 快照)
+    private final float[] mGazeDir3 = new float[3];    // 同上: 世界系方向 → 头系方向
+    private final float[] mGazeEul2 = new float[2];    // 同上: 头系方向 → yaw/pitch 欧拉
+
     /** 测试页三档切换: 设参数并重建滤波器(丢历史, 即时生效)
      *  ARCH-1③: 档位经 ConfigStore 落盘留痕(只写不回读,重启回默认的现行语义不变)。 */
     public static void setEuroParams(float minCutoff, float beta, float dCutoff) {
@@ -401,7 +412,9 @@ public class GlassService extends Service {
         }
         @Override public void onPose(float[] q) {
             if (mDeskScene != null && VrController.getPointerSrc() != 2) {
-                mDeskScene.onHandlePose(q);   // 源=2 时射线由手机陀螺仪驱动(mGazeSink)
+                /* DEV-POINT: 新档消费 VrController 真四元数(tiltToQuat, 3D 手柄指向解锁);
+                 * 旧档喂恒等(=改造前行为逐位还原, 射线恒正前)。源=2 时射线由手机陀螺仪驱动。 */
+                mDeskScene.onHandlePose(mProjTan ? q : mQIdent);
             }
             handlePose(q);
         }
@@ -462,7 +475,14 @@ public class GlassService extends Service {
             handleButton(bit, down);
         }
         @Override public void onPose(float yawDeg, float pitchDeg) {
-            PointerProjector.projectGaze(yawDeg, pitchDeg, S, PTR_K, mGazeSens, mCmdPadProj);
+            /* DEV-POINT: A/B 分支——新=切线透视(f=FOCAL_PX, 灵敏度后置);
+             * 旧=线性角度缩放(原式, PTR_K)。命令陀螺无头系语义(合成相对偏移), 仅投影换。 */
+            if (mProjTan) {
+                PointerProjector.projectGaze(yawDeg, pitchDeg, S, PointerProjector.FOCAL_PX,
+                        mGazeSens, mCmdPadProj);
+            } else {
+                PointerProjector.projectGazeLinear(yawDeg, pitchDeg, S, PTR_K, mGazeSens, mCmdPadProj);
+            }
             mPtrX = PointerProjector.clampCoord(mCmdPadProj[0], S);
             mPtrY = PointerProjector.clampCoord(mCmdPadProj[1], S);
             pushPose();
@@ -494,16 +514,39 @@ public class GlassService extends Service {
             // V3-PAD(DES-05 §4.3): 确认去抖窗——down 已命中,窗内姿态帧丢弃(光标不漂移)
             if (android.os.SystemClock.uptimeMillis() < mConfirmFreezeUntil) return;
             if (mDeskScene != null && VrController.getPointerSrc() == 2) {
-                mDeskScene.onHandlePose(qDelta);   // 射线方向改由手机驱动
+                mDeskScene.onHandlePose(qDelta);   // 射线方向改由手机驱动(DEV-POINT: 手机源 3D 本批不动)
             }
             long now = android.os.SystemClock.uptimeMillis();
-            mGazeYaw = mEuroGX.filter(yawDeg, now);
-            mGazePitch = mEuroGY.filter(pitchDeg, now);
+            /* DEV-POINT: 新模型=切线投影 + 头系参考;旧模型=线性 + 世界系(A/B: projtan/projlin)。
+             * 头系(EXP-05 §A1.3): w = conj(头Q)·u——头Q=眼镜 IMU 回正系快照(ImuReader.getPose,
+             * 数值系=回正体轴 x右/y上/z后, 与 GL 一一对应, VrGlRenderer「G=Q 直接用」实测定案);
+             * u=R(qDelta)·(0,0,−1)=手机相对回正方向(联合回正语义: 回正刻手机前向=头前向=屏法向,
+             * 双回正链 mRecenterRun 同拍还原)。头动时指针在头固定的 2D 页上钉住。
+             * 无 IMU/位姿过期 → 退回世界系 yaw/pitch(原行为, EXP-05 §A1.3 退回语义)。 */
+            float yawP = yawDeg, pitchP = pitchDeg;
+            if (mProjTan) {
+                ImuReader imu = mImu;
+                if (imu != null && imu.poseAgeMs() < 500) {
+                    imu.getPose(mHeadQ4);
+                    PointerProjector.fwdOfQuat(qDelta, mGazeDir3);
+                    PointerProjector.conjRotate(mHeadQ4, mGazeDir3);
+                    PointerProjector.eulerOfDir(mGazeDir3, mGazeEul2);
+                    yawP = mGazeEul2[0];
+                    pitchP = mGazeEul2[1];
+                }
+            }
+            mGazeYaw = mEuroGX.filter(yawP, now);
+            mGazePitch = mEuroGY.filter(pitchP, now);
             if (VrController.getPointerSrc() != 2 || mIdle == null) return;
             if (now - mLastGazeMs < 16) return;    // ~60Hz
             mLastGazeMs = now;
-            PointerProjector.projectGaze(mGazeYaw, mGazePitch, S, PTR_K, mGazeSens, mGazeProj);
-            mPtrX = PointerProjector.clampCoord(mGazeProj[0], S);   // V3-PAD §4.4 灵敏度(原式经 PointerProjector 单源)
+            if (mProjTan) {
+                PointerProjector.projectGaze(mGazeYaw, mGazePitch, S, PointerProjector.FOCAL_PX,
+                        mGazeSens, mGazeProj);
+            } else {
+                PointerProjector.projectGazeLinear(mGazeYaw, mGazePitch, S, PTR_K, mGazeSens, mGazeProj);
+            }
+            mPtrX = PointerProjector.clampCoord(mGazeProj[0], S);   // 钳位保留在最后(几何纯净)
             mPtrY = PointerProjector.clampCoord(mGazeProj[1], S);
             pushPose();   // → 待机页/测试页渲染更新(桌面 HUD P3 接)
         }
@@ -1695,9 +1738,17 @@ public class GlassService extends Service {
                     mStandby.pageStep(dir > 0 ? 1 : -1);
                 }
             }
-            else if ("gazesens".equals(cmd)) {    // V3-PAD(§4.4): T4 灵敏度三档(测试页切换)
+            else if (cmd.startsWith("gazesens")) {   // V3-PAD(§4.4): T4 灵敏度三档(测试页切换)
+                /* DEV-POINT: "gazesens N"(N=0..2)直接设档——adb 取证用(receiver 转发);
+                 * 裸 "gazesens" 行为不变(从 store 刷新, 档位写点仍在测试页)。 */
+                String gArg = cmd.length() > 8 ? cmd.substring(8).trim() : "";
+                if (!gArg.isEmpty()) {
+                    try { ConfigStore.putGazeSensIdx(this, Integer.parseInt(gArg)); }
+                    catch (Exception ignored) { }
+                }
                 mGazeSens = ConfigStore.GAZE_SENS_FACTORS[ConfigStore.getGazeSensIdx(this)];
                 int idx = ConfigStore.getGazeSensIdx(this);
+                android.util.Log.i("GlassService", "gazesens idx=" + idx + " sens=" + mGazeSens);
                 toast("指针灵敏度 → " + (idx == 0 ? "低" : (idx == 1 ? "中" : "高")));
             }
             else if ("phonerecenter".equals(cmd)) {                    // C2: 触屏双指=回正记参考
@@ -1775,6 +1826,16 @@ public class GlassService extends Service {
                 LensWarp.resetFactory();
                 toast("畸变参数: 出厂值 " + LensWarp.state());
             }
+            /* ---- DEV-POINT: 指针投影 A/B(KNOB 批 predon/predoff 同款互补分支)。
+             *  tan=新切线透视+头系参考(默认);lin=旧线性角度+世界系+桌面射线恒等(改造前逐位)。 ---- */
+            else if ("projtan".equals(cmd)) {
+                mProjTan = true;
+                toast("指针投影: 切线透视(新)");
+            }
+            else if ("projlin".equals(cmd)) {
+                mProjTan = false;
+                toast("指针投影: 线性角度(旧)");
+            }
             /* ---- DEV-CMDPAD(C): 命令手柄(调试 E2E 工具;broadcast 入口 CmdPadReceiver
              *   转同一条 cmd 总线,语义单源)。默认关:仅 padon 后命令注入管线。 ---- */
             else if ("padon".equals(cmd)) {            // 开启命令手柄(指针源临时切触摸管线)
@@ -1818,7 +1879,10 @@ public class GlassService extends Service {
             else if ("padstate".equals(cmd)) {         // 诊断: 命令手柄状态一行(logcat)
                 android.util.Log.i("GlassService", "cmdpad state active=" + mCmdPad.isActive()
                         + " src=" + VrController.getPointerSrc() + "(还原=" + mCmdPadSrcRestore + ")"
-                        + " last=(" + mCmdPad.lastX255() + "," + mCmdPad.lastY255() + ")");
+                        + " last=(" + mCmdPad.lastX255() + "," + mCmdPad.lastY255() + ")"
+                        + " ptr=(" + (int) mPtrX + "," + (int) mPtrY + ")"     // DEV-POINT: 位置证据
+                        + " proj=" + (mProjTan ? "tan" : "lin")
+                        + " sens=" + mGazeSens);
                 toast("命令手柄: " + (mCmdPad.isActive() ? "开" : "关")
                         + " · 指针源=" + VrController.getPointerSrc());
             }
@@ -1892,7 +1956,9 @@ public class GlassService extends Service {
                 "deskdiag ③pointer_src=" + VrController.getPointerSrc()
                         + " (0=倾斜+磁偏航 1=触摸板 2=手机陀螺仪)"
                         + " ptr=(" + (int) mPtrX + "," + (int) mPtrY + ")"
-                        + " invert=" + PTR_INVERT_X + "/" + PTR_INVERT_Y + " K=" + PTR_K,
+                        + " invert=" + PTR_INVERT_X + "/" + PTR_INVERT_Y + " K=" + PTR_K
+                        + " proj=" + (mProjTan ? "tan(f=" + PointerProjector.FOCAL_PX + ")"
+                                              : "lin(K=" + PTR_K + ")"),   // DEV-POINT: 投影模型 A/B
                 "deskdiag ④IMU " + imu + " " + ImuReader.knobState()   // DEV-KNOB: 旋钮态随 dump 一并可见
                         + " 外推推送=" + (st != null ? st.preds : 0),
                 "deskdiag 环境 scene=" + (mDeskScene != null) + " idle=" + (mIdle != null)

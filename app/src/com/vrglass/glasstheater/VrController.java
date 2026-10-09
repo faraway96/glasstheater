@@ -128,6 +128,7 @@ public class VrController {
      * 读取路径 getTilt/recenter/resetAttitude 不变, binder 写/主线程读的 volatile 语义原样保留。 */
     final Ffb4FrameParser.ParserState mPs = new Ffb4FrameParser.ParserState();
     final Ffb4FrameParser.Out mOut = new Ffb4FrameParser.Out();   // 单帧解析输出(复用, 零逐帧分配)
+    private final float[] mTilt3 = new float[3];   // DEV-POINT: getTilt 快照暂存(仅 binder 线程 onFrame 用, 无竞争)
 
     /* 磁偏航(倾斜补偿罗盘): [8..13]=磁力计, yaw=atan2(m·east, m·north) */
     public static volatile int MAG_INV_X = 0;   // 磁轴取反(方向不符时逐轴切换)
@@ -479,7 +480,19 @@ public class VrController {
         if (mOut.biasJustDone) {
             log("静态零偏自动扣除: (" + mPs.mBiasGx + "," + mPs.mBiasGy + "," + mPs.mBiasGz + ") rad/s");
         }
-        if (mOut.poseReady) notifyPose(new float[]{0, 0, 0, 1});   // 姿态经 getTilt 静态快照传递
+        if (mOut.poseReady) {
+            /* DEV-POINT(3D): 真·手柄四元数(原恒 identity 推送 → 3D 桌面射线恒正前,
+             * 3D 手柄指向从未实现, EXP-05 §A2.2 证伪点)。值源=getTilt 快照(accel 倾斜
+             * roll/pitch + mag 航向 yaw, 相对回正, 与 2D 倾斜源同语义同 mPitch0/mYaw0
+             * 回正链——回正瞬间 q=identity 射线回正前);构造=PointerProjector.tiltToQuat
+             * 纯函数(GyroProjectTest G9 黄金钉)。2D 路径零变化(handlePose 仍走 getTilt
+             * 线性投影);本推送只解锁 3D 射线 desk.Ray.dir = R(q)·(0,0,−1)。
+             * A/B 回退: GlassService mVrListener 按 projtan/projlin 决定消费真 q 或旧恒等。 */
+            getTilt(mTilt3);
+            float[] q = new float[4];
+            PointerProjector.tiltToQuat(mTilt3[0], mTilt3[1], mTilt3[2], q);
+            notifyPose(q);
+        }
     }
 
     /** 姿态快照: out3 = {pitch(抬头+), roll(右倾+), yaw(磁航向)} 相对回正, 单位度 */

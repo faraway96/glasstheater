@@ -1,0 +1,40 @@
+10-09 16:26:52.150 15140 15140 I GlassService: 外部命令: gazesens 1
+10-09 16:26:52.150 15140 15140 I GlassService: gazesens idx=1 sens=1.0
+10-09 16:26:53.216 15140 15140 I GlassService: cmdpad on(指针源 1, 还原=2)
+10-09 16:26:54.235 15140 15140 I GlassService: 外部命令: projtan
+10-09 16:26:55.083 15140 15140 I GlassService: 外部命令: padgyro 0.0 0.0
+10-09 16:26:55.084 15140 15140 I GlassService: cmdpad padgyro 0 0
+10-09 16:26:56.380 15140 15140 I GlassService: cmdpad state active=true src=1(还原=2) last=(127,127) ptr=(800,800) proj=tan sens=1.0
+10-09 16:26:57.229 15140 15140 I GlassService: 外部命令: padgyro 10.0 0.0
+10-09 16:26:57.229 15140 15140 I GlassService: cmdpad padgyro 10 0
+10-09 16:26:58.058 15140 15140 I GlassService: cmdpad state active=true src=1(还原=2) last=(127,127) ptr=(1034,800) proj=tan sens=1.0
+10-09 16:26:58.974 15140 15140 I GlassService: 外部命令: padgyro 20.0 0.0
+10-09 16:26:58.974 15140 15140 I GlassService: cmdpad padgyro 20 0
+10-09 16:26:59.804 15140 15140 I GlassService: cmdpad state active=true src=1(还原=2) last=(127,127) ptr=(1284,800) proj=tan sens=1.0
+10-09 16:27:00.688 15140 15140 I GlassService: 外部命令: padgyro 30.0 0.0
+10-09 16:27:00.688 15140 15140 I GlassService: cmdpad padgyro 30 0
+10-09 16:27:01.511 15140 15140 I GlassService: cmdpad state active=true src=1(还原=2) last=(127,127) ptr=(1480,800) proj=tan sens=1.0
+10-09 16:27:02.400 15140 15140 I GlassService: 外部命令: padgyro 31.0 0.0
+10-09 16:27:02.400 15140 15140 I GlassService: cmdpad padgyro 31 0
+10-09 16:27:03.230 15140 15140 I GlassService: cmdpad state active=true src=1(还原=2) last=(127,127) ptr=(1480,800) proj=tan sens=1.0
+10-09 16:27:04.125 15140 15140 I GlassService: 外部命令: padgyro 0.0 10.0
+10-09 16:27:04.125 15140 15140 I GlassService: cmdpad padgyro 0 10
+10-09 16:27:04.945 15140 15140 I GlassService: cmdpad state active=true src=1(还原=2) last=(127,127) ptr=(800,565) proj=tan sens=1.0
+10-09 16:27:05.829 15140 15140 I GlassService: 外部命令: padgyro 0.0 0.0
+10-09 16:27:05.830 15140 15140 I GlassService: cmdpad padgyro 0 0
+10-09 16:27:06.662 15140 15140 I GlassService: cmdpad state active=true src=1(还原=2) last=(127,127) ptr=(800,800) proj=tan sens=1.0
+10-09 16:27:07.564 15140 15140 I GlassService: 外部命令: projlin
+10-09 16:27:08.391 15140 15140 I GlassService: 外部命令: padgyro 0.0 0.0
+10-09 16:27:08.391 15140 15140 I GlassService: cmdpad padgyro 0 0
+10-09 16:27:09.247 15140 15140 I GlassService: cmdpad state active=true src=1(还原=2) last=(127,127) ptr=(800,800) proj=lin sens=1.0
+10-09 16:27:10.162 15140 15140 I GlassService: 外部命令: padgyro 10.0 0.0
+10-09 16:27:10.162 15140 15140 I GlassService: cmdpad padgyro 10 0
+10-09 16:27:10.998 15140 15140 I GlassService: cmdpad state active=true src=1(还原=2) last=(127,127) ptr=(1020,800) proj=lin sens=1.0
+10-09 16:27:11.905 15140 15140 I GlassService: 外部命令: padgyro 20.0 0.0
+10-09 16:27:11.906 15140 15140 I GlassService: cmdpad padgyro 20 0
+10-09 16:27:12.740 15140 15140 I GlassService: cmdpad state active=true src=1(还原=2) last=(127,127) ptr=(1240,800) proj=lin sens=1.0
+10-09 16:27:13.614 15140 15140 I GlassService: 外部命令: padgyro 30.0 0.0
+10-09 16:27:13.614 15140 15140 I GlassService: cmdpad padgyro 30 0
+10-09 16:27:14.454 15140 15140 I GlassService: cmdpad state active=true src=1(还原=2) last=(127,127) ptr=(1460,800) proj=lin sens=1.0
+10-09 16:27:15.417 15140 15140 I GlassService: 外部命令: padgyro 0.0 10.0
+10-09 16:27:15.417 15140 15140 I GlassService: cmdpad padgyro 0 10

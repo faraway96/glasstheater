@@ -1398,8 +1398,48 @@ public class GlassService extends Service {
                 android.util.Log.i("GlassService", "framesnap " + line);
                 toast("帧计时已 dump: logcat 过滤 framesnap");
             }
+            /* ---- DEV-DISTORT: 畸变预校正开关与标定旋钮(LensWarp 静态宿主三方同源;
+             *   adb 侧另有 VdDiagReceiver 同名 broadcast——本机 ROM 禁 shell 直启 service) ---- */
+            else if ("diston".equals(cmd)) {           // 预校正开(3D 场景走 warp mesh)
+                LensWarp.setEnabled(true);
+                toast("畸变预校正: 开 " + LensWarp.state());
+            }
+            else if ("distoff".equals(cmd)) {          // 预校正关(渲染路径与旧版逐位一致)
+                LensWarp.setEnabled(false);
+                toast("畸变预校正: 关 " + LensWarp.state());
+            }
+            else if ("distgrid".equals(cmd)) {         // 镜上对照网格开/关(诊断/自标定)
+                LensWarp.setGrid(!LensWarp.grid());
+                toast("畸变网格: " + (LensWarp.grid() ? "开(上=原始 下=校正)" : "关")
+                        + " " + LensWarp.state());
+            }
+            else if (cmd.startsWith("distk ")) {       // distk k0,k1,k2,k3(径向多项式系数)
+                try {
+                    String[] p = cmd.substring(6).trim().split("[,， ]+");
+                    LensWarp.setK(clampF(p[0], -4f, 4f), clampF(p[1], -4f, 4f),
+                            clampF(p[2], -4f, 4f), clampF(p[3], -4f, 4f));
+                    toast("畸变 k 已设 " + LensWarp.state());
+                } catch (Exception e) { toast("用法: distk k0,k1,k2,k3"); }
+            }
+            else if (cmd.startsWith("distc ")) {       // distc cx,cy(畸变中心 ndc 偏移)
+                try {
+                    String[] p = cmd.substring(6).trim().split("[,， ]+");
+                    LensWarp.setCenter(clampF(p[0], -0.5f, 0.5f), clampF(p[1], -0.5f, 0.5f));
+                    toast("畸变中心已设 " + LensWarp.state());
+                } catch (Exception e) { toast("用法: distc cx,cy"); }
+            }
+            else if ("distreset".equals(cmd)) {        // 恢复 Hmd.dll 出厂四参数
+                LensWarp.resetFactory();
+                toast("畸变参数: 出厂值 " + LensWarp.state());
+            }
         }
         return START_STICKY;
+    }
+
+    /** DEV-DISTORT: cmd 数值参数钳位(防误输入把画面打飞;越界取边界)。 */
+    private static float clampF(String v, float lo, float hi) {
+        float f = Float.parseFloat(v.trim());
+        return f < lo ? lo : (f > hi ? hi : f);
     }
 
     /** FIX-01④: 手柄/指针链路四项一次性 dump(3DoF 桌面指针无反应排查;logcat 过滤 deskdiag)。

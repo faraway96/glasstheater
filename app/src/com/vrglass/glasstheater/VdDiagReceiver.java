@@ -45,5 +45,46 @@ public class VdDiagReceiver extends BroadcastReceiver {
             android.util.Log.i("VdDiag", "broadcast framesnap " + VrGlRenderer.statFrameSplit()
                     + " " + ImuReader.knobState());
         }
+        /* ---- DEV-DISTORT: 畸变预校正 shell 出口(本机 ROM 禁 shell 直启 service,
+         *   broadcast 是 adb 唯一通道)。四个开关态=无参白名单+幂等;两个标定口带 float extras,
+         *   严格钳位(k∈[-4,4] c∈[-0.5,0.5])+日志——KNOB「无参」纪律的记录在案例外,
+         *   动机=镜下自标定须逐轮改 k(报告§5),攻击面=仅数值参数,风险可控。 ---- */
+        else if ("com.vrglass.glasstheater.DIST_ON".equals(a)) {
+            LensWarp.setEnabled(true);
+            android.util.Log.i("VdDiag", "broadcast: 畸变预校正开 " + LensWarp.state());
+        } else if ("com.vrglass.glasstheater.DIST_OFF".equals(a)) {
+            LensWarp.setEnabled(false);
+            android.util.Log.i("VdDiag", "broadcast: 畸变预校正关 " + LensWarp.state());
+        } else if ("com.vrglass.glasstheater.DIST_GRID".equals(a)) {
+            LensWarp.setGrid(!LensWarp.grid());
+            android.util.Log.i("VdDiag", "broadcast: 畸变网格"
+                    + (LensWarp.grid() ? "开" : "关") + " " + LensWarp.state());
+        } else if ("com.vrglass.glasstheater.DIST_RESET".equals(a)) {
+            LensWarp.resetFactory();
+            android.util.Log.i("VdDiag", "broadcast: 畸变参数出厂值 " + LensWarp.state());
+        } else if ("com.vrglass.glasstheater.DIST_K".equals(a)) {
+            try {
+                LensWarp.setK(clamp(i.getFloatExtra("k0", 0.9857f), -4f, 4f),
+                        clamp(i.getFloatExtra("k1", 0.3807f), -4f, 4f),
+                        clamp(i.getFloatExtra("k2", -0.5079f), -4f, 4f),
+                        clamp(i.getFloatExtra("k3", 0.5304f), -4f, 4f));
+                android.util.Log.i("VdDiag", "broadcast: 畸变 k 已设 " + LensWarp.state());
+            } catch (Exception e) {
+                android.util.Log.w("VdDiag", "DIST_K extras 非法, 忽略");
+            }
+        } else if ("com.vrglass.glasstheater.DIST_C".equals(a)) {
+            try {
+                LensWarp.setCenter(clamp(i.getFloatExtra("cx", 0f), -0.5f, 0.5f),
+                        clamp(i.getFloatExtra("cy", 0f), -0.5f, 0.5f));
+                android.util.Log.i("VdDiag", "broadcast: 畸变中心已设 " + LensWarp.state());
+            } catch (Exception e) {
+                android.util.Log.w("VdDiag", "DIST_C extras 非法, 忽略");
+            }
+        }
+    }
+
+    /** DEV-DISTORT: broadcast extras 钳位(与 GlassService.clampF 同规则)。 */
+    private static float clamp(float f, float lo, float hi) {
+        return f < lo ? lo : (f > hi ? hi : f);
     }
 }

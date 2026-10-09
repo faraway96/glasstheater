@@ -68,9 +68,38 @@ public class DiagnosticsActivity extends Activity {
                 toast("帧计时已 dump: logcat 过滤 framesnap");
             }
         });
+        // ---- DEV-DISTORT: 畸变预校正(与 cmd 总线/broadcast 同源 LensWarp 静态宿主) ----
+        mStDistort = (android.widget.TextView) findViewById(R.id.distort_state);
+        findViewById(R.id.distort_toggle).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                LensWarp.setEnabled(!LensWarp.enabled());
+                refreshDistortCaption();
+                toast("畸变预校正 " + (LensWarp.enabled() ? "开" : "关") + " " + LensWarp.state());
+            }
+        });
+        findViewById(R.id.distort_grid).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                LensWarp.setGrid(!LensWarp.grid());
+                refreshDistortCaption();
+                toast("畸变网格 " + (LensWarp.grid() ? "开(上=原始 下=校正)" : "关"));
+            }
+        });
+        findViewById(R.id.distort_reset).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                LensWarp.resetFactory();
+                refreshDistortCaption();
+                toast("畸变参数: 出厂值 " + LensWarp.state());
+            }
+        });
+        refreshDistortCaption();
     }
 
-    private android.widget.TextView mStPred, mStSink;
+    private android.widget.TextView mStPred, mStSink, mStDistort;
+
+    /** DEV-DISTORT: 畸变状态行回显(进页/每次点按刷新)。 */
+    private void refreshDistortCaption() {
+        if (mStDistort != null) mStDistort.setText(LensWarp.state() + " · 点按切换开/关");
+    }
 
     /** 旋钮行副标题回显当前值(进页/每次点按刷新) */
     private void refreshKnobCaptions() {

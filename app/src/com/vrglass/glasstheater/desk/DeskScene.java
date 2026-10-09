@@ -296,8 +296,9 @@ public class DeskScene {
     /** 设置面板重绘请求(控制源轮换后调) */
     public void invalidateSettings() { mResetPending = true; }
 
-    /** 侧板行判定:与 drawSideBitmap 行几何精确对齐(标题区 210px, 4 行均分), v 左上原点 */
-    private static int rowOf(float v) {
+    /** 侧板行判定:与 drawSideBitmap 行几何精确对齐(标题区 210px, 4 行均分), v 左上原点
+     *  DEV-T2: private→包私有(仅测试可见性放宽, 逻辑零改动)。 */
+    static int rowOf(float v) {
         float top = 210f / SideH;
         float rh = (SideH - 210f) / 4f / SideH;
         if (v < top || v > top + rh * 4f) return -1;

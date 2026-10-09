@@ -342,8 +342,9 @@ public class ImuReader {
         return null;
     }
 
-    /** 帧合理性:accel 模长 0.2~8g(剧烈晃动可到数 g),gyro <2000(量程上限°/s,只挡乱码),全 finite */
-    private static boolean plausible(byte[] b) {
+    /** 帧合理性:accel 模长 0.2~8g(剧烈晃动可到数 g),gyro <2000(量程上限°/s,只挡乱码),全 finite
+     *  DEV-T2: private→包私有(仅测试可见性放宽, 逻辑零改动)。 */
+    static boolean plausible(byte[] b) {
         try {
             float ax = f(b, 16), ay = f(b, 20), az = f(b, 24);
             float gx = f(b, 32), gy = f(b, 36), gz = f(b, 40);

@@ -2,6 +2,7 @@
 # GlassTheater 纯 JVM 单元测试管线(VER-01 先行落地 DEV-T2 六件套可测子集)
 # 风格对齐 app/build.sh; 零三方库(无 JUnit), 断言器见 app/tests/.../T.java
 # 覆盖: AttitudeSolver / GlassService$OneEuro / PhoneGazeSource.deltaQuat / Ray+Panel.rayHit
+#       DEV-T2: + Ffb4FrameParser(手柄帧解析) / ImuReader.plausible / DeskScene.rowOf
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$HOME/build/glasstheater-tests"
@@ -25,7 +26,10 @@ FAIL=0
 for T in com.vrglass.glasstheater.AttitudeSolverTest \
          com.vrglass.glasstheater.OneEuroTest \
          com.vrglass.glasstheater.PhoneGazeDeltaQuatTest \
-         com.vrglass.glasstheater.desk.RayPanelTest; do
+         com.vrglass.glasstheater.Ffb4FrameParserTest \
+         com.vrglass.glasstheater.ImuReaderPlausibleTest \
+         com.vrglass.glasstheater.desk.RayPanelTest \
+         com.vrglass.glasstheater.desk.DeskRowOfTest; do
     if java -cp "$WORK/classes:$SDK" "$T"; then :; else FAIL=1; fi
 done
 

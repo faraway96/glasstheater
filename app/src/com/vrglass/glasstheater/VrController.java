@@ -67,10 +67,11 @@ public class VrController {
     /** 手柄电量%(帧[17] 实时;-1=未知/未连接) */
     public static int getBattery() { return sBattery; }
 
-    /* 原始传感器诊断快照(体轴, post AXIS_PRESET; 供测试页自检) */
-    private static final float[] sGyroDps = new float[3];   // [8..13] 原始计数(实测行为=磁力计, 非角速度)
-    private static final float[] sBiasDps = new float[3];   // (遗留)自动零偏 dps
-    private static final float[] sAccelG = new float[3];    // 加计 g
+    /* 原始传感器诊断快照(体轴, post AXIS_PRESET; 供测试页自检)。
+     * 包私有(DEV-T2): Ffb4FrameParser 同包直写, 免拷贝零行为变化。 */
+    static final float[] sGyroDps = new float[3];           // [8..13] 原始计数(实测行为=磁力计, 非角速度)
+    static final float[] sBiasDps = new float[3];           // (遗留)自动零偏 dps
+    static final float[] sAccelG = new float[3];            // 加计 g
 
     /** 诊断快照: gyroDps3(未扣零偏)/biasDps3(自动零偏)/accelG3(比力) */
     public static void getImuSnapshot(float[] gyroDps3, float[] biasDps3, float[] accelG3) {
@@ -87,20 +88,15 @@ public class VrController {
 
     private final Context mApp;
     private final Handler mMain = new Handler(Looper.getMainLooper());
-    /* 倾斜姿态解(加计绝对, 无积分零漂): FFB4 无陀螺源, [8..13] 实为磁力计(受扰不可靠) */
-    private static final float TILT_ALPHA = 0.25f;   // 加计低通系数
-    private volatile float mTiltPitch, mTiltRoll;    // 绝对倾斜(度, 平滑后); DEV-T1(B4/N1): binder 线程写(onFrame)/主线程读(getTilt)
-    private volatile float mPitch0, mRoll0;          // 回正参考(=躯干方向, 躯干跟随会缓移); DEV-T1(B4/N1) 同上
-    private boolean mTiltInit;
-    private float mTiltPitchPrev, mTiltRollPrev;     // 帧间差 → 角速度
+    /* DEV-T2: 倾斜/磁偏航可变解析态已收进 Ffb4FrameParser.ParserState(mPs),
+     * 读取路径 getTilt/recenter/resetAttitude 不变, binder 写/主线程读的 volatile 语义原样保留。 */
+    final Ffb4FrameParser.ParserState mPs = new Ffb4FrameParser.ParserState();
+    final Ffb4FrameParser.Out mOut = new Ffb4FrameParser.Out();   // 单帧解析输出(复用, 零逐帧分配)
 
     /* 磁偏航(倾斜补偿罗盘): [8..13]=磁力计, yaw=atan2(m·east, m·north) */
     public static volatile int MAG_INV_X = 0;   // 磁轴取反(方向不符时逐轴切换)
     public static volatile int MAG_INV_Y = 0;
     public static volatile int MAG_INV_Z = 0;
-    private volatile float mYawAbs;       // 绝对磁航向(度, 平滑后); DEV-T1(B4/N1): binder 写/主线程读(getTilt)
-    private volatile float mYaw0;         // 回正参考; DEV-T1(B4/N1) 同上
-    private boolean mYawInit;
 
     /* ---- 躯干跟随软回正(docs/09 §3.2-① 官方参数移植, 倾斜空间适配) ----
      *  静止(角速度<死区): 参考以时间常数 τ 指数靠拢当前倾斜 → 指针缓慢漂回画面中心;
@@ -119,20 +115,9 @@ public class VrController {
     private volatile boolean mStarted;    // start() 后为 true,stop() 后为 false
     private volatile boolean mConnected;  // GATT 已连 + ffb4 CCCD 已写
     private boolean mConnecting;          // 已发起 connectGatt(防重复连接)
-    private int mPrevKeys = -1;           // -1=尚未收到首帧(不做沿检测)
-    private long mPrevTs;                 // u32 10µs tick
-    private final float[] mQuat = new float[4];
-    private int mPrevTouchX = -1, mPrevTouchY = -1;   // 触点沿/节流状态
-    private boolean mPrevTouchOn = false;
-    private long mLastTouchSent;
+    private final float[] mQuat = new float[4];   // (保留占位: 原帧路径缓冲, 不参与解析)
 
-    /* 启动静态零偏自动扣除:连接后前 ~1.5s 采样陀螺均值作为零偏,之后扣除 */
-    private static final int BIAS_FRAMES = 150;
-    private static final float BIAS_MOVE_LSB = 120f;   // 原始计数总幅度超此=被移动,重启采样
-    private float mBiasGx, mBiasGy, mBiasGz;
-    private float mBiasSx, mBiasSy, mBiasSz;
-    private int mBiasN;
-    private boolean mBiasDone;
+    /* DEV-T2: 触摸追踪/按键沿/启动零偏等可变解析态见 ParserState(mPs), 此处不再重复持有。 */
 
     /** 断线自动重连:2s 后重启扫描 */
     private final Runnable mRescan = new Runnable() {
@@ -212,16 +197,16 @@ public class VrController {
     public static void recenter() {
         VrController i = sInst;
         if (i != null) {
-            i.mPitch0 = i.mTiltPitch;
-            i.mRoll0 = i.mTiltRoll;
-            i.mYaw0 = i.mYawAbs;
+            i.mPs.mPitch0 = i.mPs.mTiltPitch;
+            i.mPs.mRoll0 = i.mPs.mTiltRoll;
+            i.mPs.mYaw0 = i.mPs.mYawAbs;
         }
     }
 
     /** 姿态重置(轴向预设切换后调用;参考归零,下一帧重新平滑) */
     public static void resetAttitude() {
         VrController i = sInst;
-        if (i != null) { i.mPitch0 = 0; i.mRoll0 = 0; i.mYaw0 = i.mYawAbs; }
+        if (i != null) { i.mPs.mPitch0 = 0; i.mPs.mRoll0 = 0; i.mPs.mYaw0 = i.mPs.mYawAbs; }
     }
 
     /** 90° 校准向导回调:按实测 Δ 折算量程修正系数,立即生效并持久化 */
@@ -297,24 +282,24 @@ public class VrController {
         }
         mConnecting = false;
         mConnected = false;
-        mPrevKeys = -1;
-        mPrevTs = 0;
+        mPs.mPrevKeys = -1;
+        mPs.mPrevTs = 0;
         resetTouch();
         resetBias();
     }
 
     private void resetTouch() {
-        mPrevTouchX = -1; mPrevTouchY = -1;
-        mPrevTouchOn = false;
-        mLastTouchSent = 0;
-        mYawInit = false;   // 重连后磁航向重新初始化
+        mPs.mPrevTouchX = -1; mPs.mPrevTouchY = -1;
+        mPs.mPrevTouchOn = false;
+        mPs.mLastTouchSent = 0;
+        mPs.mYawInit = false;   // 重连后磁航向重新初始化
     }
 
     private void resetBias() {
-        mBiasGx = 0; mBiasGy = 0; mBiasGz = 0;
-        mBiasSx = 0; mBiasSy = 0; mBiasSz = 0;
-        mBiasN = 0;
-        mBiasDone = false;
+        mPs.mBiasGx = 0; mPs.mBiasGy = 0; mPs.mBiasGz = 0;
+        mPs.mBiasSx = 0; mPs.mBiasSy = 0; mPs.mBiasSz = 0;
+        mPs.mBiasN = 0;
+        mPs.mBiasDone = false;
     }
 
 
@@ -359,8 +344,8 @@ public class VrController {
                 mConnecting = false;
                 try { g.close(); } catch (Exception ignored) { }
                 if (mGatt == g) mGatt = null;
-                mPrevKeys = -1;
-                mPrevTs = 0;
+                mPs.mPrevKeys = -1;
+                mPs.mPrevTs = 0;
                 if (mStarted) {
                     state(was ? "手柄已断开,自动重连…" : "连接断开(st=" + st + "),重试中…");
                     mMain.removeCallbacks(mRescan);
@@ -393,8 +378,8 @@ public class VrController {
             if (UUID_FFB4.equals(d.getCharacteristic().getUuid())) {
                 if (st != 0) { state("CCCD 写失败 st=" + st); return; }
                 mConnected = true;
-                mPrevKeys = -1;
-                mPrevTs = 0;
+                mPs.mPrevKeys = -1;
+                mPs.mPrevTs = 0;
                 resetTouch();
                 resetBias();
                 mMain.removeCallbacks(mIdleStop);   // P1-11: 已连接,撤销停扫
@@ -435,207 +420,39 @@ public class VrController {
             android.util.Log.i("FFB4raw", "b1=" + (b[1] & 0xff) + " x14=" + (b[14] & 0xff)
                     + " y15=" + (b[15] & 0xff) + " | " + sb);
         }
-        if (b.length < 14) return;
-        int keys = b[0] & 0xFF;
-
-        // 触摸板触点: [15]=X [16]=Y(0..255;终审定标, 抬手后保持约 0.2s 清零)
-        if (b.length >= 17) {
-            int tx = b[15] & 0xFF;   // X(左右滑扫掠实测)
-            int ty = b[16] & 0xFF;   // Y(上下滑扫掠实测)
-            // 轻触判定 = 坐标流(0,0=无触摸);bit1=按压(点击), 走 onButton 沿
-            boolean tc = (tx != 0 || ty != 0);
-            boolean contactChanged = tc != mPrevTouchOn;
-            boolean moved = Math.abs(tx - mPrevTouchX) >= 2
-                    || Math.abs(ty - mPrevTouchY) >= 2;
-            mPrevTouchX = tx;
-            mPrevTouchY = ty;
-            mPrevTouchOn = tc;
-            if (contactChanged || moved) {
-                long nowMs = android.os.SystemClock.uptimeMillis();
-                if (contactChanged || nowMs - mLastTouchSent >= 25) {   // ~40Hz;沿必发
-                    mLastTouchSent = nowMs;
-                    notifyTouch(tx, ty, tc);
-                }
-            }
-        }
-
-        // 电量%:帧[17],变化才记
-        if (b.length >= 18) {
-            int pct = b[17] & 0xFF;
-            if (pct != sBattery) {
-                sBattery = pct;
-                log("电量: " + pct + "%");
-            }
-        }
-
-        // 按键上升/下降沿(bit0=扳机/1=触摸板按压/2音量-/3音量+/4Home/5返回)
-        if (mPrevKeys >= 0 && keys != mPrevKeys) {
-            int diff = keys ^ mPrevKeys;
-            for (int bit = 0; bit <= 5; bit++) {
-                if ((diff & (1 << bit)) != 0) {
-                    notifyButton(bit, (keys & (1 << bit)) != 0);
-                }
-            }
-        }
-        mPrevKeys = keys;
-
-        // accel(g)+ gyro(rad/s)
-        float ax = le16(b, 2) / ACCEL_LSB_PER_G;
-        float ay = le16(b, 4) / ACCEL_LSB_PER_G;
-        float az = le16(b, 6) / ACCEL_LSB_PER_G;
-        float k = GYRO_DPS_PER_LSB * (float) Math.PI / 180f;
-        float gx = le16(b, 8) * k;
-        float gy = le16(b, 10) * k;
-        float gz = le16(b, 12) * k;
-        if (CAL_LOG) {
-            int tsRaw = ((b[18] & 0xFF) << 8) | (b[19] & 0xFF);
-            android.util.Log.i("CalLog", "ts=" + tsRaw
-                    + " g=" + gx + "," + gy + "," + gz
-                    + " a=" + ax + "," + ay + "," + az);
-        }
-
-        // 轴向贴片预设(传感器轴→体轴 x右/y上/z后;全部为 det=+1 的 Proper Rotation)
-        switch (AXIS_PRESET) {
-            case 1: { float nx = gy,  ny = gx,  nz = -gz; gx = nx; gy = ny; gz = nz;
-                      float mx = ay,  my = ax,  mz = -az; ax = mx; ay = my; az = mz; break; }
-            case 2: { float nx = gx,  ny = gz,  nz = -gy; gx = nx; gy = ny; gz = nz;
-                      float mx = ax,  my = az,  mz = -ay; ax = mx; ay = my; az = mz; break; }
-            case 3: { float nx = gz,  ny = gy,  nz = -gx; gx = nx; gy = ny; gz = nz;
-                      float mx = az,  my = ay,  mz = -ax; ax = mx; ay = my; az = mz; break; }
-            case 4: { gx = -gx; gy = gy;  gz = -gz;  ax = -ax; ay = ay;  az = -az; break; }
-            case 5: { float nx = -gy, ny = -gx, nz = -gz; gx = nx; gy = ny; gz = nz;
-                      float mx = -ay, my = -ax, mz = -az; ax = mx; ay = my; az = mz; break; }
-            default: break;
-        }
-
-        // 诊断快照([8..13] 原始计数; 实测=磁力计而非陀螺, 详见 docs)
-        sGyroDps[0] = gx * RAD2DEG;
-        sGyroDps[1] = gy * RAD2DEG;
-        sGyroDps[2] = gz * RAD2DEG;
-        sAccelG[0] = ax;
-        sAccelG[1] = ay;
-        sAccelG[2] = az;
-        if (mBiasDone) {
-            sBiasDps[0] = mBiasGx * RAD2DEG;
-            sBiasDps[1] = mBiasGy * RAD2DEG;
-            sBiasDps[2] = mBiasGz * RAD2DEG;
-        }
-
-        // 启动静态零偏采样:原始计数幅度小=静止;采满 150 帧(~1.5s)得均值零偏
-        if (!mBiasDone) {
-            float rx = le16(b, 8), ry = le16(b, 10), rz = le16(b, 12);
-            if (Math.abs(rx) + Math.abs(ry) + Math.abs(rz) > BIAS_MOVE_LSB) {
-                mBiasN = 0; mBiasSx = 0; mBiasSy = 0; mBiasSz = 0;   // 被移动,重新采样
-            } else {
-                mBiasSx += gx; mBiasSy += gy; mBiasSz += gz;
-                mBiasN++;
-            }
-            if (mBiasN >= BIAS_FRAMES) {
-                mBiasGx = mBiasSx / mBiasN;
-                mBiasGy = mBiasSy / mBiasN;
-                mBiasGz = mBiasSz / mBiasN;
-                mBiasDone = true;
-                log("静态零偏自动扣除: (" + mBiasGx + "," + mBiasGy + "," + mBiasGz + ") rad/s");
-            }
-        }
-        gx -= mBiasGx; gy -= mBiasGy; gz -= mBiasGz;
-
-        // dt 用系统时钟毫秒(帧内 [16..19] 已确证非时间戳: 触X/电量/帧计数)
+        if (b == null || b.length < 14) return;
+        /* DEV-T2: 字节解析全部委托 Ffb4FrameParser.parse(逐行搬运, 零行为变化);
+         * 本薄壳只剩三件事: 传输计数+原始帧日志(留在传输侧) / 时钟读取 / 按原可观察顺序分发。 */
         long nowMs = android.os.SystemClock.uptimeMillis();
-        // 倾斜姿态解(加计绝对, 无积分): roll=atan2(ax,-ay) 右倾+, pitch=atan2(-az,hypot) 抬头+
-        float an = (float) Math.sqrt(ax * ax + ay * ay + az * az);
-        if (an > 0.2f) {
-            float axn = ax / an, ayn = ay / an, azn = az / an;
-            float roll = (float) Math.toDegrees(Math.atan2(axn, -ayn));
-            float pitch = (float) Math.toDegrees(-Math.atan2(azn,
-                    (float) Math.sqrt(axn * axn + ayn * ayn)));
-            if (!mTiltInit) {
-                mTiltPitch = pitch;
-                mTiltRoll = roll;
-                mPitch0 = pitch;
-                mRoll0 = roll;
-                mTiltPitchPrev = pitch;
-                mTiltRollPrev = roll;
-                mTiltInit = true;
-            } else {
-                mTiltPitch += TILT_ALPHA * (pitch - mTiltPitch);
-                mTiltRoll += TILT_ALPHA * (roll - mTiltRoll);
-            }
-            // 磁偏航: up=normalize(accel), fwd=(0,0,-1); east=up×fwd, north=east×up
-            float ex = -ayn, ey = axn;                    // up × (0,0,-1) = (-uy, ux, 0)
-            float en = (float) Math.sqrt(ex * ex + ey * ey);
-            if (en > 0.05f) {
-                ex /= en; ey /= en;
-                float nx = ey * azn, ny = -ex * azn, nz = ex * ayn - ey * axn;   // east×up
-                float mx = le16(b, 8) * (MAG_INV_X != 0 ? -1f : 1f);
-                float my = le16(b, 10) * (MAG_INV_Y != 0 ? -1f : 1f);
-                float mz = le16(b, 12) * (MAG_INV_Z != 0 ? -1f : 1f);
-                float mh = mx * ex + my * ey;             // 磁水平 east 分量
-                float mn = mx * nx + my * ny + mz * nz;   // 磁水平 north 分量
-                float yaw = (float) Math.toDegrees(Math.atan2(mh, mn));
-                if (!mYawInit) {
-                    mYawAbs = yaw;
-                    mYaw0 = yaw;
-                    mYawInit = true;
-                } else {
-                    float d = yaw - mYawAbs;              // 回绕感知低通
-                    if (d > 180f) d -= 360f;
-                    if (d < -180f) d += 360f;
-                    mYawAbs += 0.25f * d;
+        Ffb4FrameParser.parse(b, mPs, nowMs, mOut);
+
+        // ---- 分发(时序对齐原 onFrame: touch → battery → 按键沿 → CalLog → 零偏日志 → pose) ----
+        if (mOut.hasTouch) notifyTouch(mOut.touchX, mOut.touchY, mOut.touchContact);
+        if (mOut.hasBattery && mOut.batteryPct != sBattery) {   // 电量%:变化才记
+            sBattery = mOut.batteryPct;
+            log("电量: " + mOut.batteryPct + "%");
+        }
+        if (mOut.keysChanged != 0) {
+            for (int bit = 0; bit <= 5; bit++) {
+                if ((mOut.keysChanged & (1 << bit)) != 0) {
+                    notifyButton(bit, (mOut.keys & (1 << bit)) != 0);
                 }
             }
         }
-        torsoFollow(nowMs);
-        if (mPrevTs == 0) {
-            // 首帧:确立回正参考
-            mPrevTs = nowMs;
-            notifyPose(new float[]{0, 0, 0, 1});
-            return;
+        if (mOut.calLog != null) android.util.Log.i("CalLog", mOut.calLog);
+        if (mOut.biasJustDone) {
+            log("静态零偏自动扣除: (" + mPs.mBiasGx + "," + mPs.mBiasGy + "," + mPs.mBiasGz + ") rad/s");
         }
-        float dtMs = nowMs - mPrevTs;
-        mPrevTs = nowMs;
-        if (dtMs < 8f) return;   // <8ms 无新信息(触摸沿等已即时回调)
-
-        notifyPose(new float[]{0, 0, 0, 1});   // 姿态经 getTilt 静态快照传递
-    }
-
-    /** 躯干跟随软回正: 参考角按角速度分档缓移(仅指向模式; 触摸拖动不受影响) */
-    private void torsoFollow(long nowMs) {
-        if (!TORSO_FOLLOW || !mTiltInit || POINTER_SRC != 0) return;
-        float dtS = (nowMs - mPrevTs) * 1e-3f;
-        if (dtS <= 0.001f || dtS > 0.5f) return;
-        float dP = mTiltPitch - mTiltPitchPrev;
-        float dR = mTiltRoll - mTiltRollPrev;
-        float wDps = (float) (Math.sqrt(dP * dP + dR * dR) / dtS);   // 角速度 °/s
-        mTiltPitchPrev = mTiltPitch;
-        mTiltRollPrev = mTiltRoll;
-        if (wDps >= TORSO_FAST_DPS) return;                          // 快甩: 不跟随
-        if (wDps < TORSO_DEADZONE_DPS) {
-            // 静止(官方死区内): 参考指数靠拢当前倾斜 → 指针缓慢漂回中心
-            float k = 1f - (float) Math.exp(-dtS / Math.max(0.3f, TORSO_STILL_TAU));
-            mPitch0 += (mTiltPitch - mPitch0) * k;
-            mRoll0 += (mTiltRoll - mRoll0) * k;
-        } else {
-            // 慢速重瞄准: 官方权重 clamp((ω−0.2)/45, 0, 0.1), 参考限速跟随
-            float wRad = wDps * 0.0174533f;
-            float w = Math.min(TORSO_WMAX, Math.max(0f, (wRad - 0.2f) / TORSO_DIV));
-            float dPx = mTiltPitch - mPitch0, dRx = mTiltRoll - mRoll0;
-            float dist = (float) Math.sqrt(dPx * dPx + dRx * dRx);
-            if (dist > 0.5f) {
-                float step = Math.min(w * dist, TORSO_MOVE_RATE * dtS);
-                mPitch0 += dPx / dist * step;
-                mRoll0 += dRx / dist * step;
-            }
-        }
+        if (mOut.poseReady) notifyPose(new float[]{0, 0, 0, 1});   // 姿态经 getTilt 静态快照传递
     }
 
     /** 姿态快照: out3 = {pitch(抬头+), roll(右倾+), yaw(磁航向)} 相对回正, 单位度 */
     public static void getTilt(float[] out3) {
         VrController i = sInst;
         if (i != null) {
-            out3[0] = i.mTiltPitch - i.mPitch0;
-            out3[1] = i.mTiltRoll - i.mRoll0;
-            float dy = i.mYawAbs - i.mYaw0;
+            out3[0] = i.mPs.mTiltPitch - i.mPs.mPitch0;
+            out3[1] = i.mPs.mTiltRoll - i.mPs.mRoll0;
+            float dy = i.mPs.mYawAbs - i.mPs.mYaw0;
             if (dy > 180f) dy -= 360f;
             if (dy < -180f) dy += 360f;
             out3[2] = dy;
@@ -644,10 +461,6 @@ public class VrController {
             out3[1] = 0;
             out3[2] = 0;
         }
-    }
-
-    private static short le16(byte[] b, int off) {
-        return (short) ((b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8));
     }
 
     /* ---------------- 主线程分发(遍历全部监听者,单个异常不互相影响) ---------------- */

@@ -24,12 +24,21 @@ public class DiagnosticsActivity extends Activity {
                         "已发 deskdiag,logcat 过滤 deskdiag 查看", android.widget.Toast.LENGTH_LONG).show();
             }
         });
-        // DEV-VD: 应用上镜自检(可信虚拟屏测试卡;眼镜+Shizuku 在线时 ①建屏→②收帧→④合成全链自证)
+        // DEV-VD: 应用上镜自检 A 段(测试卡链路;眼镜+Shizuku 在线时 ①建屏→②收帧→④合成全链自证)
         findViewById(R.id.diag_vdtest).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 GlassService.vdTest(DiagnosticsActivity.this);
                 android.widget.Toast.makeText(DiagnosticsActivity.this,
-                        "已发 vdtest: 眼镜应显示测试卡,Home 短按退出;logcat 过滤 VdSession",
+                        "自检发起: 眼镜应显示测试卡,Home 短按退出;logcat 过滤 VdSession",
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
+        });
+        // DEV-VD3: 真实应用画面检查 B 段(系统设置上镜,5s 帧判定,结果 toast+状态行)
+        findViewById(R.id.diag_vdappcheck).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                GlassService.vdAppCheck(DiagnosticsActivity.this);
+                android.widget.Toast.makeText(DiagnosticsActivity.this,
+                        "应用画面检查发起: 系统设置上镜,5s 内自动判定",
                         android.widget.Toast.LENGTH_LONG).show();
             }
         });

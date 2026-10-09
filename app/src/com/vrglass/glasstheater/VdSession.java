@@ -42,6 +42,7 @@ final class VdSession {
     interface Host {
         void onVdFirstFrame();             // 首帧到达=上镜成功信号
         void onVdGone(String reason);      // 会话结束: create_fail/launch_fail/app_gone/shizuku_lost/user_exit/detach
+        void onAppCheckResult(boolean ok, String reason);   // DEV-VD3: 真实应用画面检查结论
     }
 
     static final int VD_W = 1600;          // §8.1 分辨率定案: 1600×900 横屏 @320dpi
@@ -64,7 +65,11 @@ final class VdSession {
     private final Context mCtx;
     private volatile Host mHost;
     private final String mPkg;
-    private final boolean mTestMode;                 // vdtest 自检: 注测试帧,不起应用/不进黑名单
+    /** DEV-VD3: 会话模式——0=正常上镜 1=测试卡自检(vdtest) 2=真实应用画面检查(vdappcheck) */
+    static final int MODE_APP = 0;
+    static final int MODE_CARD = 1;
+    static final int MODE_APPCHECK = 2;
+    private final int mMode;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final HandlerThread mFrameThread;
     private final Handler mFrameHandler;
@@ -79,7 +84,8 @@ final class VdSession {
     private int[] mRowPix;                           // 行距非紧排时的逐行拷贝缓冲
     private volatile long mBlackSince = -1;          // 连续全黑起点(>0=当前黑帧中)
     private volatile long mLastTs = -1;              // 上一帧时间戳(同帧重复回调去重,§8.2)
-    private volatile int mFrameN;
+    private volatile int mFrameN;                    // 去重后帧数(=不同 timestamp 数)
+    private volatile int mNonBlackN;                 // 非全黑帧数(应用画面检查判定用,DEV-VD3)
     private boolean mFirstReported;
     private volatile String mPlaceholder;            // 非空=合成占位卡(§8.5 应用已退出)
     /* ---- GL 输入面(④ 合成目标) ---- */
@@ -97,12 +103,12 @@ final class VdSession {
     private volatile boolean mCurOn;
     private long mLastCurMs;
 
-    /** testMode=vdtest 自检会话(注入测试帧;不起应用/不写黑名单) */
-    VdSession(Context ctx, Host host, String pkg, boolean testMode) {
+    /** mode: MODE_APP 正常上镜 / MODE_CARD 测试卡自检 / MODE_APPCHECK 真实应用画面检查 */
+    VdSession(Context ctx, Host host, String pkg, int mode) {
         mCtx = ctx.getApplicationContext();
         mHost = host;
         mPkg = pkg;
-        mTestMode = testMode;
+        mMode = mode;
         mFrameThread = new HandlerThread("vd-frame");
         mFrameThread.start();
         mFrameHandler = new Handler(mFrameThread.getLooper());
@@ -143,11 +149,15 @@ final class VdSession {
         }
         mDisplayId = id;
         android.util.Log.i("VdSession", "① VD created id=" + id
-                + " 1600x900@" + VD_DPI + " pkg=" + mPkg + (mTestMode ? " [自检]" : ""));
+                + " 1600x900@" + VD_DPI + " pkg=" + mPkg
+                + (mMode == MODE_CARD ? " [测试卡]" : (mMode == MODE_APPCHECK ? " [应用检查]" : "")));
         mHandler.post(mWatch);
-        if (mTestMode) {
+        if (mMode == MODE_CARD) {
             mFrameHandler.post(mPatternTick);        // 自检: 注入测试帧代替应用画面
             return true;
+        }
+        if (mMode == MODE_APPCHECK) {
+            mHandler.post(mAppCheckTick);            // DEV-VD3: 真实应用画面检查(5s 判定)
         }
         mFrameHandler.post(new Runnable() { @Override public void run() { launchFrame(); } });
         return true;
@@ -189,7 +199,7 @@ final class VdSession {
     /** 建屏/启动阶段失败(带黑名单自学习的 teardown,§8.4②) */
     private void fail(String reason) {
         if (mGone) return;
-        if ("launch_fail".equals(reason) && !mTestMode) {
+        if ("launch_fail".equals(reason) && mMode == MODE_APP) {
             blacklist(mCtx, mPkg);                   // §8.4② 运行时自学习
             android.util.Log.i("VdSession", "黑名单自学习: " + mPkg);
         }
@@ -268,6 +278,7 @@ final class VdSession {
             black = samples > 0 && dark == samples;
         }
         mFrameN++;
+        if (!black) mNonBlackN++;
         mBlackSince = black ? (mBlackSince > 0 ? mBlackSince : SystemClock.elapsedRealtime())
                 : -1;
         if (!mFirstReported && !black) {
@@ -327,7 +338,11 @@ final class VdSession {
             android.util.Log.i("VdSession", "③ in-app setLaunchDisplayId 兜底 → " + ok);
         }
         if (!ok) {
-            fail("launch_fail");                     // 自学习黑名单 + 手机启动兜底(服务侧)
+            if (mMode == MODE_APPCHECK) {            // DEV-VD3: 检查语义=报告结论,不进黑名单
+                checkConclude(false, "启动被拒(系统未接受该应用落虚拟屏)");
+            } else {
+                fail("launch_fail");                 // 自学习黑名单 + 手机启动兜底(服务侧)
+            }
             return;
         }
         captureLaunchTrace();                        // DEV-VD2: H2/H3 取证(display 决策日志)
@@ -447,6 +462,49 @@ final class VdSession {
         }
     }
 
+    /* ==================== 真实应用画面检查(DEV-VD3;主线程 5s 判定) ==================== */
+
+    /** 应用画面检查: ≤5s 内非黑帧≥1 且不同帧≥2(启动动画/画面有更新)→通过并保持上镜;
+     *  否则按帧证据归因(无帧=启动被拒或被系统移回主屏/全黑=不兼容私有屏/无更新=静态被冻结) */
+    private final Runnable mAppCheckTick = new Runnable() { @Override public void run() {
+        if (mGone || mMode != MODE_APPCHECK) return;
+        if (mFrameN >= 2 && mNonBlackN >= 1) {
+            checkConclude(true, "应用画面上屏 通过");
+            return;                                  // 保持上镜(转常规会话,Home 短按退出)
+        }
+        if (SystemClock.uptimeMillis() - mBeginMs < 5000) {
+            mHandler.postDelayed(this, 500);
+            return;
+        }
+        String reason;
+        if (mFrameN == 0) reason = "5s 无帧: 应用未在虚拟屏渲染(可能被系统移回主屏)";
+        else if (mNonBlackN == 0) reason = "帧全黑: 应用不兼容私有屏";
+        else reason = "画面无更新(帧间无差异)";
+        checkConclude(false, reason);
+    }};
+
+    /** 检查结论: 占位卡+回调;失败 2s 后自动回收,通过保持上镜 */
+    private void checkConclude(boolean ok, String reason) {
+        if (mGone) return;
+        android.util.Log.i("VdSession", "应用画面检查: " + (ok ? "通过" : "失败")
+                + " (" + reason + ") frames=" + mFrameN + " nonBlack=" + mNonBlackN);
+        if (!ok) {
+            mPlaceholder = "检查失败: " + reason;
+            postCompose();
+            mHandler.postDelayed(new Runnable() { @Override public void run() {
+                teardown("app_gone");
+            }}, 2000);
+        }
+        postHostAppCheck(ok, reason);
+    }
+
+    private void postHostAppCheck(final boolean ok, final String reason) {
+        mHandler.post(new Runnable() { @Override public void run() {
+            Host h = mSilent ? null : mHost;
+            if (h != null) h.onAppCheckResult(ok, reason);
+        }});
+    }
+
     /* ==================== ④ 合成(帧线程) ==================== */
 
     /** 光标跟随(主线程 pushPose 回喂;content 1600 坐标;节流重绘) */
@@ -528,11 +586,11 @@ final class VdSession {
             teardown("shizuku_lost");
             return;
         }
-        if (!mFirstReported && now - mBeginMs > LAUNCH_TIMEOUT_MS) {
+        if (!mFirstReported && mMode == MODE_APP && now - mBeginMs > LAUNCH_TIMEOUT_MS) {
             fail("launch_fail");                     // §8.4 启动 3s 无有效帧(全黑启动也算失败)
             return;
         }
-        if (mPlaceholder == null && mFirstReported && mBlackSince > 0
+        if (mPlaceholder == null && mFirstReported && mMode != MODE_APPCHECK && mBlackSince > 0
                 && SystemClock.elapsedRealtime() - mBlackSince >= BLACK_GONE_MS) {
             mPlaceholder = "应用已退出 - 按 Home 返回";   // §8.5 占位卡
             postCompose();
@@ -546,7 +604,7 @@ final class VdSession {
     /* ==================== 自检测试帧(vdtest;帧线程 400ms 节拍) ==================== */
 
     private final Runnable mPatternTick = new Runnable() { @Override public void run() {
-        if (mGone || !mTestMode) return;
+        if (mGone || mMode != MODE_CARD) return;
         drawPatternIntoReader();
         mHandler.postDelayed(this, 400);
     }};

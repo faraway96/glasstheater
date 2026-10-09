@@ -45,6 +45,7 @@
         <receiver android:name=".VdDiagReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="com.vrglass.glasstheater.VD_TEST"/>
+                <action android:name="com.vrglass.glasstheater.VD_APPCHECK"/>
                 <action android:name="com.vrglass.glasstheater.VD_STOP"/>
             </intent-filter>
         </receiver>

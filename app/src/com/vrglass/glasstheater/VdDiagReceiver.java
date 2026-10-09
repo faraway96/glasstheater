@@ -17,6 +17,9 @@ public class VdDiagReceiver extends BroadcastReceiver {
         if ("com.vrglass.glasstheater.VD_TEST".equals(a)) {
             android.util.Log.i("VdDiag", "broadcast: vdtest 自检触发");
             GlassService.vdTest(c);
+        } else if ("com.vrglass.glasstheater.VD_APPCHECK".equals(a)) {
+            android.util.Log.i("VdDiag", "broadcast: 应用画面检查触发");
+            GlassService.vdAppCheck(c);
         } else if ("com.vrglass.glasstheater.VD_STOP".equals(a)) {
             android.util.Log.i("VdDiag", "broadcast: 强制回收触发");
             GlassService.vdStop(c);

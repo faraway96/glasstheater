@@ -113,51 +113,24 @@ public class PermActivity extends Activity {
         super.onDestroy();
     }
 
-    private void row(LinearLayout parent, String key, String title, String desc) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(0, 14, 0, 14);
+    private void row(LinearLayout parent, final String key, String title, String desc) {
+        // DEV-POLISH(任务3b, DES-03 §4.7 P1): 行卡化——inflate item_perm_row.xml
+        // (标题 GT.Body + 描述 GT.Caption + 状态 GT.Footnote 语义色 + ghost「申请」,
+        //  行高≥56dp),替换原代码拼行(15sp/12sp alpha0.6/凸起钮)。
+        View row = getLayoutInflater().inflate(R.layout.item_perm_row, parent, false);
+        ((TextView) row.findViewById(R.id.perm_row_title)).setText(title);
+        ((TextView) row.findViewById(R.id.perm_row_desc)).setText(desc);
 
-        TextView t = new TextView(this);
-        t.setText(title);
-        t.setTextSize(15);
-        parent.addView(t);
-
-        TextView d = new TextView(this);
-        d.setText(desc);
-        d.setTextSize(12);
-        d.setAlpha(0.6f);
-        parent.addView(d);
-
-        LinearLayout line = new LinearLayout(this);
-        line.setOrientation(LinearLayout.HORIZONTAL);
-
-        TextView st = new TextView(this);
+        TextView st = (TextView) row.findViewById(R.id.perm_row_status);
         st.setText("检查中…");
-        st.setTextSize(14);
-        st.setGravity(Gravity.CENTER_VERTICAL);
-        st.setPadding(0, 6, 12, 6);
-        line.addView(st, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         mStatus.put(key, st);
 
-        Button btn = new Button(this);
-        btn.setText("申请");
-        btn.setTextSize(13);
-        btn.setPadding(20, 0, 20, 0);
-        // DEV-UIR(§4.7 P0): 申请钮样式化(Secondary 胶囊 + 48dp 最小高),替代凸起默认样式
-        btn.setBackgroundResource(R.drawable.btn_secondary);
-        btn.setTextColor(0xFFFFFFFF);
-        btn.setAllCaps(false);
-        btn.setMinHeight(96);
-        btn.setStateListAnimator(null);
+        Button btn = (Button) row.findViewById(R.id.perm_row_go);
         btn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { request(key); }
         });
-        line.addView(btn);
         mBtn.put(key, btn);
 
-        row.addView(line);
         parent.addView(row);
     }
 

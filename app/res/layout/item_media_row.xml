@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DEV-POLISH(任务3b, DES-03 §4.2 P1): 片库自定义行——主行 GT.Body 单行 ellipsize,
+     副行 GT.Caption 单行 ellipsize(路径/时长),行高 height_list_row,paddingH 16dp。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="@dimen/height_list_row"
+    android:orientation="vertical"
+    android:gravity="center_vertical"
+    android:paddingLeft="16dp"
+    android:paddingRight="16dp">
+
+    <TextView
+        android:id="@+id/media_title"
+        style="@style/GT.Body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:singleLine="true"
+        android:ellipsize="end"/>
+
+    <TextView
+        android:id="@+id/media_sub"
+        style="@style/GT.Caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:singleLine="true"
+        android:ellipsize="end"/>
+</LinearLayout>

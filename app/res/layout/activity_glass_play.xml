@@ -61,15 +61,18 @@
             android:minHeight="48dp"
             android:text="上一集"/>
 
-        <Button
+        <!-- DEV-POLISH(任务3c, DES-03 §4.8 P1): 播放主钮改 56dp 圆形主钮
+             (btn_round_primary + ic_play/ic_pause 二态图标,切换在 GlassPlayActivity) -->
+        <ImageButton
             android:id="@+id/toggle"
-            style="@style/GT.Button.Secondary"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:minHeight="48dp"
-            android:minWidth="48dp"
-            android:text="暂停"/>
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginLeft="4dp"
+            android:layout_marginRight="4dp"
+            android:background="@drawable/btn_round_primary"
+            android:scaleType="center"
+            android:src="@drawable/ic_pause"
+            android:contentDescription="暂停"/>
 
         <Button
             android:id="@+id/next"

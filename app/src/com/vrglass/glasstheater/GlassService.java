@@ -44,6 +44,9 @@ public class GlassService extends Service {
     private DisplayManager mDm;
     private Presentation mIdle;
     private volatile int mGlassId = -1;
+    /** DEV-POLISH(任务2): 眼镜在场边沿检测(本服务会话内是否已发现过眼镜屏)。
+     *  实例字段随服务会话重建——拔线 stopSelf → 重插新实例=false,天然标记「新插入会话」。 */
+    private boolean mGlassSeen = false;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat mFmt = new SimpleDateFormat("HH:mm:ss", Locale.CHINA);
     private final SimpleDateFormat mDateFmt =                      // DEV-DESK2D: 氛围层日期行(DES-04 §4.1 #4)
@@ -54,6 +57,19 @@ public class GlassService extends Service {
             try {
                 Display glass = findGlass();
                 mGlassId = glass != null ? glass.getDisplayId() : -1;
+                // DEV-POLISH(任务2): 重插眼镜=新插入会话——本服务实例随拔线 stopSelf 销毁、
+                // 重插由 UsbAttachReceiver 拉起全新实例,故「本实例首次发现眼镜屏」即插入链路
+                // 首次发现点。此处自动复位 FIX-01③ 软关闭标志,恢复「关闭=一次性会话态」定案
+                // 语义(重插回正常出待机页/按既有插入链路恢复;ModePrefs 自动进 VR 消费者不在
+                // 本批,§9.7 闸门未过,不实施)。
+                // §9.7 敏感区: 仅复位既有标志位——reconcile 周期/4s 稳定窗/showIdle 时序零改动;
+                // 清除后本 tick 下方 wantIdle 立即读到新值,点亮走既有 reconcile→showIdle 原路径。
+                if (glass != null && !mGlassSeen && ModePrefs.screenOff(GlassService.this)) {
+                    ModePrefs.setScreenOff(GlassService.this, false);
+                    android.util.Log.i("GlassService",
+                            "重插眼镜(新会话): 自动清除软关闭态(§9.7 仅标志复位,时序零改动)");
+                }
+                mGlassSeen = glass != null;   // DEV-POLISH: 在场边沿检测(缺席→在场=新插入会话)
                 // FIX-01③: 软关闭(设备页「关闭眼镜画面」)期间我方不上屏,屏回系统态自然休眠
                 boolean wantIdle = glass != null && !sPlaying && !ModePrefs.screenOff(GlassService.this);
                 boolean haveIdle = mIdle != null;
@@ -808,6 +824,27 @@ public class GlassService extends Service {
         return new Notification.Action.Builder(null, "开始投屏", pi).build();
     }
 
+    /** DEV-POLISH(任务1): 视频扩展名白名单(static final 只读,非可变红线内)。
+     *  选型理由(报告中详述): MediaStore video 表被 MediaScanner 误收非视频——实测 index.ts
+     *  以 video/mp2ts 入库(Android MIME 表 .ts→video/mp2ts),即冒犯样本本身已带 video/*
+     *  MIME,查询侧加 MIME video/* 约束对它无效 → 只能按扩展名白名单二次过滤(路线B)。
+     *  白名单不含 ts: 含 ts 则 index.ts 案例原样保留,用户投诉不解决;代价=真 MPEG-TS
+     *  视频不入库(相机/下载源主流为 mp4/mkv,接受此残差,报告遗留节说明)。 */
+    private static final String[] VIDEO_EXTS = {
+            "mp4", "m4v", "mkv", "webm", "avi", "mov", "mpg", "mpeg", "3gp", "3gpp", "wmv", "flv"};
+
+    /** DEV-POLISH(任务1): 路径是否命中视频扩展名白名单(null/无扩展名=false) */
+    private static boolean isVideoPath(String p) {
+        if (p == null) return false;
+        int dot = p.lastIndexOf('.');
+        if (dot < 0 || dot == p.length() - 1) return false;
+        String ext = p.substring(dot + 1).toLowerCase(Locale.US);
+        for (int i = 0; i < VIDEO_EXTS.length; i++) {
+            if (VIDEO_EXTS[i].equals(ext)) return true;
+        }
+        return false;
+    }
+
     /** DEV-DESK2D(F1): MediaStore 扫库(DeskMedia.scanAndOpen 同款查询去播放器;
      *  最新在前 ≤20 条,无媒体权限静默空库)。主线程低频(showIdle 时一次)。 */
     private void scanLocalVideos() {
@@ -826,6 +863,7 @@ public class GlassService extends Service {
             while (c != null && c.moveToNext() && ps.size() < 20) {
                 String p = c.getString(0);
                 if (p == null || p.length() == 0) continue;
+                if (!isVideoPath(p)) continue;   // DEV-POLISH(任务1): 扩展名白名单二次过滤
                 ps.add(p);
                 String nm2 = c.getString(1);
                 if (nm2 == null || nm2.length() == 0) {

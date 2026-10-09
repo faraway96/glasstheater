@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DEV-POLISH(任务3b, DES-03 §4.2 P1): 继续观看行——两行结构与片库行同构
+     (标题 GT.Body 单行 ellipsize/副行 GT.Caption 单行 ellipsize),底 bg_card;
+     行距 8dp 由 refreshHistory() 的 LayoutParams 控制(同 DES-03 P0 约定)。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:gravity="center_vertical"
+    android:background="@drawable/bg_card"
+    android:paddingLeft="16dp"
+    android:paddingTop="10dp"
+    android:paddingRight="16dp"
+    android:paddingBottom="10dp">
+
+    <TextView
+        android:id="@+id/hist_row_title"
+        style="@style/GT.Body"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:singleLine="true"
+        android:ellipsize="end"/>
+
+    <TextView
+        android:id="@+id/hist_row_sub"
+        style="@style/GT.Caption"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:singleLine="true"
+        android:ellipsize="end"/>
+</LinearLayout>

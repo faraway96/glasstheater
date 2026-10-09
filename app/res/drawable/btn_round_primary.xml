@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DEV-POLISH(任务3c, DES-03 §4.8 P1): 主钮圆形变体(56dp 圆;oval 形状与 corner=28dp 等价),
+     填充 gt_accent,压黑 ripple 同 btn_primary。 -->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#33000000">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/gt_accent"/>
+        </shape>
+    </item>
+</ripple>

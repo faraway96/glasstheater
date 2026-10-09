@@ -202,14 +202,101 @@
                 android:orientation="vertical"
                 android:padding="@dimen/space_screen">
 
-                <!-- 眼镜状态卡(§4.3 P0 单 TextView 快改;文案由代码按 §5.1 灰阶/语义色表驱动) -->
-                <TextView
+                <!-- 眼镜状态卡(DEV-POLISH 任务3a: DES-03 §4.3 P1 四行结构化——label/value
+                     双列,值侧语义色由 bindGlassCard() 驱动;容器保留 glass_card id) -->
+                <LinearLayout
                     android:id="@+id/glass_card"
-                    style="@style/GT.Body"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:orientation="vertical"
                     android:background="@drawable/bg_card"
-                    android:padding="@dimen/space_card_pad"/>
+                    android:padding="@dimen/space_card_pad">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:minHeight="32dp"
+                        android:gravity="center_vertical">
+                        <TextView
+                            style="@style/GT.Footnote"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="眼镜屏"/>
+                        <TextView
+                            android:id="@+id/glass_val_glass"
+                            style="@style/GT.Body"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"/>
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/glass_val_sub"
+                        style="@style/GT.Caption"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:singleLine="true"
+                        android:ellipsize="end"/>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:minHeight="32dp"
+                        android:gravity="center_vertical">
+                        <TextView
+                            style="@style/GT.Footnote"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="USB 授权"/>
+                        <TextView
+                            android:id="@+id/glass_val_usb"
+                            style="@style/GT.Body"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"/>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:minHeight="32dp"
+                        android:gravity="center_vertical">
+                        <TextView
+                            style="@style/GT.Footnote"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="当前模式"/>
+                        <TextView
+                            android:id="@+id/glass_val_mode"
+                            style="@style/GT.Body"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"/>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:minHeight="32dp"
+                        android:gravity="center_vertical">
+                        <TextView
+                            style="@style/GT.Footnote"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="手柄"/>
+                        <TextView
+                            android:id="@+id/glass_val_pad"
+                            style="@style/GT.Body"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"/>
+                    </LinearLayout>
+                </LinearLayout>
 
                 <!-- 插入引导卡(DES-01 壳:二选一 + 记住偏好 + usb_row;语义零改动) -->
                 <LinearLayout

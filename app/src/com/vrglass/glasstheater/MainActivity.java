@@ -48,7 +48,10 @@ public class MainActivity extends Activity {
     private final TextView[] mNavs = new TextView[3];
     private final android.widget.ImageView[] mNavIcons = new android.widget.ImageView[3];
     private TextView mStatus;
-    private TextView mGlassCard;
+    /** DEV-POLISH(任务3a): 状态卡容器(四行结构化后为 LinearLayout,保留 glass_card id) */
+    private View mGlassCard;
+    // 状态卡四行值 TextView(DES-03 §4.3 P1: label/value 双列,值侧语义色)
+    private TextView mGlassValGlass, mGlassValSub, mGlassValUsb, mGlassValMode, mGlassValPad;
     private EditText mUrl;
     private EditText mSearch;
     private ListView mList;
@@ -87,7 +90,13 @@ public class MainActivity extends Activity {
         GlassService.start(this);
         mFlipper = (ViewFlipper) findViewById(R.id.flipper);
         mStatus = (TextView) findViewById(R.id.status);
-        mGlassCard = (TextView) findViewById(R.id.glass_card);
+        mGlassCard = findViewById(R.id.glass_card);
+        // DEV-POLISH(任务3a): 绑定状态卡四行值 TextView(容器 id 不变)
+        mGlassValGlass = (TextView) findViewById(R.id.glass_val_glass);
+        mGlassValSub = (TextView) findViewById(R.id.glass_val_sub);
+        mGlassValUsb = (TextView) findViewById(R.id.glass_val_usb);
+        mGlassValMode = (TextView) findViewById(R.id.glass_val_mode);
+        mGlassValPad = (TextView) findViewById(R.id.glass_val_pad);
         mUrl = (EditText) findViewById(R.id.url);
         mSearch = (EditText) findViewById(R.id.search);
         mList = (ListView) findViewById(R.id.list);
@@ -104,8 +113,10 @@ public class MainActivity extends Activity {
         // DEV-UIR: 空库卡(DES-03 空态总表;FrameLayout 内叠放,setEmptyView 两行)
         mList.setEmptyView(findViewById(R.id.list_empty));
 
+        // DEV-POLISH(任务3b, DES-03 §4.2 P1): 片库行改自定义 item_media_row
+        // (主行 GT.Body/副行 GT.Caption 单行 ellipsize,行高 height_list_row)
         ArrayAdapter<String> ad = new ArrayAdapter<String>(
-                this, android.R.layout.simple_list_item_2, android.R.id.text1) {
+                this, R.layout.item_media_row, R.id.media_title) {
             @Override
             public int getCount() { return mShown.size(); }
             @Override
@@ -120,8 +131,8 @@ public class MainActivity extends Activity {
                 if (pos < 0 || pos >= mShown.size()) return v;
                 int idx = mShown.get(pos);
                 if (idx < 0 || idx >= mPaths.size()) return v;
-                TextView t1 = (TextView) v.findViewById(android.R.id.text1);
-                TextView t2 = (TextView) v.findViewById(android.R.id.text2);
+                TextView t1 = (TextView) v.findViewById(R.id.media_title);
+                TextView t2 = (TextView) v.findViewById(R.id.media_sub);
                 t1.setText(mNames.get(idx));
                 int d = mDurs.get(idx);
                 t2.setText(d > 0
@@ -408,30 +419,42 @@ public class MainActivity extends Activity {
 
     /* ---- P0-2: 眼镜状态卡(四行;DEV-UIR §5.1 灰阶文案,彩色只留语义) ---- */
 
+    /** DEV-POLISH(任务3a): 值侧语义色快捷(gt_* token 取色) */
+    private void setVal(TextView v, String s, int colorRes) {
+        v.setText(s);
+        v.setTextColor(getColor(colorRes));
+    }
+
     private void bindGlassCard() {
         if (mGlassCard == null) return;
-        StringBuilder sb = new StringBuilder();
+        // DEV-POLISH(任务3a, DES-03 §4.3 P1): 四行结构化——label/value 双列,值侧按语义染色
+        // (连接=primary/授权=success|danger/未接=tertiary);副行=型号 分辨率 刷新率 GT.Caption。
         Display g = findGlassDisplay();
         if (g != null) {
             android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
             g.getRealMetrics(dm);
-            sb.append("眼镜屏 · 已连接\n  ").append(g.getName()).append(" ")
-              .append(dm.widthPixels).append("x").append(dm.heightPixels)
-              .append(" @").append(String.format("%.0f", g.getRefreshRate())).append("Hz");
+            setVal(mGlassValGlass, "已连接", R.color.gt_text_primary);
+            mGlassValSub.setText(g.getName() + " " + dm.widthPixels + "x" + dm.heightPixels
+                    + " @" + String.format("%.0f", g.getRefreshRate()) + "Hz");
+            mGlassValSub.setVisibility(View.VISIBLE);
         } else {
-            sb.append("眼镜屏 · 未检测到");
+            setVal(mGlassValGlass, "未检测到眼镜", R.color.gt_text_tertiary);
+            mGlassValSub.setVisibility(View.GONE);
         }
-        sb.append("\nUSB · ");
-        if (!GlassService.hasImuDevice(this)) sb.append("—(眼镜未插入)");
-        else sb.append(GlassService.isUsbGranted(this) ? "已授权" : "未授权");
-        sb.append("\n当前模式 · ").append(GlassService.currentMode());
+        if (!GlassService.hasImuDevice(this)) {
+            setVal(mGlassValUsb, "—", R.color.gt_text_tertiary);
+        } else if (GlassService.isUsbGranted(this)) {
+            setVal(mGlassValUsb, "已授权", R.color.gt_success);
+        } else {
+            setVal(mGlassValUsb, "未授权", R.color.gt_danger);
+        }
+        setVal(mGlassValMode, GlassService.currentMode(), R.color.gt_text_primary);
         if (VrController.isConnected()) {
             int b = VrController.getBattery();
-            sb.append("\n手柄 · 已连接").append(b >= 0 ? " " + b + "%" : "");
+            setVal(mGlassValPad, b >= 0 ? "已连接 " + b + "%" : "已连接", R.color.gt_success);
         } else {
-            sb.append("\n手柄 · 未连接");
+            setVal(mGlassValPad, "未连接", R.color.gt_text_tertiary);
         }
-        mGlassCard.setText(sb.toString());
         refreshGuideCard();
         bindAmbient();      // DEV-UIR: 环境条随同一只读数据源刷新,零新增事件源
         refreshPadState();  // DEV-UIR(§4.4 P1): 手柄状态行
@@ -523,6 +546,25 @@ public class MainActivity extends Activity {
         refreshPermBar();
     }
 
+    /** DEV-POLISH(任务1): 视频扩展名白名单(static final 只读,非可变红线内)。与 GlassService
+     *  侧同款(代码库现状即双处各自持同款查询,保持对称;选型理由见 GlassService.VIDEO_EXTS):
+     *  MediaStore video 表被 MediaScanner 误收(index.ts 以 video/mp2ts 入库),MIME video/*
+     *  约束对它无效 → 扩展名白名单二次过滤;不含 ts(index.ts 案例即 .ts 误判)。 */
+    private static final String[] VIDEO_EXTS = {
+            "mp4", "m4v", "mkv", "webm", "avi", "mov", "mpg", "mpeg", "3gp", "3gpp", "wmv", "flv"};
+
+    /** DEV-POLISH(任务1): 路径是否命中视频扩展名白名单(null/无扩展名=false) */
+    private static boolean isVideoPath(String p) {
+        if (p == null) return false;
+        int dot = p.lastIndexOf('.');
+        if (dot < 0 || dot == p.length() - 1) return false;
+        String ext = p.substring(dot + 1).toLowerCase(java.util.Locale.US);
+        for (int i = 0; i < VIDEO_EXTS.length; i++) {
+            if (VIDEO_EXTS[i].equals(ext)) return true;
+        }
+        return false;
+    }
+
     private void loadVideos() {
         if (checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)
                 != PackageManager.PERMISSION_GRANTED) { applyFilter(); return; }
@@ -539,8 +581,10 @@ public class MainActivity extends Activity {
                     null, null,
                     MediaStore.Video.Media.DATE_ADDED + " DESC");
             while (c != null && c.moveToNext()) {
+                String p = c.getString(2);
+                if (!isVideoPath(p)) continue;   // DEV-POLISH(任务1): 扩展名白名单二次过滤
                 mNames.add(c.getString(1));
-                mPaths.add(c.getString(2));
+                mPaths.add(p);
                 mDurs.add((int) c.getLong(3));
             }
         } catch (Exception e) {
@@ -581,20 +625,19 @@ public class MainActivity extends Activity {
             try { dur = Long.parseLong(h[i][3]); } catch (Throwable ignored) { }
             String stateTxt = (dur > 0 && pos >= dur - 3000) ? "已看完"
                     : "看到 " + fmtMs(pos);
-            Button b = new Button(this);
-            b.setText(title + "\n" + stateTxt + (dur > 0 ? " / " + fmtMs(dur) : ""));
-            b.setTextSize(13);
-            b.setAllCaps(false);
-            // DEV-UIR(§4.2 P0 快捷): 历史行卡片化(bg_card + 16dp/12dp 近似内距),行距 8dp,去符号前缀
-            b.setBackgroundResource(R.drawable.bg_card);
-            b.setPadding(48, 28, 48, 28);
-            b.setOnClickListener(new View.OnClickListener() {
+            // DEV-POLISH(任务3b, DES-03 §4.2 P1): 历史行自定义两行结构(item_history_row:
+            // 标题 GT.Body/副行 GT.Caption,底 bg_card),替换原 Button "标题\n状态" 快捷
+            View row = getLayoutInflater().inflate(R.layout.item_history_row, mHistBox, false);
+            ((TextView) row.findViewById(R.id.hist_row_title)).setText(title);
+            ((TextView) row.findViewById(R.id.hist_row_sub)).setText(
+                    stateTxt + (dur > 0 ? " / " + fmtMs(dur) : ""));
+            row.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { playPath(path, title); }
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             if (i > 0) lp.topMargin = 8;
-            mHistBox.addView(b, lp);
+            mHistBox.addView(row, lp);
         }
     }
 

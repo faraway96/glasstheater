@@ -24,6 +24,7 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.ImageButton;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -44,7 +45,8 @@ public class GlassPlayActivity extends Activity {
 
     private SeekBar mSeek;
     private TextView mTitle, mCur, mDur, mInfo;
-    private Button mToggle;
+    /** DEV-POLISH(任务3c): 播放主钮改 56dp 圆形 ImageButton(btn_round_primary),图标二态切换 */
+    private ImageButton mToggle;
 
     private boolean mPrepared;
     private boolean mWantPlaying;   // surface 断开前的播放意图
@@ -169,7 +171,7 @@ public class GlassPlayActivity extends Activity {
         mCur = (TextView) findViewById(R.id.cur);
         mDur = (TextView) findViewById(R.id.dur);
         mInfo = (TextView) findViewById(R.id.info);
-        mToggle = (Button) findViewById(R.id.toggle);
+        mToggle = (ImageButton) findViewById(R.id.toggle);   // DEV-POLISH(任务3c): 圆形主钮
         mVrCtrl = (TextView) findViewById(R.id.vrctrl);
 
         mTitle.setText(currentTitle());
@@ -383,7 +385,7 @@ public class GlassPlayActivity extends Activity {
                     mp.start();
                     updatePlaybackState(true);
                 }
-                mToggle.setText("暂停");
+                setToggleIcon(true);   // DEV-POLISH(任务3c): 圆形主钮图标二态(原 setText「暂停」)
                 int d = mp.getDuration();
                 mSeek.setMax(d);
                 mDur.setText(fmt(d));
@@ -451,18 +453,24 @@ public class GlassPlayActivity extends Activity {
         catch (IllegalStateException e) { return false; }
     }
 
+    /** DEV-POLISH(任务3c, DES-03 §4.8 P1): 圆形主钮图标二态(播放中=ic_pause/暂停态=ic_play) */
+    private void setToggleIcon(boolean playing) {
+        mToggle.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
+        mToggle.setContentDescription(playing ? "暂停" : "播放");
+    }
+
     private void toggle() {
         if (mPlayer == null || !mPrepared) return;
         try {
             if (mPlayer.isPlaying()) {
                 mPlayer.pause();
                 mWantPlaying = false;
-                mToggle.setText("播放");
+                setToggleIcon(false);   // DEV-POLISH(任务3c): 原 setText「播放」
                 updatePlaybackState(false);
             } else {
                 mPlayer.start();
                 mWantPlaying = true;
-                mToggle.setText("暂停");
+                setToggleIcon(true);   // DEV-POLISH(任务3c): 原 setText「暂停」
                 updatePlaybackState(true);
             }
         } catch (IllegalStateException ignored) { }

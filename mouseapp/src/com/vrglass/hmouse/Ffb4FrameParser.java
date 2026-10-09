@@ -84,13 +84,15 @@ public final class Ffb4FrameParser {
             int ty = b[16] & 0xFF;
             boolean tc = (tx != 0 || ty != 0);            // 轻触判定 = 坐标流
             boolean contactChanged = tc != st.mPrevTouchOn;
-            boolean moved = Math.abs(tx - st.mPrevTouchX) >= 2
-                    || Math.abs(ty - st.mPrevTouchY) >= 2;
+            // v1.2 鼠标语义(≥1 单位即发, 微增量平滑): 原 GlassTheater 指针语义
+            // (≥2 单位+25ms)每步 ≥24px@12px增益、上限 40Hz, 实测笔记本式拖动有台阶感
+            boolean moved = Math.abs(tx - st.mPrevTouchX) >= 1
+                    || Math.abs(ty - st.mPrevTouchY) >= 1;
             st.mPrevTouchX = tx;
             st.mPrevTouchY = ty;
             st.mPrevTouchOn = tc;
             if (contactChanged || moved) {
-                if (contactChanged || nowMs - st.mLastTouchSent >= 25) {   // ~40Hz;沿必发
+                if (contactChanged || nowMs - st.mLastTouchSent >= 12) {   // ~80Hz;沿必发
                     st.mLastTouchSent = nowMs;
                     out.hasTouch = true;
                     out.touchX = tx;

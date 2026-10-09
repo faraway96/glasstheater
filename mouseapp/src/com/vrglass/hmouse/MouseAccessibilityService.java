@@ -187,11 +187,25 @@ public class MouseAccessibilityService extends AccessibilityService {
         Log.i(TAG, "无障碍服务已断开");
     }
 
+    /** v1.2: 全屏物理边界(含状态/导航栏区)。app 视口(1920x937)会比真实屏
+     *  (1920x1200)少底部 263px——用户实测「光标到不了屏幕最下面」即此因。 */
     private void readScreenSize() {
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        if (dm.widthPixels > 0) mScreenW = dm.widthPixels;
-        if (dm.heightPixels > 0) mScreenH = dm.heightPixels;
-        mCursorHalf = (int) (12 * dm.density);   // 光标图 24dp
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Rect b = mWm.getMaximumWindowMetrics().getBounds();
+                if (b.width() > 0) mScreenW = b.width();
+                if (b.height() > 0) mScreenH = b.height();
+            } else {
+                DisplayMetrics dm = getResources().getDisplayMetrics();
+                if (dm.widthPixels > 0) mScreenW = dm.widthPixels;
+                if (dm.heightPixels > 0) mScreenH = dm.heightPixels;
+            }
+        } catch (Exception e) {
+            DisplayMetrics dm = getResources().getDisplayMetrics();
+            mScreenW = dm.widthPixels;
+            mScreenH = dm.heightPixels;
+        }
+        mCursorHalf = (int) (12 * getResources().getDisplayMetrics().density);   // 光标图 24dp
     }
 
     /* ================= 光标覆盖层 ================= */
@@ -199,9 +213,10 @@ public class MouseAccessibilityService extends AccessibilityService {
     private void setupOverlay() {
         try {
             mOverlay = new FrameLayout(this);
+            // v1.2: 显式全屏尺寸(不再 MATCH_PARENT——实测该窗口被放进 app 视口,
+            // 显式边界保证光标可达屏幕四角, 原点补偿仍由 getLocationOnScreen 自适应)
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT,
+                    mScreenW, mScreenH,
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                             | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE

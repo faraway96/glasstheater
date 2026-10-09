@@ -205,8 +205,11 @@ public class SettingsActivity extends Activity {
     private void refreshA11y() {
         String v = Settings.Secure.getString(getContentResolver(),
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        boolean on = v != null && v.contains(getPackageName() + "/"
-                + MouseAccessibilityService.class.getName());
+        // 兼容两种登记形式: 全类名 与 ".SimpleName" 缩写(settings put 常用缩写)
+        boolean on = v != null && (v.contains(getPackageName() + "/"
+                + MouseAccessibilityService.class.getName())
+                || v.contains(getPackageName() + "/."
+                        + MouseAccessibilityService.class.getSimpleName()));
         mAxisState.setText(on ? "无障碍服务: 已开启 ✓" : "无障碍服务: 未开启 ✗ (光标不可用)");
     }
 

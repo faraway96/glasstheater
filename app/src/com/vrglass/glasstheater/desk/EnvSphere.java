@@ -32,9 +32,17 @@ public class EnvSphere {
         build();
     }
 
-    /** GL 线程装载环境图;失败返回 false(纯黑空间, 不致命) */
+    /**
+     * GL 线程装载环境图(assets 单点;失败返回 false=纯黑空间, 不致命)。
+     * DES-06 §3.2 双轨制: 素材替换接口=L4 下 loadBitmap(Bitmap)——P1「深空」自绘档
+     * 与版权替换都从这一缝进入, 现状仍加载 cam20_R(存量保留)。
+     */
     public boolean load(AssetManager am) {
-        Bitmap b = DeskAssets.readBitmapScaled(am, DeskAssets.ENV_SPHERE, 2048);
+        return loadBitmap(DeskAssets.readBitmapScaled(am, DeskAssets.ENV_SPHERE, 2048));
+    }
+
+    /** 素材替换缝:任意 Bitmap 上球(P1 环境档用;null/false 直通)。复用 DeskGL 单点纹理路径。 */
+    public boolean loadBitmap(Bitmap b) {
         if (b == null) return false;
         int t = DeskGL.bitmapToTexture(b);
         b.recycle();
@@ -101,6 +109,7 @@ public class EnvSphere {
         GLES20.glUniform1i(DeskGL.uniformTex(), 0);
         GLES20.glUniformMatrix4fv(DeskGL.uniformMVP(), 1, false, mVP, 0);
         GLES20.glUniform4f(DeskGL.uniformTint(), 1f, 1f, 1f, 1f);
+        GLES20.glUniform4f(DeskGL.uniformHover(), 0f, 0f, 0f, 0f);   // DES-06: 环境不参与 hover 掩码(uHover 程序级状态显式清零)
         GLES20.glVertexAttribPointer(DeskGL.attribPos(), 3, GLES20.GL_FLOAT, false, 0, mVtx);
         GLES20.glEnableVertexAttribArray(DeskGL.attribPos());
         GLES20.glVertexAttribPointer(DeskGL.attribUV(), 2, GLES20.GL_FLOAT, false, 0, mUV);

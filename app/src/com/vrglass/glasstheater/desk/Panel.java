@@ -28,8 +28,12 @@ public class Panel {
     private volatile float mDrawW, mDrawH;
     protected final float[] mModel = new float[16];   // draw 后 = 最终 MVP(子类读)
     private final float[] mMVP = new float[16];
-    private static final float[] sTintN = {0.85f, 0.85f, 0.85f, 0.92f};  // 常态:微暗底
-    private static final float[] sTintH = {1.7f, 1.7f, 1.7f, 1.0f};      // hover:白描边×2 观感
+    /*  DES-06 深色提纯: 明暗/描边全部烘焙进位图(底 #1C1C1E@88%+gt_divider 描边), tint 中性化。
+     *  hover 视觉不再走白描边×2 亮度, 改 uHover 琥珀描边 uniform(DeskGL 掩码机制, 零重烘焙);
+     *  OES 子类(ViewPanel)覆写 tintOf/hoverOn 保留自身观感。 */
+    private static final float[] sTint = {1f, 1f, 1f, 1f};
+    /** gt_accent #FF9D3F(DES-03 token) */
+    protected static final float HOVER_R = 1f, HOVER_G = 0x9D / 255f, HOVER_B = 0x3F / 255f;
 
     public Panel(float x, float y, float z, float w, float h, float yawDeg) {
         this(x, y, z, w, h, yawDeg, 0f);
@@ -130,8 +134,14 @@ public class Panel {
         Matrix.multiplyMM(mModel, 0, proj, 0, mMVP, 0);
     }
 
+    /** 常态 tint(子类可覆写;ViewPanel OES 无烘焙描边, hover 走轻微提亮) */
     protected float[] tintOf() {
-        return mState == NORMAL ? sTintN : sTintH;
+        return sTint;
+    }
+
+    /** hover 琥珀描边开关(uHover.a)。位图面板=true;ViewPanel 覆写 false(OES 无掩码位图)。 */
+    protected boolean hoverOn() {
+        return mState != NORMAL;
     }
 
     /**
@@ -154,6 +164,8 @@ public class Panel {
         float[] tint = tintOf();
         GLES20.glUniform4f(DeskGL.uniformTint(), tint[0], tint[1], tint[2],
                 (mState == ACTIVE ? 1f : tint[3]) * mAlphaMul);
+        GLES20.glUniform4f(DeskGL.uniformHover(), HOVER_R, HOVER_G, HOVER_B,
+                hoverOn() ? 1f : 0f);   // DES-06 §5-4: hover 琥珀 uniform(着色器掩码换色, 零重烘焙)
         FloatBuffer fb = DeskGL.unitQuad();
         GLES20.glVertexAttribPointer(DeskGL.attribPos(), 3, GLES20.GL_FLOAT, false, 20, fb);
         GLES20.glEnableVertexAttribArray(DeskGL.attribPos());

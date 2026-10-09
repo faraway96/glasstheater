@@ -65,7 +65,7 @@ public final class SettingsUi {
         root.setOrientation(LinearLayout.VERTICAL);
         int pad = (int) (14 * den);
         root.setPadding(pad, pad, pad, pad);
-        root.setBackgroundColor(0xF2101014);
+        root.setBackgroundColor(0xFF1C1C1E);   // DES-06 §3.1: gt_bg_card 浮岛底色(2D/3D 同源 token)
 
         TextView title = new TextView(c);
         title.setText("设置");
@@ -144,7 +144,7 @@ public final class SettingsUi {
         TextView t = new TextView(c);
         t.setText(s);
         t.setTextSize(13);
-        t.setTextColor(0xFFCCCCCC);
+        t.setTextColor(0xFFAEAEB2);   // DES-03: gt_text_secondary
         int tp = (int) (6 * c.getResources().getDisplayMetrics().density);
         t.setPadding(0, tp, 0, tp / 2);
         return t;

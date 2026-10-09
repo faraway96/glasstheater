@@ -89,6 +89,14 @@ public class ViewPanel extends Panel {
     /** 主线程:setContent 后把 decor 交给本面板(触控注入目标) */
     public void setDecor(View decor) { mDecor = decor; }
 
+    /*  DES-06 视觉批: OES 面板无烘焙 alpha 掩码位图(内容=VD 实时画面) → hover 不走琥珀描边
+     *  uniform, 覆写为中性 tint + hover 轻微提亮; ViewPanel 琥珀描边(VD 内 View 自绘)留 P1。 */
+    private static final float[] TINT_N = {1f, 1f, 1f, 1f};
+    private static final float[] TINT_H = {1.12f, 1.12f, 1.12f, 1f};
+
+    @Override protected float[] tintOf() { return getState() == NORMAL ? TINT_N : TINT_H; }
+    @Override protected boolean hoverOn() { return false; }
+
     /** 射线命中确认 → 注入触控(u,v 左上原点 → view 坐标;down 沿途 move/up) */
     public void dispatchTouch(float u, float v, int action) {
         final View decor = mDecor;
@@ -163,6 +171,6 @@ public class ViewPanel extends Panel {
     public static void stylePresentationWindow(Window w) {
         if (w == null) return;
         w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xFF101014));
+        w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xFF1C1C1E));   // DES-06: gt_bg_card
     }
 }

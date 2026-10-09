@@ -20,7 +20,7 @@ import java.util.List;
  */
 final class DeskGL {
     private static int sProg;
-    private static int sAPos = -1, sAUV = -1, sUMVP = -1, sUTex = -1, sUTint = -1;
+    private static int sAPos = -1, sAUV = -1, sUMVP = -1, sUTex = -1, sUTint = -1, sUHover = -1;
     private static int sProgOes;                        // ViewPanel 专用(samplerExternalOES)
     private static int sOPos = -1, sOUV = -1, sOMVP = -1, sOTex = -1, sOTint = -1;
     private static final List<Integer> sDeleteQ = new ArrayList<Integer>();
@@ -42,7 +42,7 @@ final class DeskGL {
         if (cur == null || cur.equals(EGL14.EGL_NO_CONTEXT)) return;   // 无当前 context: 维持原状(GL 调用自会失败)
         if (sCtx != null && cur.equals(sCtx)) return;
         sProg = 0;
-        sAPos = -1; sAUV = -1; sUMVP = -1; sUTex = -1; sUTint = -1;
+        sAPos = -1; sAUV = -1; sUMVP = -1; sUTex = -1; sUTint = -1; sUHover = -1;
         sProgOes = 0;
         sOPos = -1; sOUV = -1; sOMVP = -1; sOTex = -1; sOTint = -1;
         synchronized (sDeleteQ) { sDeleteQ.clear(); }   // 待删纹理属旧 context, 不跨 context 删
@@ -73,8 +73,16 @@ final class DeskGL {
         String fs = "precision mediump float;\n"
                 + "uniform sampler2D uTex;\n"
                 + "uniform vec4 uTint;\n"
+                + "uniform vec4 uHover;\n"
                 + "varying vec2 vTC;\n"
-                + "void main(){ gl_FragColor = texture2D(uTex, vTC) * uTint; }";
+                + "void main(){\n"
+                + "  vec4 c = texture2D(uTex, vTC) * uTint;\n"
+                /*  DES-06 §3.1/§5-4 hover 琥珀 uniform(零重烘焙): 位图烘焙时描边 alpha=255、
+                 *  其余内容 alpha≤240 —— uHover.a>0(hover/active)时 alpha≥0.98 的描边像素
+                 *  整体换色为 uHover.rgb(gt_accent), 常态 uHover.a=0 本行不生效。 */
+                + "  float m = step(0.98, c.a) * uHover.a;\n"
+                + "  gl_FragColor = vec4(mix(c.rgb, uHover.rgb, m), max(c.a, m));\n"
+                + "}";
         int[] ok = new int[1];
         int v = GLES20.glCreateShader(GLES20.GL_VERTEX_SHADER);
         GLES20.glShaderSource(v, vs);
@@ -96,6 +104,7 @@ final class DeskGL {
         sUMVP = GLES20.glGetUniformLocation(p, "uMVP");
         sUTex = GLES20.glGetUniformLocation(p, "uTex");
         sUTint = GLES20.glGetUniformLocation(p, "uTint");
+        sUHover = GLES20.glGetUniformLocation(p, "uHover");
         return p;
     }
 
@@ -104,6 +113,7 @@ final class DeskGL {
     static int uniformMVP() { return sUMVP; }
     static int uniformTex() { return sUTex; }
     static int uniformTint() { return sUTint; }
+    static int uniformHover() { return sUHover; }
 
     /** OES 程序(ViewPanel 专用, 与 sampler2D 分程序防状态泄漏, docs/06 §7) */
     static synchronized int programOes() {

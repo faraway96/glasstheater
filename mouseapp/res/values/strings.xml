@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">手柄鼠标</string>
+    <string name="a11y_title">手柄鼠标服务</string>
+    <string name="a11y_desc">手柄鼠标：接收华为 VR Glass 手柄的触摸板与姿态输入，绘制光标覆盖层，并代为执行点按、滚动、返回、主页手势。不读取屏幕内容，不收集数据。</string>
+</resources>

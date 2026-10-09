@@ -4,12 +4,13 @@
 > 研究方法:克隆并逐文件精读两个参考仓库 + 抓取上游 Monado 锁定 commit 源码 + 对照本项目已验证事实
 > 素材位置:`apk_work/monado_study/`(HuaweiVRGlass-ALVR、phonexr、monado_upstream/ 上游关键文件)
 > 证据等级标注:**[实证]**=源码/文档原文可查;**[推测]**=基于实证的推断,未真机验证;**[待验证]**=必须真机/真环境确认
+> **修订(2026-10-09,PM 落笔)**:「hidraw root」为 RE 期遗产措辞,与产品现状不符——产品 ImuReader 实走 **USB Host API 免 root**(`UsbManager.openDevice + claimInterface(true) + UsbRequest` 阻塞读,见 `ImuReader.java`;docs/02「工程化首选…免 root」早有定案)。全文相关表述已同步更正;原风险②「hidraw root 进程架构」降级重写为「IMU→runtime 进程通路设计」(壳 app 持 USB claim 经 localhost UDP 喂 runtime,或 in-process 直调——均免 root,不触产品零 root 红线)。
 
 ---
 
 ## 0. 结论速览
 
-**可行性裁决:可行(中高置信度)。** 走路线 B —— 在 Monado 上游 `openxr_android` target 上写 CV10 原生驱动 patch(PhoneXR 已证明该 target 在通用非华为 Android 上全链路可用),复用 GlassTheater 已验证的 hidraw IMU 流 / BLE 手柄 / 外接屏 SBS 渲染三件套。预估 **18~31 人日** 到"头动+显示+手柄+第三方 OpenXR 应用可跑"。最大风险:**Monado 合成器输出到 CV10 外接 DP 屏的 SBS/90° 旋转适配**(上游 display_id 硬编码为 0,需 patch)与 **hidraw 读取的 root 进程架构**。
+**可行性裁决:可行(中高置信度)。** 走路线 B —— 在 Monado 上游 `openxr_android` target 上写 CV10 原生驱动 patch(PhoneXR 已证明该 target 在通用非华为 Android 上全链路可用),复用 GlassTheater 已验证的 hidraw IMU 流 / BLE 手柄 / 外接屏 SBS 渲染三件套。预估 **18~31 人日** 到"头动+显示+手柄+第三方 OpenXR 应用可跑"。最大风险:**Monado 合成器输出到 CV10 外接 DP 屏的 SBS/90° 旋转适配**(上游 display_id 硬编码为 0,需 patch);次要风险:**IMU 数据送入 runtime 进程的通路设计**(产品读流免 root 已实证,UDP 桥/in-process 二选一,见顶部修订注)。
 
 三路线对比一句话:
 - **路线 A(移植 HuaweiVRGlass-ALVR)**:❌ 该项目根本没有 CV10 驱动——它跑在**华为手机 + 华为专有闭源 OpenXR runtime**上,整个"驱动"都在华为手机里,非华为的 Z Flip5 上此路不通;只有**标定参数**(1552×1552/眼、70Hz、95°FOV、Y 镜像、摇杆 0.5 中心化)可直接搬。
@@ -119,7 +120,7 @@ ALVR(PC→安卓串流客户端)的华为专版 fork。README 明确写"目标�
   - NDK `ASensorManager` 订阅手机自带 **accelerometer + gyroscope**(没有用 rotation vector);
   - 融合器 = `m_imu_3dof_init(..., M_IMU_3DOF_USE_GRAVITY_DUR_20MS)`(重力 20ms 恢复的 3DoF IMU 融合),**仅姿态(3DoF)**,`get_view_poses` 用上游默认实现;
   - FOV/透镜参数来自 **Cardboard V1 校准 profile**(`u_cardboard_distortion_arguments`,支持从 cardboard QR profile 读 FOV/镜距,默认对称角)。
-- 对照:CV10 眼镜自带 9 轴 1021Hz 完整定标 IMU(本项目已实证 hidraw 可读),数据质量**优于** PhoneXR 依赖的手机传感器通路;且含磁力计 → yaw 有绝对参考(上游 3DoF 融合无 mag,yaw 漂移靠重力约束)。
+- 对照:CV10 眼镜自带 9 轴 1021Hz 完整定标 IMU(本项目已实证 USB Host API 免 root 可读),数据质量**优于** PhoneXR 依赖的手机传感器通路;且含磁力计 → yaw 有绝对参考(上游 3DoF 融合无 mag,yaw 漂移靠重力约束)。
 
 ### 2.3 显示通路【实证,读上游锁定 commit 源码】
 
@@ -161,7 +162,7 @@ ALVR(PC→安卓串流客户端)的华为专版 fork。README 明确写"目标�
 ## 3. CV10-on-Monado 可行性裁决:三路线对比
 
 共同前提(本项目已验证事实,引用自任务背景与既有文档):
-- CV10 = DP-alt-mode 外接屏(3200×1600@70Hz, SBS,每眼物理方向 90°,Y 镜像)+ HID 60B@1021Hz 9 轴 IMU(float、完整定标、root 可读 hidraw)+ BLE 手柄(20B@50-100Hz,加计+磁计+五键+触摸板+电量,**帧内无角速度**)。
+- CV10 = DP-alt-mode 外接屏(3200×1600@70Hz, SBS,每眼物理方向 90°,Y 镜像)+ HID 60B@1021Hz 9 轴 IMU(float、完整定标、USB Host API 免 root 可读)+ BLE 手柄(20B@50-100Hz,加计+磁计+五键+触摸板+电量,**帧内无角速度**)。
 - Z Flip5:SD 8 Gen 2、KernelSU root、LSPosed、**非华为**(华为官方栈整体不可用)。
 
 | 维度 | A:移植 ALVR 项目"CV10 驱动" | **B:写 Monado 原生驱动(推荐)** | C:自研最小 OpenXR runtime |
@@ -173,7 +174,7 @@ ALVR(PC→安卓串流客户端)的华为专版 fork。README 明确写"目标�
 | 手柄通路 | 6DoF Kit 手柄摇杆代码不适用我们的 BLE 3DoF 手柄 | UDP 桥模式照抄 PhoneXR;3DoF accel+mag 融合已在 GlassTheater 实现 | 自写 |
 | 应用兼容 | 只支持 ALVR 串流场景 | Khronos loader broker 自动发现(商店 OpenXR 应用)+ 可扩展 VrApi shim | 全靠自实现 loader 兼容性 |
 | 工作量(人日) | N/A(路线不可达;仅参数搬运 ~0.5 天) | **P1~P5 合计 18~31**(见 §4) | **40~60+**(loader 1.1 全量入口、broker、swapchain 三后端 GLES/Vulkan、重投影) |
-| 最大风险 | — | ①SBS/90° 在悬浮窗通路上的适配 ②hidraw root 进程架构 ③性能(合成器全量渲两眼+畸变) | 应用兼容长尾、重投影质量、单人维护面过大 |
+| 最大风险 | — | ①SBS/90° 在悬浮窗通路上的适配 ②IMU→runtime 进程通路(免 root;UDP 桥/in-process) ③性能(合成器全量渲两眼+畸变) | 应用兼容长尾、重投影质量、单人维护面过大 |
 | 适用场景 | 仅当你手里同时有华为手机 | **本项目** | B 失败后的技术储备/特殊需求 |
 
 **裁决:选 B。** A 的价值降级为"参数表 + 串流备选";C 列为后备,不在 P1~P5 内实施。
@@ -183,12 +184,23 @@ ALVR(PC→安卓串流客户端)的华为专版 fork。README 明确写"目标�
 | 风险 | 等级 | 依据 | 缓解 |
 | --- | --- | --- | --- |
 | 悬浮窗(TYPE_APPLICATION_OVERLAY)投到 CV10 外接 display 的 SBS 尺寸/方向行为未知 | 高 | 机制实证、行为未测【待验证】 | 先 P1 在现有 GlassTheater 壳里用 dumpsys display + overlay 实验窗口验证;不行则退回"comp 输出到 in-process Activity Surface → 该 Activity 用 Presentation 渲到眼镜屏"(GlassTheater 已验证通路) |
-| hidraw 读取需要 root;monado-service 进程的 root 注入方式 | 中 | KernelSU 可用【实证】;service 进程稳定性未测 | 方案 i:`su -c` 起一个 root cat/reader 进程经 UDP/unix socket 喂数据(与手柄 UDP 桥同构);方案 ii:ueventd 权限修改(LSPosed/KernelSU 均可);P1 定案 |
+| IMU 数据送入 runtime 进程的通路与桥接延迟(原「hidraw root」已修正:产品读流走 USB Host API 免 root) | 低 | `ImuReader.java` usbfs 免 root 读流【实证】;UDP 桥延迟/长时读流功耗未测 | 方案 i:壳 app 持 USB claim 读流 → localhost UDP 喂 runtime(与手柄 UDP 桥同构,PhoneXR 同款);方案 ii:in-process flavor 同进程直调;P1 定案 |
 | CV10 只有 70Hz、无低持久性模式控制,合成器帧率锁定 70 | 低 | ALVR 文档实证 70Hz | comp 帧率配置项对齐 70 |
 | 融合 yaw 漂移:m_imu_3dof 无 mag | 中 | 上游融合器源码实证【实证】 | CV10 IMU 含磁力计 → 在驱动内做 Mahony/complementary 加 mag 约束,或复用 GlassTheater 手柄融合算法移植为 C |
 | 性能:8 Gen 2 跑全量 Vulkan 合成器(两眼 1552² + 畸变) | 中 | 无实测【待验证】 | 首期可关闭高开销 pass、用 comp_render_gfx 基础路径;P5 实测 |
 | 上游 commit 追踪:monado 迭代快,patch 冲突 | 低 | PhoneXR 锁 commit 的做法【实证】 | 同样锁 commit a6d31c6,定期 rebase |
 | 非 OpenXR 应用(华为 VR 桌面生态、普通播放器)不认 OpenXR | 固有 | — | 不属于本路线目标;GlassTheater 自有壳继续覆盖 |
+
+### 3.2 增量登记(2026-10-09,EXP-08 后,PM 落笔)
+
+| # | 更新 | 等级 | 依据 |
+| --- | --- | --- | --- |
+| 1 | 上游 commit 追踪:锁 commit 已落地为 CI 常量 + 242 行 patch(干净 a6d31c6 树 `git apply --check` 过);且素材树 `apk_work/monado_study/monado/` 即该 commit,未来 rebase 有本地基准 | 低→更低 | `xr/patch/monado-glasstheater-p1a.patch`;EXP-08 报告 §5 |
+| 2 | 显示适配:P1 阶段**显示零 patch 成立**——上游 comp_window_android.c 硬编码 display_id=0 恰=P1「手机屏预览」形态;改 display_id 工作纯推至 P3 | 高(不变,P1 面收窄) | monado_upstream/comp_window_android.c L95 |
+| 3 | 新增:CI 单点依赖 gitlab.freedesktop.org(全量 clone 含 tags,数百 MB);workflow 已带 checkout/gradle cache,失败显式报错可换镜像 | 新·低 | xr/workflows/glasstheater-runtime-build.yml |
+| 4 | 新增:hello_xr Android gradle task 名未经实跑 | 新·低 | workflow 该 job `continue-on-error`,不影响主产物 |
+| 5 | 新增:本机 Termux 工具链受限(可用内存 1.6GB vs 需 6GB+;无官方 linux-aarch64 NDK;apt https 挂起怪癖)——native 构建确定性走 CI;APK 手术工具链(aapt/d8/zipalign/apksigner/JDK17)本机完整实证 | 新·低 | EXP-08 报告 §1 |
+| 6 | 新增:release 正式签名流程未定(P1a 产 debug 签名包+未签名 release;上架前须定 keystore 管理) | 新·低 | EXP-08 报告 §5-6 |
 
 ---
 
@@ -202,7 +214,7 @@ Z Flip5 (SD 8 Gen 2, KernelSU, LSPosed)
 ├─ GlassTheater 壳 app(现有 Kotlin 资产)
 │   · BLE GATT 手柄服务(已验证)→ accel+mag 3DoF 融合(mag 约束 yaw,已实现)
 │   · 手柄 UDP 发送端(仿 HandTrackingService.kt 的 PHx 文本协议)
-│   · hidraw root reader(已验证的 60B@1021Hz 解析)→ UDP 喂 IMU 原始帧
+│   · usbfs 免 root reader(已验证的 60B@1021Hz 解析,ImuReader)→ UDP 喂 IMU 原始帧
 │   · 应用 launcher / 状态页 / 权限引导(overlay 授权、连接眼镜)
 │
 ├─ "GlassTheater Runtime" APK = Monado openxr_android(target commit a6d31c6)+ patch:
@@ -222,7 +234,7 @@ Z Flip5 (SD 8 Gen 2, KernelSU, LSPosed)
 
 | 期 | 内容 | 产出 | 验收标准 | 估时 |
 | --- | --- | --- | --- | --- |
-| **P1 研究/骨架** | 用 PhoneXR 锁定 commit 构建 openxr_android runtime APK 并安装 Z Flip5;broker 注入;手机自带传感器跑通一个 OpenXR hello-world(cube);dumpsys 确认 CV10 displayId;验证 hidraw root reader 在独立进程的稳定性;裁决悬浮窗 vs Activity-Surface 显示方案 | 可安装的 runtime APK + hello-world 截图/录屏 + 风险登记册更新 | hello-world 以手机传感器姿态渲染;CV10 displayId/overlay 或 Presentation 通路二选一定案 | 2~3 |
+| **P1 研究/骨架** | 用 PhoneXR 锁定 commit 构建 openxr_android runtime APK 并安装 Z Flip5;broker 注入;手机自带传感器跑通一个 OpenXR hello-world(cube);dumpsys 确认 CV10 displayId;验证 IMU 经 UDP 桥喂 runtime 的延迟与长时稳定性;裁决悬浮窗 vs Activity-Surface 显示方案 | 可安装的 runtime APK + hello-world 截图/录屏 + 风险登记册更新 | hello-world 以手机传感器姿态渲染;CV10 displayId/overlay 或 Presentation 通路二选一定案 | 2~3 |
 | **P2 头动** | cv10_hmd.c:UDP IMU 帧接入 + 9 轴融合(mag 约束 yaw)+ 预测;标定硬编码(95° FOV/±31.5mm/70Hz) | hello-world 由 CV10 IMU 驱动视角 | 转头延迟体感 <30ms(含显示通路);yaw 无可见漂移(1 分钟静置 <2°);低头/仰头不翻滚 | 5~8 |
 | **P3 显示** | comp_window_android display_id patch + MonadoView 尺寸/SBS/90°/Y 镜像适配;70Hz 锁帧 | 画面完整投到 CV10 双眼 | 双眼 SBS 无翻转/镜像;畸变可接受(先无畸变校正,直线即可);稳定 70fps 半小时不掉帧发热可控 | 5~10 |
 | **P4 手柄** | cv10_controller.c + 壳 app UDP 桥:五键/触摸板/电量;3DoF 姿态(mag 约束 yaw 的既有 Kotlin 融合移植/复用);指针射线(可参考 docs/09 官方指针算法) | OpenXR 应用内手柄可见可用 | 按键延迟 <50ms;指针指向误差可玩;触摸板滑动映射滚轮/摇杆 | 3~5 |
@@ -238,7 +250,7 @@ Z Flip5 (SD 8 Gen 2, KernelSU, LSPosed)
 2. **Z Flip5 非华为**:官方栈(HUAWEI VR SDK Service、6DoF Gaming Kit、HiSilicon 解码器、华为 OpenXR runtime)全部不可用;任何方案不得引入对它们的运行时依赖。ALVR 专版仓库只当"参数表 + 串流备选"用。
 3. **眼镜 IMU 数据质量极佳**(1021Hz、9 轴、float、完整定标、重力归一化):这是相对 PhoneXR 手机传感器(典型 60~200Hz,且上游只订阅 accel+gyro)的代差优势——头动质量不应劣于任何手机方案;融合器值得投入(含 mag 的 9 轴融合 + 预测),不必沿用 m_imu_3dof 的无 mag 3DoF。
 4. **显示通路已验证**:Presentation/Surface → CV10 SBS 双眼已实测可用;每眼 90° 物理方向 + Y 镜像规律已掌握(ALVR 侧也独立印证了同一组现象)。Monado 显示 patch 的不确定性仅在于"合成器悬浮窗通路"而非"CV10 屏本身"。
-5. **root 边界**:hidraw 读取依赖 KernelSU root;runtime 服务进程与应用进程的 root 数据通道要设计成可降级(UDP 桥断开 → 头显报 lost 追踪而不是崩溃)。
+5. **root 边界(2026-10-09 修正)**:产品 IMU 读流经 USB Host API,**免 root**——产品零 root 红线不受影响;runtime 与壳 app 间的数据通道(UDP 桥)要设计成可降级(桥断开 → 头显报 lost 追踪而不是崩溃)。
 6. **锁 commit**:Monado 上游演进快,整条链锁 a6d31c6(与 PhoneXR 相同),升级是独立工程行为。
 
 ---
@@ -258,7 +270,7 @@ Z Flip5 (SD 8 Gen 2, KernelSU, LSPosed)
 
 ### 需真机/真环境验证
 - TYPE_APPLICATION_OVERLAY 悬浮窗投到 CV10 外接 display 的实际尺寸/方向/SBS 行为(P1 首要实验)。
-- hidraw root reader 从独立 service 进程长时读流的稳定性与功耗。
+- IMU 免 root 读流(壳 app 进程)经 UDP 桥喂 runtime 的长时稳定性、功耗与桥延迟。
 - CV10 displayId 的枚举形态(dumpsys display)、70Hz 模式切换。
 - BLE 手柄→UDP 桥→xrt_device 的端到端延迟。
 - 第三方 OpenXR 应用(商店来源)经 broker 的实际发现/加载成功率。

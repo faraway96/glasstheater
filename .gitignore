@@ -25,3 +25,6 @@ app/keystore/
 
 # 工具构建产物
 tools/deskunlock/build/
+
+# 分支产品构建产物（可重建）
+mouseapp/build/

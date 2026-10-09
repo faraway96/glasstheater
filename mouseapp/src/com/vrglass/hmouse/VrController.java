@@ -70,6 +70,112 @@ public class VrController {
 
     public static long statFrameGaps() { return sFrameGaps; }
 
+    /* ---------------- GATT 探针(APP-MOUSE1 诊断扩展, 用户授权 2026-10-10) ----------------
+     * 白名单特征表 + 数值索引寻址: 读/订阅/受限写(≤8 字节, 仅白名单 W 特征)。
+     * 233827e4 命令通道与 OTA 不在表内(写试验归 EXP-06)。全部 I/O 与回调落 logcat HMouseGATT。 */
+    private static final String PTAG = "HMouseGATT";
+    private static final String[] PROBE_UUIDS = {
+            "00002a19-0000-1000-8000-00805f9b34fb",   // 0 BAS Battery Level (R,N)
+            "00002a4e-0000-1000-8000-00805f9b34fb",   // 1 HID Protocol Mode (R,W)
+            "00002a4d-0000-1000-8000-00805f9b34fb",   // 2 HID Report#1 (R,N,W)
+            "efe23fde-a013-4409-961e-2d9bb9148c7d",   // 3 未载特征·可写
+            "efe23fdf-a013-4409-961e-2d9bb9148c7d",   // 4 未载特征·Notify
+            "00002a22-0000-1000-8000-00805f9b34fb",   // 5 HID Boot Keyboard Input (R,N)
+            "ffb4a651-c224-420b-a134-13d3aba313fb",   // 6 FFB4 实时流(只读探针)
+            "233827e5-09cc-45a4-a59b-4d024138cbbe",   // 7 e5 上行 TLV 通道(文档 §3, 只读+订阅)
+            "233827e4-09cc-45a4-a59b-4d024138cbbe",   // 8 e4 下行命令(仅限文档 §4.2 良性查询 [09 06])
+    };
+    /** 探针允许写的特征索引(其余只读/只订阅);idx8=e4 仅发文档 §4.2 良性查询 [09 06] */
+    private static final int[] PROBE_WRITABLE = {1, 2, 3, 8};
+    private final BluetoothGattCharacteristic[] mProbeChars =
+            new BluetoothGattCharacteristic[PROBE_UUIDS.length];
+    private int mProbeSeq;   // 探针操作序号(实例字段)
+
+    /** 单例只读出口(GattProbeReceiver 寻址用) */
+    public static VrController inst() { return sInst; }
+
+    private static String hex(byte[] v) {
+        if (v == null) return "null";
+        StringBuilder sb = new StringBuilder(v.length * 3);
+        for (int i = 0; i < v.length; i++) sb.append(String.format("%02x", v[i])).append(' ');
+        return sb.length() > 96 ? sb.substring(0, 96) + "…" : sb.toString();
+    }
+
+    private BluetoothGattCharacteristic probeChar(int idx) {
+        return (idx >= 0 && idx < mProbeChars.length) ? mProbeChars[idx] : null;
+    }
+
+    public void probeRead(int idx) {
+        BluetoothGatt g = mGatt;
+        BluetoothGattCharacteristic c = probeChar(idx);
+        if (g == null || c == null) { Log.i(PTAG, "READ reject idx=" + idx + " (未连接/未解析)"); return; }
+        int seq = ++mProbeSeq;
+        Log.i(PTAG, "READ #" + seq + " idx=" + idx + " uuid=" + c.getUuid());
+        try {
+            if (!g.readCharacteristic(c)) Log.i(PTAG, "READ #" + seq + " 发起失败");
+        } catch (Exception e) { Log.i(PTAG, "READ #" + seq + " 异常 " + e); }
+    }
+
+    public void probeSub(int idx, boolean on) {
+        BluetoothGatt g = mGatt;
+        BluetoothGattCharacteristic c = probeChar(idx);
+        if (g == null || c == null) { Log.i(PTAG, "SUB reject idx=" + idx + " (未连接/未解析)"); return; }
+        int seq = ++mProbeSeq;
+        Log.i(PTAG, "SUB #" + seq + " idx=" + idx + " uuid=" + c.getUuid() + " on=" + on);
+        try {
+            if (!g.setCharacteristicNotification(c, on)) {
+                Log.i(PTAG, "SUB #" + seq + " setNotification 失败");
+                return;
+            }
+            BluetoothGattDescriptor ccc = c.getDescriptor(UUID_CCCD);
+            if (ccc == null) { Log.i(PTAG, "SUB #" + seq + " 无 CCCD"); return; }
+            ccc.setValue(on ? BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    : BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE);
+            if (!g.writeDescriptor(ccc)) Log.i(PTAG, "SUB #" + seq + " 写 CCCD 发起失败");
+        } catch (Exception e) { Log.i(PTAG, "SUB #" + seq + " 异常 " + e); }
+    }
+
+    public void probeWrite(int idx, int len, int[] data) {
+        boolean writable = false;
+        for (int w : PROBE_WRITABLE) if (w == idx) writable = true;
+        BluetoothGatt g = mGatt;
+        BluetoothGattCharacteristic c = probeChar(idx);
+        if (!writable) { Log.i(PTAG, "WRITE reject idx=" + idx + " (不在可写白名单)"); return; }
+        if (g == null || c == null) { Log.i(PTAG, "WRITE reject idx=" + idx + " (未连接/未解析)"); return; }
+        if (len < 1) len = 1;
+        if (len > 8) len = 8;
+        byte[] v = new byte[len];
+        for (int i = 0; i < len; i++) v[i] = (byte) data[i];
+        int seq = ++mProbeSeq;
+        Log.i(PTAG, "WRITE #" + seq + " idx=" + idx + " uuid=" + c.getUuid() + " val=" + hex(v));
+        try {
+            c.setValue(v);
+            if (!g.writeCharacteristic(c)) Log.i(PTAG, "WRITE #" + seq + " 发起失败");
+        } catch (Exception e) { Log.i(PTAG, "WRITE #" + seq + " 异常 " + e); }
+    }
+
+    /** 发起系统级配对(bond): 配对后链路加密, HID(0x1812)特征门禁应开放,
+     *  系统 HID 主机服务可能直接接管手柄为原生蓝牙鼠标(v2 路径的活体验证)。 */
+    public void probeBond() {
+        BluetoothGatt g = mGatt;
+        if (g == null) { Log.i(PTAG, "BOND reject (未连接)"); return; }
+        BluetoothDevice d = g.getDevice();
+        Log.i(PTAG, "BOND request addr=" + d.getAddress() + " bondState=" + d.getBondState());
+        try {
+            boolean r = d.createBond();
+            Log.i(PTAG, "BOND createBond -> " + r);
+        } catch (Exception e) { Log.i(PTAG, "BOND 异常 " + e); }
+    }
+
+    public void probeDump() {
+        StringBuilder sb = new StringBuilder("PROBETABLE gatt=" + (mGatt != null ? "up" : "down"));
+        for (int i = 0; i < PROBE_UUIDS.length; i++) {
+            sb.append("\n  ").append(i).append(' ').append(PROBE_UUIDS[i])
+                    .append(mProbeChars[i] != null ? " [已解析]" : " [未解析]");
+        }
+        Log.i(PTAG, sb.toString());
+    }
+
     private static volatile VrController sInst;
 
     /** 多监听: 前台服务(通知/日志)与无障碍服务(光标)并存;复制时遍历,注册去重 */
@@ -238,6 +344,7 @@ public class VrController {
         mConnected = false;
         mPs.mPrevKeys = -1;
         mPs.mPrevTs = 0;
+        for (int i = 0; i < mProbeChars.length; i++) mProbeChars[i] = null;   // 探针引用随 GATT 失效
         resetTouch();
     }
 
@@ -315,6 +422,14 @@ public class VrController {
                                 .append(((p & 0x08) != 0) ? "Wnr" : "")
                                 .append(((p & 0x04) != 0) ? "W" : "-")
                                 .append(((p & 0x10) != 0) ? "N" : "-");
+                        // 探针特征表解析(按 UUID 匹配, 同 UUID 取首个)
+                        for (int i = 0; i < PROBE_UUIDS.length; i++) {
+                            if (mProbeChars[i] == null
+                                    && ch.getUuid().toString().equalsIgnoreCase(PROBE_UUIDS[i])) {
+                                mProbeChars[i] = ch;
+                                sb.append(" [probe").append(i).append(']');
+                            }
+                        }
                     }
                 }
             } catch (Exception ignored) { }
@@ -347,13 +462,29 @@ public class VrController {
                 state("手柄已连接 ✓");
                 return;
             }
+            Log.i(PTAG, "SUB done uuid=" + d.getCharacteristic().getUuid()
+                    + " st=" + st + " val=" + hex(d.getValue()));
+        }
+
+        @Override public void onCharacteristicRead(BluetoothGatt g,
+                BluetoothGattCharacteristic c, int status) {
+            // 编译 SDK 33 无 4 参 read 重载(API 34 才有);API 36 框架新签名默认实现
+            // 向下委托到本旧签名, c.getValue() 照常带值——本 override 在本设备可达
+            Log.i(PTAG, "READ done uuid=" + c.getUuid() + " st=" + status
+                    + " val=" + hex(c.getValue()));
+        }
+
+        @Override public void onCharacteristicWrite(BluetoothGatt g,
+                BluetoothGattCharacteristic c, int status) {
+            Log.i(PTAG, "WRITE done uuid=" + c.getUuid() + " st=" + status);
         }
 
         @Override public void onCharacteristicChanged(BluetoothGatt g,
                 BluetoothGattCharacteristic c, byte[] value) {
             // targetSdk=33: 框架只回调新签名重载, 旧重载不会触发
             if (value == null) return;
-            if (UUID_FFB4.equals(c.getUuid())) onFrame(value);
+            if (UUID_FFB4.equals(c.getUuid())) { onFrame(value); return; }
+            Log.i(PTAG, "NOTIFY uuid=" + c.getUuid() + " val=" + hex(value));
         }
     };
 

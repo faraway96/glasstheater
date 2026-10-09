@@ -26,12 +26,25 @@ import com.vrglass.glasstheater.desk.ViewPanel;
 
 /**
  * 无眼镜桌面预览(自测 harness, 不在产品路径):
- * 手机屏 SurfaceView 直渲 3D 桌面(单眼平铺/双目 SBS-B 可切), 手机陀螺仪=射线,
+ * 手机屏 SurfaceView 直渲 3D 桌面(单眼平铺/双目 SBS-B 可切), 手机陀螺仪三模式可切(顶栏按钮循环),
  * 音量键/点屏=确认, 双指=回正, 滑动=翻页 —— docs/06 §6 验收项全部可在无眼镜下过。
  * 经 adb 5555: am start + screencap 即可视觉闭环。
+ *
+ * DEV-PREVIEW 三模式(PhoneGazeSource 本体零改动, 只是 Sink 回调的消费者分派):
+ *   射线(现状)=qDelta→DeskScene.onHandlePose 仅指针, 场景固定;
+ *   视角(新)  =qDelta 同喂 VrGlRenderer.setPose(眼镜 IMU 同一条位姿槽) → 场景随头动,
+ *              射线=头向(光标居中), KNOB/DISTORT 等渲染侧能力同管线生效;
+ *   关        =两槽都不喂(切入时回正一次), 静止场景。
  */
 public class DeskPreviewActivity extends Activity {
     private static final String TAG = "DeskPreview";
+
+    /* ---- DEV-PREVIEW: 陀螺仪三模式 ---- */
+    private static final int GAZE_RAY = 0, GAZE_VIEW = 1, GAZE_OFF = 2;
+    private static final String[] GAZE_NAMES = {"射线", "视角", "关"};
+    private static final float[] IDENTITY_Q = {0, 0, 0, 1};   // 只读常量(消费方拷贝)
+    private int mGazeMode = GAZE_RAY;
+    private Button mGazeBtn;
 
     private VrGlRenderer mGl;
     private DeskScene mScene;
@@ -77,6 +90,16 @@ public class DeskPreviewActivity extends Activity {
         bar.addView(mono, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START));
+        // DEV-PREVIEW: 陀螺仪模式循环(射线→视角→关)
+        mGazeBtn = new Button(this);
+        mGazeBtn.setText("陀螺仪:射线");
+        mGazeBtn.setAlpha(0.55f);
+        mGazeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { cycleGazeMode(); }
+        });
+        bar.addView(mGazeBtn, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_HORIZONTAL));
         Button exit = new Button(this);
         exit.setText("退出");
         exit.setAlpha(0.55f);
@@ -103,7 +126,14 @@ public class DeskPreviewActivity extends Activity {
         mGaze = new PhoneGazeSource();
         mGaze.start(this, new PhoneGazeSource.Sink() {
             @Override public void onGaze(float[] qDelta, float yawDeg, float pitchDeg) {
-                if (mScene != null) mScene.onHandlePose(qDelta);   // 预览: 射线恒手机驱动
+                if (mScene == null) return;
+                if (mGazeMode == GAZE_OFF) return;   // 全关: 两槽都不喂, 场景静止
+                mScene.onHandlePose(qDelta);         // 射线(现状); 视角模式下=头向射线(光标居中)
+                if (mGazeMode == GAZE_VIEW && mGl != null) {
+                    // DEV-PREVIEW 核心接线: qDelta → 位姿槽, 与眼镜 IMU(ImuReader→setPose)同一入口,
+                    // 渲染侧 snapshotView/snapshotQ/mScene.setHeadPose 全链复用, 渲染器零改动。
+                    mGl.setPose(qDelta[0], qDelta[1], qDelta[2], qDelta[3]);
+                }
             }
         });
     }
@@ -129,10 +159,31 @@ public class DeskPreviewActivity extends Activity {
         mGl.setSingleEye(mMono);
         mGl.setFovY(95f);          // 预览视口横纵比与眼镜不同, 拉宽看全场景
         mScene = new DeskScene(this, mHost);
-        mScene.setBatteryHud("预览 📱 " + phoneBattery() + "%");
+        mScene.setBatteryHud("预览 📱 " + phoneBattery() + "% · " + GAZE_NAMES[mGazeMode]);
         loadApps();
         mGl.setScene(mScene);
-        toast("预览: 手机陀螺仪=射线, 音量键/点屏=确认, 双指=回正");
+        if (mGaze != null && mGazeMode != GAZE_OFF) mGaze.recenter();   // 重建 GL 后从恒等起(确定性)
+        toast("预览: 顶栏「陀螺仪」按钮切 射线/视角/关, 点屏/音量键=确认, 双指=回正");
+    }
+
+    /* ---- DEV-PREVIEW: 陀螺仪三模式切换(顶栏按钮循环) ---- */
+    private void cycleGazeMode() {
+        mGazeMode = (mGazeMode + 1) % 3;
+        applyGazeMode();
+    }
+
+    /** 模式落地: 按钮/状态行(HUD)提示 + 基准回正(任一切换都回恒等防残留头角度; 射线/视角再重记参考) */
+    private void applyGazeMode() {
+        if (mGazeBtn != null) mGazeBtn.setText("陀螺仪:" + GAZE_NAMES[mGazeMode]);
+        if (mScene != null) {
+            mScene.setBatteryHud("预览 📱 " + phoneBattery() + "% · " + GAZE_NAMES[mGazeMode]);
+        }
+        if (mGl != null) mGl.setPose(0, 0, 0, 1);                  // 视点回恒等(射线模式=现状: 场景固定中性)
+        if (mScene != null) mScene.onHandlePose(IDENTITY_Q);       // 射线回正
+        if (mGaze != null && mGazeMode != GAZE_OFF) mGaze.recenter();   // 重记参考: 下一帧 qDelta 从恒等渐入, 无跳变
+        toast(mGazeMode == GAZE_RAY ? "预览: 陀螺仪=射线(指针, 场景固定)"
+                : mGazeMode == GAZE_VIEW ? "预览: 陀螺仪=视角(转头看场景, 位姿走眼镜同管线)"
+                : "预览: 陀螺仪=关(静止场景)");
     }
 
     private String phoneBattery() {

@@ -28,6 +28,7 @@ for T in com.vrglass.glasstheater.AttitudeSolverTest \
          com.vrglass.glasstheater.PhoneGazeDeltaQuatTest \
          com.vrglass.glasstheater.Ffb4FrameParserTest \
          com.vrglass.glasstheater.ImuReaderPlausibleTest \
+         com.vrglass.glasstheater.VirtualPadSourceTest \
          com.vrglass.glasstheater.desk.RayPanelTest \
          com.vrglass.glasstheater.desk.DeskRowOfTest; do
     if java -cp "$WORK/classes:$SDK" "$T"; then :; else FAIL=1; fi

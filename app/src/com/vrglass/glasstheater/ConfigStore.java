@@ -25,6 +25,19 @@ public final class ConfigStore {
     /* ---- 键(前缀分域) ---- */
     public static final String K_GYRO_SCALE = "pad_gyro_dps_per_lsb";   // 手柄量程校准系数
     public static final String K_POINTER_SRC = "ctrl_pointer_src";      // 控制源(DES-05 ctrl_ 域)
+    /* DES-05 §7.1: ctrlprefs 域按 ConfigStore 命名预留落地(ctrl_ 前缀, gtcfg 单文件) */
+    public static final String K_CTRL_TYPE = "ctrl_type";               // 手柄类型 t1/t3/t4(T2 不可选不落盘)
+    public static final String K_GAZE_SENS = "ctrl_gaze_sens";          // T4 灵敏度档 0..2(§4.4)
+    public static final String K_PAD_HAPTIC = "ctrl_pad_haptic";        // 确认轻震开关(拍板④ 默认开)
+
+    /** 手柄类型常量(选择器/UI/服务共用;不可变, 红线内) */
+    public static final String CTRL_T1 = "t1";   // 真柄·3DoF(指向0/触摸板1 子模式)
+    public static final String CTRL_T2 = "t2";   // 真柄·6DoF(占位, 不可选不落盘)
+    public static final String CTRL_T3 = "t3";   // 模拟·触摸(SRC=1 管线复用)
+    public static final String CTRL_T4 = "t4";   // 模拟·指针(SRC=2)
+
+    /** T4 灵敏度三档系数(低/中/高;§4.4 形态对齐平滑三档;不可变) */
+    public static final float[] GAZE_SENS_FACTORS = {0.6f, 1.0f, 1.6f};
     public static final String K_OE_MINCUTOFF = "oe_mincutoff";
     public static final String K_OE_BETA = "oe_beta";
     public static final String K_OE_DCUTOFF = "oe_dcutoff";
@@ -74,6 +87,65 @@ public final class ConfigStore {
 
     public static void putBoolean(Context c, String k, boolean v) {
         try { sp(c).edit().putBoolean(k, v).apply(); } catch (Throwable ignored) { }
+    }
+
+    public static String getString(Context c, String k, String def) {
+        try { return sp(c).getString(k, def); } catch (Throwable t) { return def; }
+    }
+
+    public static void putString(Context c, String k, String v) {
+        try { sp(c).edit().putString(k, v).apply(); } catch (Throwable ignored) { }
+    }
+
+    /* ---- DES-05: 手柄类型 / T4 灵敏度 / 确认轻震(选择器持久化域) ---- */
+
+    /** 手柄类型读(缺省 t1=真柄·3DoF;非法值回退 t1) */
+    public static String getCtrlType(Context c) {
+        String t = getString(c, K_CTRL_TYPE, CTRL_T1);
+        return CTRL_T3.equals(t) || CTRL_T4.equals(t) ? t : CTRL_T1;
+    }
+
+    /** 手柄类型写(选择器切换落盘;重启记忆/服务被杀恢复共用) */
+    public static void putCtrlType(Context c, String t) {
+        putString(c, K_CTRL_TYPE, getCtrlTypeSanitized(t));
+    }
+
+    private static String getCtrlTypeSanitized(String t) {
+        return CTRL_T3.equals(t) || CTRL_T4.equals(t) ? t : CTRL_T1;
+    }
+
+    /** T4 灵敏度档读(0..2, 缺省 1=中) */
+    public static int getGazeSensIdx(Context c) {
+        int i = getInt(c, K_GAZE_SENS, 1);
+        return i < 0 || i > 2 ? 1 : i;
+    }
+
+    /** T4 灵敏度档写 */
+    public static void putGazeSensIdx(Context c, int idx) {
+        putInt(c, K_GAZE_SENS, idx < 0 ? 0 : (idx > 2 ? 2 : idx));
+    }
+
+    /** 确认轻震开关读(拍板④: 默认开) */
+    public static boolean isPadHaptic(Context c) {
+        return getBoolean(c, K_PAD_HAPTIC, true);
+    }
+
+    /** 确认轻震开关写 */
+    public static void setPadHaptic(Context c, boolean on) {
+        putBoolean(c, K_PAD_HAPTIC, on);
+    }
+
+    /** 类型中文名(UI/眼镜端只读行/Dock 格共用;未知类型回退「真柄·3DoF」) */
+    public static String ctrlTypeName(String t) {
+        if (CTRL_T3.equals(t)) return "模拟·触摸";
+        if (CTRL_T4.equals(t)) return "模拟·指针";
+        if (CTRL_T2.equals(t)) return "真柄·6DoF";
+        return "真柄·3DoF";
+    }
+
+    /** 便捷: 类型中文名(Context 版, 供 SettingsUi 等无类型态调用方) */
+    public static String ctrlTypeName(Context c) {
+        return ctrlTypeName(getCtrlType(c));
     }
 
     /* ---- 校准系数(唯一既有持久化项,迁移+双写) ---- */

@@ -40,6 +40,15 @@
                 android:resource="@xml/usb_device_filter"/>
         </receiver>
 
+        <!-- DEV-VD2: 应用上镜诊断触发器(exported;动作白名单 VD_TEST/VD_STOP,无参幂等,
+             供 adb broadcast 免 UI 自测/复现——折叠屏机上 UI 自动化会干扰用户外屏操作) -->
+        <receiver android:name=".VdDiagReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.vrglass.glasstheater.VD_TEST"/>
+                <action android:name="com.vrglass.glasstheater.VD_STOP"/>
+            </intent-filter>
+        </receiver>
+
         <service android:name=".GlassService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback"/>

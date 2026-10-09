@@ -47,21 +47,40 @@ public class ShellService extends IShellService.Stub {
             android.hardware.display.DisplayManager dm =
                     (android.hardware.display.DisplayManager) octx.getSystemService(
                             android.content.Context.DISPLAY_SERVICE);
-            // DEV-VD 实测定稿(2026-10-09, vdtool 扫描 + dumpsys FLAG_TRUSTED 证实):
-            // 0x1481 = PUBLIC(1<<0) | TRUSTED(1<<7) | SHOULD_SHOW_SYSTEM_DECORATIONS(1<<10) | 1<<12。
-            // 原 V2.5 组合在本 ROM 全部被拒,实测结论:
-            //  · 1<<18 并非 TRUSTED(校验报「Public display must not be marked as
-            //    SHOW_WHEN_LOCKED_INSECURE」);1<<7 才是 TRUSTED(dumpsys 证实)。
-            //  · 1<<5(OWN_CONTENT_ONLY)/1<<6(CAN_SHOW_WITH_INSECURE_KEYGUARD) 与 PUBLIC
-            //    组合触发同一校验拒绝 → 去除(PUBLIC 屏缺省即 own-content 行为)。
-            int flags = android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
-                    | (1 << 7)   // TRUSTED(实测 dumpsys DisplayDeviceInfo FLAG_TRUSTED)
-                    | (1 << 10)  // SHOULD_SHOW_SYSTEM_DECORATIONS
-                    | (1 << 12);
-            mDesk = dm.createVirtualDisplay("GlassDesk", w, h, dpi, s, flags);
-            android.util.Log.i("ShellService", "trusted VD created: "
-                    + (mDesk == null ? "null" : mDesk.getDisplay().getDisplayId()));
-            return mDesk == null ? -1 : mDesk.getDisplay().getDisplayId();
+            // DEV-VD2 实测定稿(2026-10-09 返工, vdtool 扫描 + dumpsys 证实):
+            // 铁律: 虚拟屏绝不允许自动镜像主屏 → OWN_CONTENT_ONLY 必须在场;无内容宁可黑屏。
+            // 本 ROM 校验: PUBLIC(1<<0) 与 OWN_CONTENT_ONLY(1<<5)/CAN_SHOW_WITH_INSECURE_KEYGUARD(1<<6)
+            // 组合会被拒("Public display must not be marked as SHOW_WHEN_LOCKED_INSECURE");
+            // 1<<18 在此 ROM 亦非 TRUSTED。TRUSTED=1<<7(dumpsys DisplayDeviceInfo FLAG_TRUSTED 证实)。
+            // 探测链(逐个尝试,返回首个成功):
+            //  ① 0x14E0 = PRIVATE | OWN_CONTENT_ONLY(1<<5) | TRUSTED(1<<7) | SSSD(1<<10) | 1<<12
+            //     —— 不镜像(dumpsys 证实 FLAG_OWN_CONTENT_ONLY 在场);private+trusted 可承载 Activity,
+            //     且第三方应用"不可见此屏内容"(内容保护,防手机侧误投)。
+            //  ② 0x1481 = PUBLIC | TRUSTED | SSSD | 1<<12 —— DEV-VD 首轮实测可承载;但空内容会被
+            //     系统自动镜像主屏(用户实测复现的镜像问题),仅作 ① 被拒时的兜底,且合成层保证
+            //     从建屏首拍起持续供帧(占位卡),把镜像窗口压到最小。
+            int[] candidates = new int[]{
+                    (1 << 5) | (1 << 7) | (1 << 10) | (1 << 12),        // ① 0x14E0 不镜像
+                    android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
+                            | (1 << 7) | (1 << 10) | (1 << 12),         // ② 0x1481 兜底
+            };
+            for (int i = 0; i < candidates.length; i++) {
+                int flags = candidates[i];
+                try {
+                    mDesk = dm.createVirtualDisplay("GlassDesk", w, h, dpi, s, flags);
+                } catch (Throwable t) {
+                    android.util.Log.w("ShellService", "flags=0x"
+                            + Integer.toHexString(flags) + " 被拒: " + t);
+                }
+                if (mDesk != null) {
+                    android.util.Log.i("ShellService", "trusted VD created: "
+                            + mDesk.getDisplay().getDisplayId() + " flags=0x"
+                            + Integer.toHexString(flags) + (i == 0 ? "(不镜像)" : "(兜底,可镜像)"));
+                    return mDesk.getDisplay().getDisplayId();
+                }
+            }
+            android.util.Log.w("ShellService", "createTrustedDisplay: 全部 flags 候选被拒");
+            return -1;
         } catch (Throwable t) {
             android.util.Log.w("ShellService", "createTrustedDisplay fail", t);
             return -1;

@@ -322,13 +322,33 @@ final class VdSession {
                     || out.toLowerCase().contains("error")
                     || out.toLowerCase().contains("exception"));
         }
-        if (!ok) {                                   // 兜底: app 内发起(TRUSTED+PUBLIC 屏多数 ROM 接受)
+        if (!ok) {                                   // 兜底: app 内发起(TRUSTED+PRIVATE/PUBLIC 屏)
             ok = launchInApp();
             android.util.Log.i("VdSession", "③ in-app setLaunchDisplayId 兜底 → " + ok);
         }
         if (!ok) {
             fail("launch_fail");                     // 自学习黑名单 + 手机启动兜底(服务侧)
+            return;
         }
+        captureLaunchTrace();                        // DEV-VD2: H2/H3 取证(display 决策日志)
+    }
+
+    /** DEV-VD2(H2/H3 取证): 启动后抓系统 display 决策日志——应用被 ROM 移回主屏
+     *  ("Moving activity"/重定向 displayId=0)在此可见,真机报告取证一键完成。 */
+    private void captureLaunchTrace() {
+        try {
+            Thread.sleep(800);                       // 等 ActivityTaskManager 决策落日志
+        } catch (InterruptedException ignored) { }
+        if (mGone) return;
+        String trace = execNow("logcat -d -t 400 | grep -E "
+                + "'ActivityTaskManager.*(Starting activity|Moving activity|moving|display)' "
+                + "| tail -12");
+        android.util.Log.i("VdSession", "③[取证] display 决策日志(vd=" + mDisplayId + "):\n"
+                + (trace == null ? "(空)" : trace));
+        String resumed = execNow("dumpsys activity activities | grep -E "
+                + "'ResumedActivity|topDisplayId' | head -6");
+        android.util.Log.i("VdSession", "③[取证] resumed/display:\n"
+                + (resumed == null ? "(空)" : resumed));
     }
 
     private boolean launchInApp() {

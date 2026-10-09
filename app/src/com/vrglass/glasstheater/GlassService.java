@@ -127,6 +127,9 @@ public class GlassService extends Service {
     private String mVdTip;
     private int mVdTipKind;
     private long mHomeDownMs;                      // Home 按下时刻(VD 态短按<600ms=退出上镜;长按=回正不变)
+    private boolean mVdPendingTest;                // DEV-VD2: 通道就绪后走自检/探针而非应用上镜
+    private boolean mVdRootKickFired;              // DEV-VD2: 本轮通道准备已尝试过 root 拉起
+    private boolean mVdChannelSettled;             // DEV-VD2: 通道准备已出结果(防超时/失败双触发)
     /** DEV-VD: VD 会话回调(匿名类持有,不加 public static) */
     private final VdSession.Host mVdHost = new VdSession.Host() {
         @Override public void onVdFirstFrame() {
@@ -140,20 +143,81 @@ public class GlassService extends Service {
             if (mVd != null) mVd.setGlassSurface(s);
         }
     };
-    /** DEV-VD: Shizuku UserService 就绪回调 → 续走建屏+启动(§8.1①③) */
-    private final Runnable mVdBindReady = new Runnable() { @Override public void run() {
-        IShellService sh = PermShellHolder.user();
-        if (sh != null && mVd != null && mVdPres != null) {
-            mVd.begin(sh);                         // false 时会话已自毁并回 onVdGone
-        } else if (mVd != null) {
-            vdTeardown("create_fail");
+    /** DEV-VD2: 通道就绪 → 按待办分流(上镜/自检/探针);接管层只在就绪后才展示(消灭空帧闪现) */
+    private final Runnable mVdShellReady = new Runnable() { @Override public void run() {
+        if (mVdChannelSettled) return;
+        mVdChannelSettled = true;
+        mHandler.removeCallbacks(mVdShellTimeout);
+        mHandler.removeCallbacks(mVdRootKick);
+        Display g = findGlassVd();
+        if (mVdPendingTest) {
+            if (g != null) vdTestGo(g); else vdProbeGo();
+        } else {
+            doLaunchVd(mVdPkg);
         }
     }};
-    /** DEV-VD: 通道 3s 未就绪 → 手机启动兜底(§8.5 不留悬挂) */
-    private final Runnable mVdBindTimeout = new Runnable() { @Override public void run() {
-        if (mVd != null && mVdPres != null) vdTeardown("create_fail");
+    /** DEV-VD2: 通道彻底失败 → **可见**降级(返工铁律: 禁止静默回退;幂等防超时双触发) */
+    private final Runnable mVdShellFail = new Runnable() { @Override public void run() {
+        vdShellFailWith(mVdRootKickFired
+                ? "虚拟屏不可用: Shizuku 未运行 - 已在手机打开"
+                : "虚拟屏不可用: Shizuku 未连接 - 已在手机打开");
     }};
-    /** DEV-VD: 无眼镜探针专用回调(静默;只记日志不清状态行) */
+    private void vdShellFailWith(String tip) {
+        if (mVdChannelSettled) return;                        // 幂等: 超时与失败只出一次
+        mVdChannelSettled = true;
+        mHandler.removeCallbacks(mVdShellTimeout);
+        mHandler.removeCallbacks(mVdRootKick);
+        boolean wasTest = mVdPendingTest;
+        String pkg = mVdPkg;
+        mVdPendingTest = false;
+        vdTip(tip, StandbyView.STATUS_WARN);
+        android.util.Log.w("GlassService", "DEV-VD2 通道失败降级: " + tip);
+        if (wasTest) toast(tip);
+        else if (pkg != null) launchAppOnPhone(pkg);
+    }
+    /** DEV-VD2: 通道总超时(含 root 拉起窗口;KernelSU 授权弹窗期间用户可确认,下次点击即通) */
+    private final Runnable mVdShellTimeout = new Runnable() { @Override public void run() {
+        if (PermShellHolder.user() != null) { mVdShellReady.run(); return; }
+        mVdShellFail.run();
+    }};
+    /** DEV-VD2(H1): bind 400ms 未就绪 → KernelSU root 拉起 Shizuku server 后重绑 */
+    private final Runnable mVdRootKick = new Runnable() { @Override public void run() {
+        if (PermShellHolder.user() != null) return;           // bind 已就绪,不折腾
+        if (mVdRootKickFired) return;
+        mVdRootKickFired = true;
+        vdTip("Shizuku 未运行 - 正在 root 拉起 ...", StandbyView.STATUS_GUIDE);
+        new Thread(new Runnable() { @Override public void run() {
+            final String res = rootStartShizuku();
+            mHandler.post(new Runnable() { @Override public void run() {
+                // root 失败≠降级: bind 可能在慢通道(server 刚被拉起)上完成——留 2.5s 终检窗
+                final Runnable failNow = new Runnable() { @Override public void run() {
+                    if (PermShellHolder.user() != null) { mVdShellReady.run(); return; }
+                    if ("denied".equals(res)) {
+                        vdShellFailWith("虚拟屏不可用: 需在 KernelSU 授权本应用 - 已在手机打开");
+                        return;
+                    }
+                    android.util.Log.w("GlassService", "DEV-VD2 root 拉起 Shizuku 失败 res=" + res);
+                    mVdShellFail.run();
+                }};
+                if ("ok".equals(res)) {
+                    // server 重启 → 旧 UserService 绑定已死: 撤旧记录+重绑(重建 IShellService 链路)
+                    PermShellHolder.unbindStaleUserService();
+                    if (!PermShellHolder.bindUserService(GlassService.this, mVdBindReady)) {
+                        failNow.run();
+                        return;
+                    }
+                    mHandler.postDelayed(failNow, 2500);      // bind 完成时 onServiceConnected→Ready
+                    return;
+                }
+                mHandler.postDelayed(failNow, 500);
+            }});
+        }}, "vd-rootkick").start();
+    }};
+    /** DEV-VD: Shizuku/UserService 就绪回调(所有路径汇聚点) */
+    private final Runnable mVdBindReady = new Runnable() { @Override public void run() {
+        if (PermShellHolder.user() != null) mVdShellReady.run();
+    }};
+    /** DEV-VD2: 无眼镜探针专用回调(静默;只记日志不清状态行) */
     private final VdSession.Host mVdProbeHost = new VdSession.Host() {
         @Override public void onVdFirstFrame() {
             android.util.Log.i("GlassService", "vdprobe: 首帧到达(ImageReader 链路通)");
@@ -329,6 +393,11 @@ public class GlassService extends Service {
     public static void vdTest(Context c) {
         start(c);
         sendCmd(c, "vdtest");
+    }
+
+    /** DEV-VD2: 强制回收上镜会话(诊断 broadcast VD_STOP 用;免 UI 收尾) */
+    public static void vdStop(Context c) {
+        sendCmd(c, "vdstop");
     }
 
     /* ---- DEV-V1UX(P0-2): 手机端状态卡只读查询 ----
@@ -829,22 +898,167 @@ public class GlassService extends Service {
         }
     }
 
-    /** DEV-DESK2D(F10)→DEV-VD(§8.5)升级: 应用格点击=上镜主链(五步管线),
-     *  条件不满足(开关关/黑名单/Shizuku 不可用/建屏失败)自动回手机链路,无感降级。 */
+    /** DEV-DESK2D(F10)→DEV-VD(§8.5)升级: 应用格点击=上镜主链(五步管线)。
+     *  DEV-VD2 返工: 所有降级**可见化**(状态行显示原因,禁静默回退);
+     *  特权通道就绪前不展接管层(首轮实测的空帧/镜像观感即源于此)。 */
     private void launchApp(String pkg) {
         if (pkg == null) return;
         if (tryLaunchVd(pkg)) return;
         launchAppOnPhone(pkg);
     }
 
-    /** DEV-VD: 尝试「应用上镜」(DES-04 §8.1 五步管线)。true=已接管(成功或失败自兜底)。
-     *  全屏接管形态(§8.2a): VD 呈现叠在 2D 桌面上,撤即回=任意失败不留黑屏。 */
+    /** DEV-VD: 尝试「应用上镜」。true=已接管流程(成功/失败均有可见处置)。
+     *  DEV-VD2: 守卫不满足→可见提示+手机启动;守卫通过→ensureShellChannel 就绪后 doLaunchVd。 */
     private boolean tryLaunchVd(String pkg) {
-        if (mVdPres != null) return false;                    // 单实例(§8.4,一次一个应用)
-        if (!VdSession.enabled(this)) return false;           // 开关关=永远手机链路(§8.5)
-        if (VdSession.blacklisted(this, pkg)) return false;   // 黑名单直接手机启动(§8.4①②)
-        Display g = findGlass();
-        if (g == null) return false;
+        if (mVdPres != null || mVd != null) return false;     // 单实例(§8.4,一次一个应用)
+        if (!VdSession.enabled(this)) {                       // 开关关=永远手机链路(§8.5)
+            vdTip("应用上镜已关闭 - 已在手机打开", StandbyView.STATUS_STATE);
+            return false;
+        }
+        if (VdSession.blacklisted(this, pkg)) {               // 黑名单(§8.4①②)
+            vdTip("该应用不适合眼镜屏 - 已在手机打开", StandbyView.STATUS_STATE);
+            return false;
+        }
+        Display g = findGlassVd();
+        if (g == null) {
+            vdTip("未检测到眼镜屏 - 已在手机打开", StandbyView.STATUS_WARN);
+            return false;
+        }
+        mVdPkg = pkg;
+        mVdPendingTest = false;
+        mVdRootKickFired = false;
+        vdTip("正在准备应用上镜 ...", StandbyView.STATUS_GUIDE);
+        ensureShellChannel();
+        android.util.Log.i("GlassService", "DEV-VD2 上镜链路发起: " + pkg);
+        return true;
+    }
+
+    /** DEV-VD2: 确保特权通道可用——Shizuku 在线直接用;未运行→KernelSU root 拉起后重绑。
+     *  就绪=mVdShellReady(接管层此刻才展);失败/超时=mVdShellFail(可见降级)。 */
+    private void ensureShellChannel() {
+        mHandler.removeCallbacks(mVdShellTimeout);
+        mHandler.removeCallbacks(mVdRootKick);
+        mVdChannelSettled = false;                            // DEV-VD2: 新一轮准备(幂等复位)
+        if (PermShellHolder.user() != null) {
+            mVdShellReady.run();
+            return;
+        }
+        if (PermShellHolder.bindUserService(this, mVdBindReady)) {
+            mHandler.postDelayed(mVdRootKick, 1200);          // 先给 bind 1.2s(server 活时足够)
+        } else {
+            mHandler.post(mVdRootKick);                       // bind 直接失败 → 立即 root 拉起
+        }
+        mHandler.postDelayed(mVdShellTimeout, 12000);         // 含 KernelSU 授权弹窗窗口
+    }
+
+    /** DEV-VD2(H1): KernelSU root 拉起 Shizuku server。
+     *  ⚠ Shizuku ≥13.6 的 server 主类被 R8 混淆(实测 dex 无 moe.shizuku.server.ShizukuServer,
+     *  自拼 app_process 必 ClassNotFound)——唯一可靠载体=manager 写下的 start.sh(内含混淆后
+     *  正确类名);故尝试序列: ①直接执行 start.sh ②从 start.sh 解析主类+当前 APK 自拼启动
+     *  ③旧版未混淆类名兜底(向下兼容)。授权经 Shizuku 持久化文件自动恢复,server 重启无需重新授权。
+     *  须后台线程调用(命令阻塞秒级)。
+     *  @return "ok" 拉起成功 | "denied" su 被拒(需 KernelSU 授权本应用) | "fail" 无 root/脚本缺失 */
+    private String rootStartShizuku() {
+        String[] sus = new String[]{"su", "/system/bin/su", "/system/xbin/su",
+                "/data/adb/ksu/bin/su"};
+        // ① su 可用性探测(EPERM/EACCES=KernelSU 未授权本应用 → 指引用户授权)
+        int rcRoot = -1, rcDeny = 0;
+        for (int i = 0; i < sus.length; i++) {
+            int rc = execRc(sus[i], "id -u");
+            if (rc == 0) { rcRoot = i; break; }
+            if (rc == 13 || rc == 126) rcDeny++;
+        }
+        if (rcRoot < 0) {
+            android.util.Log.w("GlassService", "DEV-VD2 su 不可用(deny=" + rcDeny + ")");
+            return rcDeny > 0 ? "denied" : "fail";
+        }
+        String su = sus[rcRoot];
+        // ② start.sh 定位(「无线调试启动」/旧版「root 启动」都会写;两个常见位置都看)
+        String script = execCapture(su,
+                "ls /data/data/moe.shizuku.privileged.api/files/start.sh"
+                        + " /data/user/0/moe.shizuku.privileged.api/files/start.sh"
+                        + " /data/local/tmp/start.sh 2>/dev/null | head -1");
+        String main = "moe.shizuku.server.ShizukuServer";     // 旧版未混淆主类(兜底)
+        if (script != null && script.length() > 0) {
+            // ③ 从 start.sh 解析混淆后主类(行形如 CLASSPATH=... app_process ... <pkg>.<Class>)
+            String sh = execCapture(su, "cat " + script);
+            if (sh != null) {
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("app_process[^\\n]*? ([a-z][\\w.]*\\.[A-Z][\\w$]*)\\s*$")
+                        .matcher(sh);
+                if (m.find()) main = m.group(1);
+            }
+        }
+        String apk = execCapture(su, "pm path moe.shizuku.privileged.api 2>/dev/null | head -1");
+        String apkPath = apk != null && apk.startsWith("package:")
+                ? apk.substring(8).trim() : null;
+        // ④ 启动尝试序列(每条后轮询 server 就绪)
+        java.util.ArrayList<String> tries = new java.util.ArrayList<String>();
+        if (script != null && script.length() > 0) {
+            tries.add("nohup sh " + script + " >/dev/null 2>&1 &");
+        }
+        if (apkPath != null) {
+            tries.add("CLASSPATH=" + apkPath + " nohup /system/bin/app_process /system/bin"
+                    + " --nice-name=shizuku_server " + main + " >/dev/null 2>&1 &");
+        }
+        for (int t = 0; t < tries.size(); t++) {
+            String cmd = tries.get(t);
+            int rc = execRc(su, cmd);
+            android.util.Log.i("GlassService", "DEV-VD2 root 拉起尝试#" + t + " rc=" + rc
+                    + ": " + cmd.replaceAll("CLASSPATH=\\S+", "CLASSPATH=<apk>"));
+            for (int k = 0; k < 12; k++) {                    // 300ms × 12 ≈ 3.6s 轮询
+                try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+                if (PermShellHolder.pullBinder(this) && PermShellHolder.ready(this)) {
+                    android.util.Log.i("GlassService", "DEV-VD2 root 拉起 Shizuku 成功");
+                    return "ok";
+                }
+            }
+        }
+        return "fail";
+    }
+
+    /** root 命令执行返回码(异常=-1;13=EPERM/KernelSU 未授权本应用) */
+    private static int execRc(String su, String cmd) {
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{su, "-c", cmd});
+            byte[] buf = new byte[512];
+            java.io.InputStream in = p.getInputStream();
+            while (in.read(buf) > 0) { }
+            in.close();
+            p.waitFor();
+            return p.exitValue();
+        } catch (Throwable t) {
+            if (String.valueOf(t).contains("Permission denied")) return 13;   // EACCES
+            return -1;
+        }
+    }
+
+    /** root 命令一次性捕获 stdout(失败返回 null) */
+    private static String execCapture(String su, String cmd) {
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{su, "-c", cmd});
+            java.io.InputStream in = p.getInputStream();
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            in.close();
+            p.waitFor();
+            return bo.size() > 0 ? bo.toString("UTF-8").trim() : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** DEV-VD: 通道就绪后真正建接管层+会话(原 tryLaunchVd 后半段;顺序反转防空帧闪现) */
+    private void doLaunchVd(String pkg) {
+        if (mVdPres != null || mVd != null) return;
+        Display g = findGlassVd();
+        if (g == null) {
+            vdTip("未检测到眼镜屏 - 已在手机打开", StandbyView.STATUS_WARN);
+            launchAppOnPhone(pkg);
+            return;
+        }
         GlassPresentation p = new GlassPresentation(this, g, mVdSurfaceCb);
         p.setSbsMode(2);                                      // 实测正确 SBS(与镜像/播放同款)
         p.setVideoSize(VdSession.VD_W, VdSession.VD_H);       // 1600×900 1:1 合成(§8.1 分辨率定案)
@@ -852,36 +1066,34 @@ public class GlassService extends Service {
             p.show();
         } catch (Throwable t) {
             android.util.Log.w("GlassService", "VD 接管呈现失败 " + t);
-            return false;                                     // 接管都失败 → 手机兜底
+            vdTip("虚拟屏呈现失败 - 已在手机打开", StandbyView.STATUS_WARN);
+            launchAppOnPhone(pkg);
+            return;
         }
         mVdPres = p;
         mVdPkg = pkg;
         mVd = new VdSession(this, mVdHost, pkg, false);
         mVd.setGlassSurface(p.getSurface());                  // GL 已起则立取;未起由 cb 回喂
-        IShellService sh = PermShellHolder.user();
-        if (sh != null) {
-            if (!mVd.begin(sh)) { }                           // false: 会话已自毁并回调 vdTeardown
-        } else if (!PermShellHolder.bindUserService(this, mVdBindReady)) {
-            vdTeardown("create_fail");                        // Shizuku 不可用 → 优雅降级(§8.5)
-        } else {
-            vdTip("正在准备应用上镜 ...", StandbyView.STATUS_GUIDE);
-            mHandler.postDelayed(mVdBindTimeout, 3000);       // 通道一直没就绪 → 兜底
-        }
-        android.util.Log.i("GlassService", "DEV-VD 上镜链路发起: " + pkg);
-        return true;
+        if (!mVd.begin(PermShellHolder.user())) { }           // false: 会话已自毁并回调 vdTeardown
+        else vdTip("正在启动 " + pkg + " ...", StandbyView.STATUS_GUIDE);
+        android.util.Log.i("GlassService", "DEV-VD2 VD 会话建立: " + pkg);
     }
 
     /** DEV-VD 自检(vdtest): 无应用上镜——VdSession 注测试卡自证 ①建屏→②收帧→④合成全链。
-     *  dumpsys display 可见新虚拟屏;Home 短按退出。无眼镜时降级为纯建屏探针(交付门槛 2)。 */
+     *  dumpsys display 可见新虚拟屏;Home 短按退出。无眼镜时降级为纯建屏探针(交付门槛 2)。
+     *  DEV-VD2: 走 ensureShellChannel(root 自动拉起),接管层等通道就绪才展。 */
     private void vdSelfTest() {
-        if (mVdPres != null) { toast("上镜会话已在进行"); return; }
-        Display g = findGlass();
-        if (g == null) { vdProbeNoGlass(); return; }
-        IShellService sh = PermShellHolder.user();
-        if (sh == null && !PermShellHolder.bindUserService(this, mVdBindReady)) {
-            toast("Shizuku 未连接,自检不可用");
-            return;
-        }
+        if (mVdPres != null || mVd != null) { toast("上镜会话已在进行"); return; }
+        mVdPkg = findGlassVd() != null ? "(vdtest)" : "(vdprobe)";
+        mVdPendingTest = true;
+        mVdRootKickFired = false;
+        vdTip("自检准备中(Shizuku 未运行将 root 拉起) ...", StandbyView.STATUS_GUIDE);
+        toast("自检发起: 眼镜应显示测试卡,Home 短按退出");
+        ensureShellChannel();
+    }
+
+    /** DEV-VD2: 通道就绪后的自检(有眼镜: 测试卡全链) */
+    private void vdTestGo(Display g) {
         GlassPresentation p = new GlassPresentation(this, g, mVdSurfaceCb);
         p.setSbsMode(2);
         p.setVideoSize(VdSession.VD_W, VdSession.VD_H);
@@ -895,34 +1107,18 @@ public class GlassService extends Service {
         mVdPkg = "(vdtest)";
         mVd = new VdSession(this, mVdHost, mVdPkg, true);
         mVd.setGlassSurface(p.getSurface());
-        if (sh != null) {
-            if (mVd.begin(sh)) toast("VD 自检开始: 眼镜应显示测试卡,Home 短按退出");
-            else toast("VD 创建失败(见 logcat VdSession)");
-        } else {
-            toast("Shizuku 就绪后自动开始自检");
-        }
+        if (!mVd.begin(PermShellHolder.user())) toast("VD 创建失败(见 logcat VdSession)");
     }
 
-    /** DEV-VD: 无眼镜探针——同一 begin 链路建受信 VD(不挂呈现),2s 后自动毁屏。
-     *  验证: Shizuku 通道 + 修正版 createTrustedDisplay flags + dumpsys 显示 GlassDesk。 */
-    private void vdProbeNoGlass() {
-        IShellService sh = PermShellHolder.user();
-        if (sh == null && !PermShellHolder.bindUserService(this, mVdBindReady)) {
-            toast("Shizuku 未连接,探针不可用");
-            return;
-        }
-        if (sh == null) {
-            toast("Shizuku 就绪中,稍后再发一次 vdtest");
-            return;
-        }
-        toast("无眼镜: 建屏探针 2s(dumpsys display 可见 GlassDesk)");
+    /** DEV-VD2: 通道就绪后的无眼镜探针(同一 begin 链路建受信 VD,不挂呈现,4s 后自动毁屏) */
+    private void vdProbeGo() {
         mVdPkg = "(vdprobe)";
         mVd = new VdSession(this, mVdProbeHost, mVdPkg, true);
-        if (mVd.begin(sh)) {
-            android.util.Log.i("GlassService", "vdprobe: begin 已发,2s 后回收");
+        if (mVd.begin(PermShellHolder.user())) {
+            android.util.Log.i("GlassService", "vdprobe: begin 已发,4s 后回收");
             mHandler.postDelayed(new Runnable() { @Override public void run() {
                 if (mVd != null) destroyVdQuiet();
-            }}, 2000);
+            }}, 4000);
         } else {
             toast("建屏失败(见 logcat VdSession)");
         }
@@ -934,9 +1130,10 @@ public class GlassService extends Service {
         else if (mVdPres != null) vdTeardown("user_exit");
     }
 
-    /** DEV-VD: 会话结束统一出口——撤接管层+按因处置(§8.5 全路径回退,不留黑屏) */
+    /** DEV-VD: 会话结束统一出口——撤接管层+按因处置(§8.5 全路径回退,不留黑屏;DEV-VD2 全可见) */
     private void vdTeardown(String reason) {
-        mHandler.removeCallbacks(mVdBindTimeout);
+        mHandler.removeCallbacks(mVdShellTimeout);
+        mHandler.removeCallbacks(mVdRootKick);
         if (mVd != null) {
             VdSession v = mVd;
             mVd = null;
@@ -951,7 +1148,7 @@ public class GlassService extends Service {
             vdTip("该应用不支持眼镜屏 - 已在手机打开", StandbyView.STATUS_WARN);
             phone = true;
         } else if ("create_fail".equals(reason)) {
-            vdTip("Shizuku 未连接 - 已在手机打开", StandbyView.STATUS_WARN);
+            vdTip("虚拟屏创建失败 - 已在手机打开", StandbyView.STATUS_WARN);
             phone = true;
         } else if ("app_gone".equals(reason)) {
             vdTip("应用已退出 - 已回桌面", StandbyView.STATUS_STATE);
@@ -1173,6 +1370,10 @@ public class GlassService extends Service {
             else if ("vdtest".equals(cmd)) {      // DEV-VD: 无应用上镜自检(测试卡,dumpsys display 验屏)
                 vdSelfTest();
             }
+            else if ("vdstop".equals(cmd)) {      // DEV-VD2: 强制回收(broadcast VD_STOP;免 UI 收尾)
+                if (mVdPres != null || mVd != null) destroyVdQuiet();
+                toast("上镜会话已回收");
+            }
             else if ("phoneconfirm".equals(cmd)) {                     // C2: 手机音量键/轻点=确认
                 if (VrController.POINTER_SRC == 2) {
                     if (mDeskScene != null) mDeskScene.onButton(0, true);   // 桌面=射线确认
@@ -1233,6 +1434,29 @@ public class GlassService extends Service {
             String u = nm.toUpperCase();
             if (u.contains("HUAWEI") || u.contains("AV03") || u.contains("CV10")) return d;
         }
+        return null;
+    }
+
+    /** DEV-VD2: VD 链路专用眼镜查找——findGlass(名字表,2D 桌面主链,不动)失配时的兜底:
+     *  眼镜经 DP 转接可能被枚举为「HDMI 屏幕」等名字(实测本机 RTK 转接即如此),名字表
+     *  失配会导致 VD/桌面全链静默失效(07:15 实测症状同源)。兜底=首个 ON 态外接物理屏
+     *  判据与 dumpsys 实测一致;Display.getType 在精简 jar 缺失故不用。命中打日志供核对。 */
+    private Display findGlassVd() {
+        Display d = findGlass();
+        if (d != null) return d;
+        try {
+            Display[] ds = mDm.getDisplays();
+            for (int i = 0; i < ds.length; i++) {
+                Display x = ds[i];
+                if (x.getDisplayId() == Display.DEFAULT_DISPLAY) continue;
+                if (x.getState() != Display.STATE_ON) continue;
+                String nm = x.getName();
+                if (nm != null && nm.contains("内置")) continue;   // 折叠内/外屏(内置)
+                android.util.Log.w("GlassService", "findGlassVd: 名字表失配,外接屏兜底 disp="
+                        + x.getDisplayId() + " name=" + nm);
+                return x;
+            }
+        } catch (Throwable ignored) { }
         return null;
     }
 

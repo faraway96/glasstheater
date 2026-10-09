@@ -158,8 +158,7 @@ public class GlassPlayActivity extends Activity {
         mIndex = getIntent().getIntExtra("index", 0);
         if (mPaths == null || mPaths.length == 0) { finish(); return; }
 
-        GlassService.sPlaying = true;
-        GlassService.start(this);
+        GlassService.notifyTheater(this, true);   // ARCH-1②: 接管置位走 cmd(不再 import 静态字段)
         setContentView(R.layout.activity_glass_play);
         Window w = getWindow();
         w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -624,7 +623,7 @@ public class GlassPlayActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        GlassService.sPlaying = false;
+        GlassService.notifyTheater(this, false);   // ARCH-1②: 接管解除走 cmd
         mFinished = true;
         stopImu();
         VrController.stop();

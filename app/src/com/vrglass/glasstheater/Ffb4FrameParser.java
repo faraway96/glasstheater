@@ -259,7 +259,7 @@ public final class Ffb4FrameParser {
     /** 躯干跟随软回正: 参考角按角速度分档缓移(仅指向模式; 触摸拖动不受影响)。
      *  自 VrController.torsoFollow 原样搬运, 旋钮仍读 VrController 静态口。 */
     private static void torsoFollow(ParserState st, long nowMs) {
-        if (!VrController.TORSO_FOLLOW || !st.mTiltInit || VrController.POINTER_SRC != 0) return;
+        if (!VrController.TORSO_FOLLOW || !st.mTiltInit || VrController.getPointerSrc() != 0) return;
         float dtS = (nowMs - st.mPrevTs) * 1e-3f;
         if (dtS <= 0.001f || dtS > 0.5f) return;
         float dP = st.mTiltPitch - st.mTiltPitchPrev;

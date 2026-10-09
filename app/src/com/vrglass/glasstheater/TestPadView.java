@@ -228,7 +228,7 @@ public class TestPadView extends View {
         drawBigBtn(c, mCalib, mPtrInCalib, now < mFlashUntil[0],
                 "📐 校准", 0xFF2A1030, 0xFF4A2050, 0xFF5A2A6A, 0xFFFF9DE0);
         drawBigBtn(c, mSrc, mPtrInSrc, false,
-                VrController.POINTER_SRC == 1 ? "指针:触摸" : "指针:指向",
+                VrController.getPointerSrc() == 1 ? "指针:触摸" : "指针:指向",
                 0xFF10202A, 0xFF1A3444, 0xFF3A5A7A, 0xFF9DB8FF);
         drawBigBtn(c, mExit, mPtrInExit, now < mFlashUntil[5],
                 "退出测试", 0xFF0A2015, 0xFF0E3320, 0xFF2A6A45, 0xFF40FF70);

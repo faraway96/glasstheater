@@ -464,7 +464,7 @@ public class DeskScene {
                 return drawSideBitmap("媒体库", rows);
             }
             case G_SETTINGS: {
-                int src = VrController.POINTER_SRC;
+                int src = VrController.getPointerSrc();   // ARCH-1②: 读走 getter
                 String name = src == 1 ? "触摸板拖动"
                         : (src == 0 ? "倾斜+磁偏航" : "手机陀螺仪");
                 return drawSideBitmap("控制",

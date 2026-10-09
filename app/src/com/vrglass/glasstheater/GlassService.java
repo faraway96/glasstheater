@@ -32,7 +32,11 @@ import java.util.Locale;
 
 /** 眼镜常驻服务: 插入即接管显示待机页(正确 SBS 几何), 拔线即退出 */
 public class GlassService extends Service {
-    public static volatile boolean sPlaying = false;  // 播放器接管期间为 true
+    /* ARCH-1②(VER-02 §2.2 方案1/B1): 巨幕/镜像会话接管标志由 public static sPlaying
+     * 收敛为实例字段 mTheaterActive(声明在 mGlassSeen 邻位)——写方(GlassPlayActivity/
+     * MirrorActivity)改发 cmd theaterEnter/theaterExit,不再 import 本类静态字段;
+     * reconcile/handoff/复屏/hideIdle 四读点只换来源、判定式零改动。进程被杀即复位
+     * 的粘性语义不变(static 与实例字段同随进程重建归零)。 */
     private static final String CH = "glass";
     /** DEV-DESK2D(F9): heads-up 临时高优先级通道(投屏请求提醒;不常驻,DES-04 §6.2) */
     private static final String CH_HI = "glass_hi";
@@ -47,6 +51,9 @@ public class GlassService extends Service {
     /** DEV-POLISH(任务2): 眼镜在场边沿检测(本服务会话内是否已发现过眼镜屏)。
      *  实例字段随服务会话重建——拔线 stopSelf → 重插新实例=false,天然标记「新插入会话」。 */
     private boolean mGlassSeen = false;
+    /** ARCH-1②: 巨幕/镜像会话接管标志(原 public static sPlaying,收编为实例态;
+     *  写入口唯一=cmd theaterEnter/theaterExit,静态包装见 notifyTheater())。 */
+    private volatile boolean mTheaterActive = false;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat mFmt = new SimpleDateFormat("HH:mm:ss", Locale.CHINA);
     private final SimpleDateFormat mDateFmt =                      // DEV-DESK2D: 氛围层日期行(DES-04 §4.1 #4)
@@ -71,7 +78,7 @@ public class GlassService extends Service {
                 }
                 mGlassSeen = glass != null;   // DEV-POLISH: 在场边沿检测(缺席→在场=新插入会话)
                 // FIX-01③: 软关闭(设备页「关闭眼镜画面」)期间我方不上屏,屏回系统态自然休眠
-                boolean wantIdle = glass != null && !sPlaying && !ModePrefs.screenOff(GlassService.this);
+                boolean wantIdle = glass != null && !mTheaterActive && !ModePrefs.screenOff(GlassService.this);
                 boolean haveIdle = mIdle != null;
                 if (wantIdle && !haveIdle) {
                     android.util.Log.i("GlassService", "reconcile: 显示待机页 disp=" + mGlassId);
@@ -308,7 +315,7 @@ public class GlassService extends Service {
             handleButton(bit, down);
         }
         @Override public void onPose(float[] q) {
-            if (mDeskScene != null && VrController.POINTER_SRC != 2) {
+            if (mDeskScene != null && VrController.getPointerSrc() != 2) {
                 mDeskScene.onHandlePose(q);   // 源=2 时射线由手机陀螺仪驱动(mGazeSink)
             }
             handlePose(q);
@@ -324,6 +331,12 @@ public class GlassService extends Service {
             }
             updateStandbyInfo();
         }
+    };
+
+    /** ARCH-1②: 控制源切换宿主回调(单监听,onCreate 注册)——启停手机陀螺仪源的
+     *  唯一副作用点(原 togglePointerSrc/onPointerSrcCycle/SettingsUi 钩子 3 处散调收拢)。 */
+    private final VrController.SrcListener mSrcListener = new VrController.SrcListener() {
+        @Override public void onPointerSrcChanged(int src) { syncPhoneGaze(); }
     };
 
     /** 双击触摸板=回正(两次下降沿 <300ms;docs/07 §4.6) */
@@ -345,13 +358,13 @@ public class GlassService extends Service {
     /** 手机源数据:桌面射线(源=2 时替换手柄射线) + 2D 指针投影(与手柄同一出口) */
     private final PhoneGazeSource.Sink mGazeSink = new PhoneGazeSource.Sink() {
         @Override public void onGaze(float[] qDelta, float yawDeg, float pitchDeg) {
-            if (mDeskScene != null && VrController.POINTER_SRC == 2) {
+            if (mDeskScene != null && VrController.getPointerSrc() == 2) {
                 mDeskScene.onHandlePose(qDelta);   // 射线方向改由手机驱动
             }
             long now = android.os.SystemClock.uptimeMillis();
             mGazeYaw = mEuroGX.filter(yawDeg, now);
             mGazePitch = mEuroGY.filter(pitchDeg, now);
-            if (VrController.POINTER_SRC != 2 || mIdle == null) return;
+            if (VrController.getPointerSrc() != 2 || mIdle == null) return;
             if (now - mLastGazeMs < 16) return;    // ~60Hz
             mLastGazeMs = now;
             mPtrX = clampf(S / 2f + mGazeYaw * PTR_K, 120, S - 120);
@@ -360,9 +373,10 @@ public class GlassService extends Service {
         }
     };
 
-    /** 手机源开关对齐:在屏 && POINTER_SRC==2 → 启动, 否则停(手动切换, 不做自动降级) */
+    /** 手机源开关对齐:在屏 && 控制源==2 → 启动, 否则停(手动切换, 不做自动降级)。
+     *  ARCH-1②: 切源副作用唯一触发点=VrController.SrcListener 回调(原 3 处散调收拢)。 */
     private void syncPhoneGaze() {
-        boolean want = mIdle != null && VrController.POINTER_SRC == 2;
+        boolean want = mIdle != null && VrController.getPointerSrc() == 2;
         if (want && mPhoneGaze == null) {
             mPhoneGaze = new PhoneGazeSource();
             mPhoneGaze.start(this, mGazeSink);
@@ -378,19 +392,25 @@ public class GlassService extends Service {
     public static void notifyPhoneConfirm(Context c) { sendCmd(c, "phoneconfirm"); }
     public static void notifyPhoneRecenter(Context c) { sendCmd(c, "phonerecenter"); }
 
-    /** One-tap: desk mode + show now (glasses must be plugged) */
+    /** One-tap: desk mode + show now (glasses must be plugged)
+     *  ARCH-1②: 直写 sDeskMode 收编为 cmd desk3d(既有分支内 sDeskMode=true 原样);
+     *  start+cmd 合并为单条 startForegroundService 意图,主线程一跳即达。 */
     public static void enable3dDesk(Context c) {
-        sDeskMode = true;
-        start(c);
         sendCmd(c, "desk3d");
     }
 
     /** DEV-V1UX(P0-3/C4 接线): 桌面 cmd 分支「desk2d」已存在(onStartCommand 内 sDeskMode=false;
-     *  hideIdle), 此处只补对称静态包装, 复用既有 2D 路径 —— 不动 showIdle 逻辑。 */
+     *  hideIdle), 此处只补对称静态包装, 复用既有 2D 路径 —— 不动 showIdle 逻辑。
+     *  ARCH-1②: 直写 sDeskMode 收编为 cmd desk2d,同 enable3dDesk 单意图化。 */
     public static void disable3dDesk(Context c) {
-        sDeskMode = false;
-        start(c);
         sendCmd(c, "desk2d");
+    }
+
+    /** ARCH-1②(VER-02 §2.2 方案1): 巨幕/镜像会话接管标志写入口——写方不再 import
+     *  静态字段,经 cmd theaterEnter/theaterExit 置实例态 mTheaterActive;将来串流会话
+     *  第三态在此状态机上长。cmd 意图即前台服务启动(同原 start(this) 语义)。 */
+    public static void notifyTheater(Context c, boolean enter) {
+        sendCmd(c, enter ? "theaterEnter" : "theaterExit");
     }
 
     /** FIX-01③: 设备页「眼镜画面」软开关(cmd 总线;on=true 点亮/false 关闭)。
@@ -550,12 +570,12 @@ public class GlassService extends Service {
     private void pushPose() {
         if (mIdle == null) return;
         // 双模式合成:触摸源+接触中 → 触点瞬移;抬手停在原地;指向源 → 3DoF 投影
-        if (VrController.POINTER_SRC == 1 && mTouchOn) {
+        if (VrController.getPointerSrc() == 1 && mTouchOn) {
             mPtrX = clampf(mTouchX / 255f * S, 120, S - 120);
             mPtrY = clampf(mTouchY / 255f * S, 120, S - 120);
-        } else if (VrController.POINTER_SRC == 0 || !mTouchOn) {
-            if (VrController.POINTER_SRC == 0) { mPtrX = mPtrFx; mPtrY = mPtrFy; }
-            // POINTER_SRC==1 且未接触:保持原地(不回落、不淡出)
+        } else if (VrController.getPointerSrc() == 0 || !mTouchOn) {
+            if (VrController.getPointerSrc() == 0) { mPtrX = mPtrFx; mPtrY = mPtrFy; }
+            // 源==1 且未接触:保持原地(不回落、不淡出)
         }
         boolean pressing = mTouchOn || mPressed[0];   // 触摸接触或扳机按下 → 光标按下态
         if (mTestMode && mTestPad != null) {
@@ -673,11 +693,11 @@ public class GlassService extends Service {
         }
     }
 
-    /** 指针源切换(测试页):0/1 循环;C2 手机源(2)从桌面设置/ControllerTest 切 */
+    /** 指针源切换(测试页):0/1 循环;C2 手机源(2)从桌面设置/ControllerTest 切。
+     *  ARCH-1②: 走 setter(启停手机源经 SrcListener 在 setter 内完成),此处只留 toast+重投影。 */
     private void togglePointerSrc() {
-        VrController.POINTER_SRC = VrController.POINTER_SRC == 1 ? 0 : 1;
-        toast("指针源 → " + (VrController.POINTER_SRC == 1 ? "触摸板" : "3DoF 指向"));
-        syncPhoneGaze();
+        VrController.setPointerSrc(VrController.getPointerSrc() == 1 ? 0 : 1);
+        toast("指针源 → " + (VrController.getPointerSrc() == 1 ? "触摸板" : "3DoF 指向"));
         pushPose();
     }
 
@@ -930,7 +950,8 @@ public class GlassService extends Service {
     }
 
     /** DEV-DESK2D: 眼镜端起播(onLaunchTheater 同款 startActivity 模式,§1.2 修正表落点;
-     *  GlassPlayActivity 自置 sPlaying=true → reconcile 收桌面,协议零改动) */
+     *  GlassPlayActivity 发 theaterEnter → mTheaterActive=true → reconcile 收桌面
+     *  (ARCH-1②: 协议改 cmd 总线,时序单跳差异见报告§2①) */
     private void launchPlay(String[] paths, String[] titles, int index) {
         try {
             Intent it = new Intent(this, GlassPlayActivity.class);
@@ -1256,7 +1277,7 @@ public class GlassService extends Service {
             hideIdle();   // reconcile 下一秒重建 2D 待机页(既有路径)
             toast("已切回 2D 待机(标准模式)");
         } else {
-            enable3dDesk(this);   // 内部 sDeskMode=true + cmd desk3d → 4s 稳定窗
+            enable3dDesk(this);   // ARCH-1②: cmd desk3d → 服务端 sDeskMode=true → 4s 稳定窗
             toast("进入 VR 桌面:4s 稳定窗后上屏");
         }
     }
@@ -1290,6 +1311,7 @@ public class GlassService extends Service {
         else
             startForeground(1, n);
         registerReceiver(mDetach, new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED));
+        VrController.setSrcListener(mSrcListener);   // ARCH-1②: 切源副作用单监听注册
         mHandler.post(mReconcile);
         sUp = true;   // DEV-V1UX(P0-2): 状态卡只读查询用(VER-02: 私有, 经 isServiceUp() 只读)
     }
@@ -1326,6 +1348,12 @@ public class GlassService extends Service {
                 DESK_ROLL = (DESK_ROLL + 90) % 360;
                 toast("桌面滚转 → " + DESK_ROLL + "°");
             }   // reconcile 下一秒重建
+            else if ("theaterEnter".equals(cmd)) {   // ARCH-1②: 巨幕/镜像接管置位(原 sPlaying=true 直写)
+                mTheaterActive = true;
+            }
+            else if ("theaterExit".equals(cmd)) {    // ARCH-1②: 接管解除(原 sPlaying=false 直写)
+                mTheaterActive = false;
+            }
             else if ("desk2d".equals(cmd)) { sDeskMode = false; hideIdle(); }
             else if ("screenoff".equals(cmd)) {   // FIX-01③: 设备页「关闭眼镜画面」(软关闭)
                 softCloseScreen();   // DEV-DESK2D: 同一实现被桌面 R_OFF 复用(勿两处漂移)
@@ -1336,7 +1364,7 @@ public class GlassService extends Service {
                 android.util.Log.i("GlassService", "眼镜画面: 重新点亮 mode="
                         + (sDeskMode ? "VR(3D 桌面)" : "2D 待机"));
                 Display g = findGlass();
-                if (g != null && !sPlaying && mIdle == null) showIdle(g);   // 立即恢复,不等 reconcile 一秒
+                if (g != null && !mTheaterActive && mIdle == null) showIdle(g);   // 立即恢复,不等 reconcile 一秒
             }
             else if ("deskdiag".equals(cmd)) {    // FIX-01④: 指针链路一次性诊断 dump
                 dumpDeskDiag();
@@ -1352,7 +1380,7 @@ public class GlassService extends Service {
                 vdAppCheck();
             }
             else if ("phoneconfirm".equals(cmd)) {                     // C2: 手机音量键/轻点=确认
-                if (VrController.POINTER_SRC == 2) {
+                if (VrController.getPointerSrc() == 2) {
                     if (mDeskScene != null) mDeskScene.onButton(0, true);   // 桌面=射线确认
                     else handlePrimaryDown();                                // 待机页=命中测试
                 }
@@ -1458,14 +1486,14 @@ public class GlassService extends Service {
                         + " poseCb=" + mPoseN + " touchOn=" + mTouchOn
                         + "(" + mTouchX + "," + mTouchY + ")"
                         + "  [bleRaw 增 poseCb 不增=姿态解析/回调断;两者都不增=BLE/Binder 断]",
-                "deskdiag ③pointer_src=" + VrController.POINTER_SRC
+                "deskdiag ③pointer_src=" + VrController.getPointerSrc()
                         + " (0=倾斜+磁偏航 1=触摸板 2=手机陀螺仪)"
                         + " ptr=(" + (int) mPtrX + "," + (int) mPtrY + ")"
                         + " invert=" + PTR_INVERT_X + "/" + PTR_INVERT_Y + " K=" + PTR_K,
                 "deskdiag ④IMU " + imu + " " + ImuReader.knobState()   // DEV-KNOB: 旋钮态随 dump 一并可见
                         + " 外推推送=" + (st != null ? st.preds : 0),
                 "deskdiag 环境 scene=" + (mDeskScene != null) + " idle=" + (mIdle != null)
-                        + " deskPres=" + (mDeskPres != null) + " playing=" + sPlaying
+                        + " deskPres=" + (mDeskPres != null) + " playing=" + mTheaterActive
                         + " deskMode=" + sDeskMode + " screenOff=" + ModePrefs.screenOff(this)
         };
         for (int i = 0; i < lines.length; i++) {
@@ -1543,7 +1571,7 @@ public class GlassService extends Service {
         mHandler.postDelayed(new Runnable() { @Override public void run() {
             mDeskSettlePosted = false;
             Display g = findGlass();
-            if (g != null && !sPlaying && sDeskMode && mDeskPres == null
+            if (g != null && !mTheaterActive && sDeskMode && mDeskPres == null
                     && (mIdle == null || !(mIdle instanceof GlassPresentation))) {
                 try {
                     showDesk(g);
@@ -1634,7 +1662,7 @@ public class GlassService extends Service {
                                     it.putExtra("paths", paths);
                                     it.putExtra("titles", titles);
                                     it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                    startActivity(it);   // sPlaying 置位 → reconcile 收桌面
+                                    startActivity(it);   // 播放页 theaterEnter 置位 → reconcile 收桌面
                                 } catch (Throwable t) {
                                     android.util.Log.w("GlassService", "桌面进巨幕失败 " + t);
                                 }
@@ -1644,11 +1672,11 @@ public class GlassService extends Service {
                                 if (p != null) mDeskMedia.playPath(p);
                             }
                             @Override public void onPointerSrcCycle() {
-                                VrController.POINTER_SRC =
-                                        (VrController.POINTER_SRC + 1) % 3;   // 0/1/2(C2 手机源)
-                                toast("指针源 → " + (VrController.POINTER_SRC == 1 ? "触摸板拖动"
-                                        : (VrController.POINTER_SRC == 0 ? "倾斜+磁偏航" : "手机陀螺仪")));
-                                syncPhoneGaze();   // 源=2 → 启手机陀螺仪, 其他 → 停
+                                // ARCH-1②: setter 唯一写口(启停手机源经 SrcListener 在 setter 内完成)
+                                VrController.setPointerSrc(
+                                        (VrController.getPointerSrc() + 1) % 3);   // 0/1/2(C2 手机源)
+                                toast("指针源 → " + (VrController.getPointerSrc() == 1 ? "触摸板拖动"
+                                        : (VrController.getPointerSrc() == 0 ? "倾斜+磁偏航" : "手机陀螺仪")));
                                 if (mDeskScene != null) mDeskScene.invalidateSettings();
                             }
                             @Override public void onPhoneRecenter() {   // C2: 面板按钮回正记参考
@@ -1748,7 +1776,7 @@ public class GlassService extends Service {
                         return mIdle != null ? mIdle.getWindow() : null;
                     }
                     @Override public void onPointerSrc(int idx) {
-                        syncPhoneGaze();
+                        // ARCH-1②: 写与手机源启停已收进 setPointerSrc/SrcListener;此处只刷桌面面板
                         if (mDeskScene != null) mDeskScene.invalidateSettings();
                     }
                     @Override public void onRecenterAll() {
@@ -1863,8 +1891,8 @@ public class GlassService extends Service {
             }
             if (mVrOwned) {
                 mVrOwned = false;
-                // 播放页接管期间(sPlaying)连接归播放页管,不停
-                if (!sPlaying) VrController.stop();
+                // 播放页接管期间(mTheaterActive)连接归播放页管,不停
+                if (!mTheaterActive) VrController.stop();
             }
         }
     }

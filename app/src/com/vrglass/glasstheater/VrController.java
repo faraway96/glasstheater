@@ -56,8 +56,44 @@ public class VrController {
         void onTouch(int x, int y, boolean contact);  // 触摸板触点 0..255
     }
 
-    /** 指针来源:0=3DoF 指向投影(默认,指哪打哪),1=触摸板拖动(测试页可切) */
-    public static volatile int POINTER_SRC = 0;
+    /** 指针来源:0=3DoF 指向投影(默认,指哪打哪),1=触摸板拖动(测试页可切),2=手机陀螺仪(C2)。
+     *  ARCH-1②(VER-02 §2.2 方案2 / DES-05 §7.1): 字段私有化,写点唯一=setPointerSrc——
+     *  切源副作用(启停 PhoneGazeSource)经 SrcListener 单监听回调宿主,VrController 不反依赖上层;
+     *  新增源(V3 预留 3)不再扩散写点。读一律 getPointerSrc()。 */
+    private static volatile int mPointerSrc = 0;
+
+    /** 控制源切换宿主回调(单监听):GlassService 注册,启停手机陀螺仪源 */
+    public interface SrcListener { void onPointerSrcChanged(int src); }
+
+    private static volatile SrcListener sSrcListener;
+
+    /** 注册切源宿主回调(单监听,后注册覆盖;null=注销) */
+    public static void setSrcListener(SrcListener l) { sSrcListener = l; }
+
+    /** 控制源只读出口(帧解析/GL/投影/诊断路径) */
+    public static int getPointerSrc() { return mPointerSrc; }
+
+    /** 控制源唯一写入口(0..3,越界拒收)。与旧值同值时不发回调(宿主 syncPhoneGaze 幂等,
+     *  跳过=可观察行为零差异)。写后落盘留痕见 ConfigStore(V3 接入)。 */
+    public static void setPointerSrc(int src) { setPointerSrc(src, true); }
+
+    /** 诊断页静默变体(不回调宿主):手机端 ControllerTestActivity 历史上切源不触发手机源
+     *  启停(无 syncPhoneGaze 调用,VER-02 §2.2 L3 实测 3 处副作用散布之外的例外),
+     *  行为保持=保留该差异;写点仍唯一收口在本类。 */
+    public static void setPointerSrcQuiet(int src) { setPointerSrc(src, false); }
+
+    private static void setPointerSrc(int src, boolean notify) {
+        if (src < 0 || src > 3) return;
+        int old = mPointerSrc;
+        mPointerSrc = src;
+        if (src == old) return;
+        if (notify) {
+            SrcListener l = sSrcListener;
+            if (l != null) {
+                try { l.onPointerSrcChanged(src); } catch (Throwable ignored) { }
+            }
+        }
+    }
 
     /** (遗留旋钮)倾斜解无积分源,预测无作用;字段保留兼容测试页按钮 */
     public static volatile int PREDICT_MS = 0;

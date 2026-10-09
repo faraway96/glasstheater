@@ -669,7 +669,7 @@ public class MainActivity extends Activity {
     public boolean dispatchKeyEvent(android.view.KeyEvent e) {
         // POINTER_SRC=2 时音量键作为「确认」消费(前台拦截;后台手机在口袋时此路不通,
         // 触屏轻点是兜底确认 —— docs/00 §2 双确认通道)
-        if (VrController.POINTER_SRC == 2 && e.getAction() == android.view.KeyEvent.ACTION_DOWN
+        if (VrController.getPointerSrc() == 2 && e.getAction() == android.view.KeyEvent.ACTION_DOWN
                 && (e.getKeyCode() == android.view.KeyEvent.KEYCODE_VOLUME_DOWN
                 || e.getKeyCode() == android.view.KeyEvent.KEYCODE_VOLUME_UP)) {
             GlassService.notifyPhoneConfirm(this);
@@ -683,7 +683,7 @@ public class MainActivity extends Activity {
         // 双指同时按下 = 手机源回正记参考
         if (e.getActionMasked() == android.view.MotionEvent.ACTION_POINTER_DOWN
                 && e.getPointerCount() >= 2
-                && VrController.POINTER_SRC == 2) {
+                && VrController.getPointerSrc() == 2) {
             GlassService.notifyPhoneRecenter(this);
         }
         return super.dispatchTouchEvent(e);

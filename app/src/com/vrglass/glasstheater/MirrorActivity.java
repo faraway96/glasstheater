@@ -40,8 +40,7 @@ public class MirrorActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_mirror);
-        GlassService.sPlaying = true;
-        GlassService.start(this);
+        GlassService.notifyTheater(this, true);   // ARCH-1②: 接管置位走 cmd(不再 import 静态字段)
         mDm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
         mPm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         mStatus = (TextView) findViewById(R.id.mir_status);
@@ -168,7 +167,7 @@ public class MirrorActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        GlassService.sPlaying = false;
+        GlassService.notifyTheater(this, false);   // ARCH-1②: 接管解除走 cmd
         if (mVd != null) { try { mVd.release(); } catch (Exception ignored) { } mVd = null; }
         if (mProjection != null) { try { mProjection.stop(); } catch (Exception ignored) { } mProjection = null; }
         if (mPres != null) { try { mPres.dismiss(); } catch (Exception ignored) { } mPres = null; }

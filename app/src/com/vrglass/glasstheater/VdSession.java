@@ -413,7 +413,7 @@ final class VdSession {
 
     /** 接触拖动: 150ms 节流步进 swipe(§8.3;exec 每次 fork 30-80ms 防打环) */
     void onPadMove() {
-        if (VrController.POINTER_SRC != 1 || !mCurOn) return;   // 触点不动指针的源不拖
+        if (VrController.getPointerSrc() != 1 || !mCurOn) return;   // 触点不动指针的源不拖
         long now = SystemClock.uptimeMillis();
         if (now - mDragMs < DRAG_THROTTLE_MS) return;
         mDragMs = now;
@@ -430,7 +430,7 @@ final class VdSession {
 
     /** 抬手快滑: 接触位移>300px → swipe X Y X±600 Y 200(App 内滚动/翻页) */
     void onPadLift(float dispPx, float dxPx) {
-        if (VrController.POINTER_SRC != 1 || !mCurOn || dispPx <= 300f) return;
+        if (VrController.getPointerSrc() != 1 || !mCurOn || dispPx <= 300f) return;
         final int x1 = clamp(Math.round(mCurX), 0, VD_W);
         final int y1 = clamp(Math.round(mCurY), 0, VD_H);
         final int x2 = clamp(x1 + (dxPx < 0 ? -600 : 600), 0, VD_W);

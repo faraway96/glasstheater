@@ -27,7 +27,8 @@ public final class SettingsUi {
     public interface Hooks {
         /** 亮度滑条目标窗口(桌面 GL Presentation 窗口 / 预览 Activity 窗口);null=隐藏亮度条 */
         Window brightnessWindow();
-        /** 控制源三键(倾斜0/触摸板1/手机陀螺仪2);宿主自管 POINTER_SRC 与手机源生命周期 */
+        /** 控制源三键(倾斜0/触摸板1/手机陀螺仪2);ARCH-1②: 写走 VrController.setPointerSrc
+         * (启停手机源经 SrcListener 在 setter 内完成),宿主只需刷新自有 UI */
         void onPointerSrc(int idx);
         /** 「回正(全源)」按钮 */
         void onRecenterAll();
@@ -123,7 +124,7 @@ public final class SettingsUi {
             b.setText(srcNames[i]);
             b.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    VrController.POINTER_SRC = idx;
+                    VrController.setPointerSrc(idx);   // ARCH-1②: setter 唯一写口
                     h.onPointerSrc(idx);
                     h.toast("指针源 → " + (idx == 1 ? "触摸板拖动"
                             : (idx == 0 ? "倾斜+磁偏航" : "手机陀螺仪")));

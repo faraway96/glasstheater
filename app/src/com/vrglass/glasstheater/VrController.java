@@ -13,7 +13,6 @@ import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanResult;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -87,6 +86,7 @@ public class VrController {
         int old = mPointerSrc;
         mPointerSrc = src;
         if (src == old) return;
+        ConfigStore.journalPointerSrc(src);   // ARCH-1③: 落盘留痕(只写不回读,重启归零语义不变)
         if (notify) {
             SrcListener l = sSrcListener;
             if (l != null) {
@@ -95,8 +95,8 @@ public class VrController {
         }
     }
 
-    /** (遗留旋钮)倾斜解无积分源,预测无作用;字段保留兼容测试页按钮 */
-    public static volatile int PREDICT_MS = 0;
+    /* (ARCH-1③ 死旋钮清理)PREDICT_MS 已删:倾斜解无积分源,预测无作用且全仓无算法
+     *  消费者(仅测试页自写自显,grep 实证);测试页按钮保留本地状态回显,行为不变。 */
 
     private static volatile int sBattery = -1;   // 电量%(帧[17];-1=未知)
 
@@ -185,10 +185,13 @@ public class VrController {
     private VrController(Context app) {
         mApp = app;
         try {
-            SharedPreferences sp = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            float v = sp.getFloat("gyro_dps_per_lsb", -1f);
+            /* ARCH-1③(§7.6): 校准系数(唯一既有持久化项)迁 ConfigStore——旧 vrctrl 键
+             * 回退搬迁+双写,历史校准值无缝延续;顺带暖启动配置层(TORSO 参数组/
+             * CONTENT_SCALE 读回,缺省=代码默认逐位一致;留痕上下文捕获)。 */
+            float v = ConfigStore.getGyroScale(app);
             if (v > 0.001f && v < 1f) GYRO_DPS_PER_LSB = v;
         } catch (Exception ignored) { }
+        try { ConfigStore.warmup(app); } catch (Throwable ignored) { }
         BluetoothManager bm = (BluetoothManager) app.getSystemService(Context.BLUETOOTH_SERVICE);
         if (bm != null) mAdapter = bm.getAdapter();
         if (mAdapter != null) mScanner = mAdapter.getBluetoothLeScanner();
@@ -227,7 +230,7 @@ public class VrController {
         return i != null && i.mConnected;
     }
 
-    private static final String PREFS = "vrctrl";
+    /* (ARCH-1③)旧 vrctrl SP 文件退役: 读取/写入均经 ConfigStore(旧键回退搬迁+双写) */
 
     /** 指针回正:当前倾斜+磁航向定义为指针画面中心 */
     public static void recenter() {
@@ -245,7 +248,7 @@ public class VrController {
         if (i != null) { i.mPs.mPitch0 = 0; i.mPs.mRoll0 = 0; i.mPs.mYaw0 = i.mPs.mYawAbs; }
     }
 
-    /** 90° 校准向导回调:按实测 Δ 折算量程修正系数,立即生效并持久化 */
+    /** 90° 校准向导回调:按实测 Δ 折算量程修正系数,立即生效并持久化(ARCH-1③: 经 ConfigStore 双写) */
     public static void calibrateGyroScale(float factor) {
         if (!(factor > 0.2f) || factor > 5f) return;   // 荒谬系数拒收
         float v = GYRO_DPS_PER_LSB * factor;
@@ -255,10 +258,7 @@ public class VrController {
         log("量程校准: ×" + factor + " → " + v + " dps/LSB");
         VrController i = sInst;
         if (i != null) {
-            try {
-                i.mApp.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                        .edit().putFloat("gyro_dps_per_lsb", v).apply();
-            } catch (Exception ignored) { }
+            try { ConfigStore.putGyroScale(i.mApp, v); } catch (Exception ignored) { }
         }
     }
 

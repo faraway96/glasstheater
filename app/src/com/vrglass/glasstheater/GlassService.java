@@ -123,13 +123,15 @@ public class GlassService extends Service {
     private static OneEuro mEuroX = new OneEuro(1f, 0.007f, 1f);
     private static OneEuro mEuroY = new OneEuro(1f, 0.007f, 1f);
 
-    /** 测试页三档切换: 设参数并重建滤波器(丢历史, 即时生效) */
+    /** 测试页三档切换: 设参数并重建滤波器(丢历史, 即时生效)
+     *  ARCH-1③: 档位经 ConfigStore 落盘留痕(只写不回读,重启回默认的现行语义不变)。 */
     public static void setEuroParams(float minCutoff, float beta, float dCutoff) {
         OE_MINCUTOFF = minCutoff;
         OE_BETA = beta;
         OE_DCUTOFF = dCutoff;
         mEuroX = new OneEuro(minCutoff, beta, dCutoff);
         mEuroY = new OneEuro(minCutoff, beta, dCutoff);
+        ConfigStore.journalEuro(minCutoff, beta, dCutoff);
     }
 
     private StandbyView mStandby;
@@ -272,8 +274,10 @@ public class GlassService extends Service {
      * §9.7 红线: 4s 稳定窗时序未动(仍经 postDeskSettle 原样 4000ms),只推迟撤旧时机。 */
     private GlassPresentation mDeskPres;   // handoff 在途的桌面 Presentation(完成/取消即 null)
     private boolean mHandoffWatchOn;              // 首帧观察器在途(200ms 轮询,上限 8s 兜底)
-    /** 桌面滚转旋钮(死旋钮: cmd deskcw 仅计数回显; VrGlRenderer.mDeskRoll 是实例字段且 setDeskRoll 全仓无调用——VER-02 C4/C5 注释漂移已清) */
-    public static volatile int DESK_ROLL = 0;
+    /* (ARCH-1③ 死旋钮清理)DESK_ROLL 已删: 注释称「VrGlRenderer.drawSceneEye 消费」实为
+     *  注释漂移——VrGlRenderer.mDeskRoll 是实例字段且 setDeskRoll 全仓无调用(VER-02 C4/C5
+     *  grep 实证);cmd deskcw 保留同款 toast 回显(私有计数, 渲染从未受其影响)。 */
+    private int mDeskRollEcho = 0;   // deskcw 回显计数(原公开死旋钮退役后的私有残影, 不再外泄)
     private boolean mWantTest;   /* 粘性: showIdle 重建视图时保留测试模式 */
     /** 待机页是否为 VrController 的启动者(hideIdle 时只停自己启的,防误杀播放页连接) */
     private boolean mVrOwned;
@@ -1344,9 +1348,9 @@ public class GlassService extends Service {
                 mEuroX.reset(); mEuroY.reset(); mEuroGX.reset(); mEuroGY.reset();
                 toast("已回正: 当前视线=桌面正前");
             }
-            else if ("deskcw".equals(cmd)) {   // 桌面滚转微调(镜下 90° 步进循环)
-                DESK_ROLL = (DESK_ROLL + 90) % 360;
-                toast("桌面滚转 → " + DESK_ROLL + "°");
+            else if ("deskcw".equals(cmd)) {   // 桌面滚转微调(死旋钮退役: 仅存回显,渲染从未消费——ARCH-1③)
+                mDeskRollEcho = (mDeskRollEcho + 90) % 360;
+                toast("桌面滚转 → " + mDeskRollEcho + "°");
             }   // reconcile 下一秒重建
             else if ("theaterEnter".equals(cmd)) {   // ARCH-1②: 巨幕/镜像接管置位(原 sPlaying=true 直写)
                 mTheaterActive = true;

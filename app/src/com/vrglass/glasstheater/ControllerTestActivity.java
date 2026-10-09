@@ -38,6 +38,9 @@ public class ControllerTestActivity extends Activity {
     private static final float[][] SMOOTH_PARAMS = {
             {0.5f, 0.012f, 1.2f}, {1.0f, 0.007f, 1.0f}, {2.0f, 0.003f, 0.8f}};
     private int mPredictIdx = 2;   // 默认 45ms
+    // ARCH-1③: PREDICT_MS 死旋钮已删(倾斜解无积分源,预测无作用,全仓无算法消费者);
+    // 按钮保留本地回显状态(初值 0 对齐原字段初值,循环序列/文案逐位一致)。
+    private int mPredictMs = 0;
     private int mSmoothIdx = 1;    // 默认 中
     private boolean mStarted;         // 本页视角:控制器是否被要求运行
     private int mCalibStep;           // 0=未开始 1=已记起点待终点
@@ -184,10 +187,10 @@ public class ControllerTestActivity extends Activity {
         mPredict.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 mPredictIdx = (mPredictIdx + 1) % PREDICT_STEPS.length;
-                VrController.PREDICT_MS = PREDICT_STEPS[mPredictIdx];
-                mPredict.setText("预测: " + VrController.PREDICT_MS + "ms");
-                toast("姿态预测 " + VrController.PREDICT_MS + "ms"
-                        + (VrController.PREDICT_MS == 0 ? "(关闭)" : ""));
+                mPredictMs = PREDICT_STEPS[mPredictIdx];
+                mPredict.setText("预测: " + mPredictMs + "ms");
+                toast("姿态预测 " + mPredictMs + "ms"
+                        + (mPredictMs == 0 ? "(关闭)" : ""));
             }
         });
         mSmooth.setOnClickListener(new View.OnClickListener() {
@@ -216,7 +219,7 @@ public class ControllerTestActivity extends Activity {
         refreshBatt();
         refreshGlFrames();                           // DEV-T1: 进页先给一次初值
         refreshConnectBtn();
-        mPredict.setText("预测: " + VrController.PREDICT_MS + "ms");
+        mPredict.setText("预测: " + mPredictMs + "ms");
         mSmooth.setText("平滑: " + SMOOTH_NAMES[mSmoothIdx]);
     }
 

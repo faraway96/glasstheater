@@ -44,8 +44,8 @@ echo "== DEV-POINT 投影 A/B 位置取证 =="
 adb $S get-state >/dev/null 2>&1 || { echo "✘ 无设备"; exit 1; }
 adb $S logcat -c 2>/dev/null
 
-echo "[0] 灵敏度归一到中档(黄金值口径 sens=1.0), 末尾还原原档"
-gs 1; sleep 0.8
+echo "[0] 灵敏度归一到中档(黄金值口径 sens=1.0;DEV-AXIS 5 档: idx2=1.0), 末尾还原原档"
+gs 2; sleep 0.8
 
 echo "[1] padon + 确认新模型(默认 tan)"
 ab ON;      sleep 0.8
@@ -59,6 +59,13 @@ gy 20 0;  expect_ptr "tan yaw=20 → x=1284.4" 1284 800 3
 gy 30 0;  expect_ptr "tan yaw=30 → 1568.7 钳 1480" 1480 800 1
 gy 31 0;  expect_ptr "tan yaw=31 → 62° 视野边界自洽钳 1480" 1480 800 1
 gy 0 10;  expect_ptr "tan pitch=10 → y=565.2(抬头→上移)" 800 565 3
+gy -10 0; expect_ptr "AXIS tan yaw=-10 → x=565.2(左)" 565 800 3
+gy 0 -10; expect_ptr "AXIS tan pitch=-10 → y=1034.8(下)" 800 1035 3
+gs 0; sleep 0.6; gy 10 0
+expect_ptr "AXIS 档0 sens=0.85: yaw10 → x=999.6" 1000 800 3
+gs 4; sleep 0.6; gy 10 0
+expect_ptr "AXIS 档4 sens=1.25: yaw10 → x=1093.5" 1094 800 3
+gs 2; sleep 0.6   # 回中档(DEV-AXIS 5 档黄金口径 sens=1.0, [3] 线性段同口径)
 gy 0 0;   expect_ptr "回中心" 800 800 1
 
 echo "[3] 旧模型(线性)对照序列"
@@ -69,9 +76,9 @@ gy 20 0;  expect_ptr "lin yaw=20 → x=1240" 1240 800 2
 gy 30 0;  expect_ptr "lin yaw=30 → x=1460" 1460 800 2
 gy 0 10;  expect_ptr "lin pitch=10 → y=580" 800 580 2
 
-echo "[4] 还原新模型 + 灵敏度还原中档缺省 + padoff"
+echo "[4] 还原新模型 + 灵敏度还原中档缺省(DEV-AXIS: idx2=1.0) + padoff"
 ab PROJTAN; sleep 0.4
-gs 1;       sleep 0.4
+gs 2;       sleep 0.4
 ab OFF;     sleep 0.6
 echo "== 断言汇总: PASS=$PASS FAIL=$FAIL =="
 [ "$FAIL" -eq 0 ] && echo "✔ 投影 A/B 位置全部与黄金值一致" || echo "✘ 存在偏差, 见上"

@@ -51,7 +51,7 @@ public class CmdPadReceiver extends BroadcastReceiver {
         } else if ("com.vrglass.glasstheater.CMDPAD_STATE".equals(a)) {
             GlassService.cmdPad(c, "padstate");  // DEV-POINT: 位置取证(logcat ptr=/proj=)
         } else if ("com.vrglass.glasstheater.CMDPAD_GAZESENS".equals(a)) {
-            int gi = clamp(i.getIntExtra("idx", 1), 0, 2);
+            int gi = clamp(i.getIntExtra("idx", 2), 0, 4);   // DEV-AXIS: 5 档(缺省 idx2=1.0)
             GlassService.cmdPad(c, "gazesens " + gi);   // DEV-POINT: 灵敏度设档(取证归一用)
         }
         /* 白名单外动作静默忽略(与 VdDiagReceiver 同纪律) */

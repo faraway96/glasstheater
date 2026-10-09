@@ -440,7 +440,7 @@ public class ControllerTestActivity extends Activity {
         mSensIdx = ConfigStore.getGazeSensIdx(this);
         mSensBtn = gazeBtn(row, "灵敏度:" + sensName(mSensIdx), new View.OnClickListener() {
             @Override public void onClick(View v) {
-                mSensIdx = (mSensIdx + 1) % 3;
+                mSensIdx = (mSensIdx + 1) % 5;   // DEV-AXIS: 阿西西速度预设 5 档(替代旧 3 档)
                 ConfigStore.putGazeSensIdx(ControllerTestActivity.this, mSensIdx);
                 GlassService.notifyGazeSens(ControllerTestActivity.this);   // 服务端系数同步
                 mSensBtn.setText("灵敏度:" + sensName(mSensIdx));
@@ -476,7 +476,7 @@ public class ControllerTestActivity extends Activity {
     }
 
     private String sensName(int i) {
-        return i == 0 ? "低" : (i == 1 ? "中" : "高");
+        return ConfigStore.gazeSensName(i);   // DEV-AXIS: 5 档命名与 GlassService toast 单源
     }
 
     private Button gazeBtn(LinearLayout row, String label, View.OnClickListener l) {

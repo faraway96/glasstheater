@@ -322,7 +322,7 @@ public class VrGlRenderer {
             }
 
             /* 桌面链路遥测:texTs=0 ⇒ VD 从未产出帧(内容源问题);非 0 ⇒ 帧已进纹理(绘制侧问题) */
-            if (nowN - mLastTexLog > 5000) {
+            if (nowN - mLastTexLog > 5_000_000_000L) {   // DEV-AXIS: 5s·纳秒域(旧 5000 单位错: nowN=nanoTime, 5000ns<帧间隔恒真→每帧刷, DESK3D §6-⑦ 移交)
                 mLastTexLog = nowN;
                 android.util.Log.i("Desk", "GL循环 W=" + W + " H=" + H
                         + " mode=" + mode + " texTs=" + st.getTimestamp()

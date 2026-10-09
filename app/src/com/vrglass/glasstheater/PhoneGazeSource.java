@@ -21,8 +21,17 @@ import android.hardware.SensorManager;
  * 最短弧),对持机横滚**全盲**——最短弧不含 roll 分量,屏幕「上」由世界轴定义,持机 in-plane
  * 夹角(横滚/横屏/斜握)直接成为响应图案的旋转角;修复后回正刻姿态即参考轴,任意握法
  * 四方向皆纯(定向断言见 GyroGripFrameTest, 偏差 ≤0.5° 机器口径/用户口径 ≤5°)。
+ *
+ * DEV-AXIS 屏幕旋转换轴(EXP-07 §3-3 可搬项, 阿西西 getScreenRotation 四分支同职能):
+ *   旋转矢量在**设备自然竖屏系**报告,手机横握/翻转(Display rotation g=0..3)时
+ *   「屏面上下左右」与设备 X/Y 轴错位——回正只吸收静态握姿,手势轴仍是自然系,
+ *   rot≠0 时四方向呈 90° 族歪斜。修法=B(g)=R_z(−90°·g) 右乘传感器侧:
+ *   qGL = C ⊗ qRV ⊗ B(g)(换轴在前), 回正 q0 在换轴后框架捕获(回正在后)——
+ *   任意 g 下「 muzzle 指向屏面上方」手势恒映射指针上(内容轴锁定), g 切换自动重捕参考。
+ *   四态映射表(虚拟竖屏轴→实机轴, 全为绕 +Z 真旋转): g0 恒等 / g1 −90° / g2 180° / g3 +90°。
  */
-public class PhoneGazeSource implements SensorEventListener {
+public class PhoneGazeSource implements SensorEventListener,
+        android.hardware.display.DisplayManager.DisplayListener {
     public interface Sink { void onGaze(float[] qDelta, float yawDeg, float pitchDeg); }
 
     private SensorManager mSm;
@@ -34,13 +43,34 @@ public class PhoneGazeSource implements SensorEventListener {
     private final Object mLock = new Object();
     private final float[] mTmpQ = new float[4];
     private final float[] mQGl = new float[4];
+    private final float[] mQSwapped = new float[4];  // DEV-AXIS: B(g) 右乘暂存(quatMul 禁 alias)
     private final float[] mFwd = new float[3];
     private final float[] mEul = new float[2];
     private long mLastPushMs;
+    private volatile int mRotIdx;                    // DEV-AXIS: Display rotation 0..3(主线程写/传感器线程读)
+    private android.hardware.display.DisplayManager mDm;
 
     /** ENU→GL 世界系置换四元数 C=Rx(−90°): (x,y,z)↦(x,z,−y), 与旧方向链同一次置换 */
     private static final float[] Q_ENU2GL =
             {-0.70710678f, 0f, 0f, 0.70710678f};
+
+    /**
+     * DEV-AXIS: 屏幕旋转四分支换轴表 B(g)=R_z(−90°·g)(设备系绕 +Z 屏法向 in-plane 旋转,
+     * {x,y,z,w};下标=Display.getRotation())。g1(横屏·顶边朝左)/g3(反向横屏·顶边朝右)
+     * 各为 ±90° 真旋转, g2(反向竖屏)180°——虚拟竖屏轴→实机轴: X_v(上仰轴)→û×ẑ、
+     * Y_v(左偏轴)→m̂×l̂(û=内容上/r̂=内容右/l̂=内容左, m̂=−ẑ muzzle), 四态均 proper rotation。
+     * 表不可变;测试经 rotSwapQuat 只读访问。 */
+    private static final float[][] ROT_SWAP = {
+            {0f, 0f, 0f, 1f},                       // g0 竖屏: 恒等
+            {0f, 0f, -0.70710678f, 0.70710678f},    // g1 横屏(顶左): R_z(−90°)
+            {0f, 0f, -1f, 0f},                      // g2 反向竖屏: R_z(180°)
+            {0f, 0f, -0.70710678f, -0.70710678f},   // g3 反向横屏(顶右): R_z(+90°)
+    };
+
+    /** 换轴四元数只读访问(包私有: GyroAxisRotTest 四态映射表钉子;返回表内引用, 勿改) */
+    static float[] rotSwapQuat(int rotIdx) {
+        return ROT_SWAP[rotIdx < 0 ? 0 : (rotIdx > 3 ? 3 : rotIdx)];
+    }
 
     /** 开关(服务在 POINTER_SRC==2 且桌面/待机在屏时调用) */
     public synchronized void start(Context ctx, Sink sink) {
@@ -58,13 +88,29 @@ public class PhoneGazeSource implements SensorEventListener {
         mRefInit = false;
         mRunning = true;
         mSm.registerListener(this, s, SensorManager.SENSOR_DELAY_GAME);
-        android.util.Log.i("PhoneGaze", "手机陀螺仪源启动(POINTER_SRC=2)");
+        /* DEV-AXIS: 屏幕旋转换轴——DisplayListener 跟踪 rotation(免轮询), 切换即重捕参考 */
+        try {
+            mDm = (android.hardware.display.DisplayManager) ctx.getApplicationContext()
+                    .getSystemService(Context.DISPLAY_SERVICE);
+            if (mDm != null) {
+                mDm.registerDisplayListener(this, null);   // null=主 looper
+                updateRotIdx();
+            }
+        } catch (Throwable t) {
+            mDm = null;   // 旋转跟踪降级为 rot0(行为=本批前), 传感器链不受影响
+        }
+        android.util.Log.i("PhoneGaze", "手机陀螺仪源启动(POINTER_SRC=2) rot=" + mRotIdx);
     }
 
     public synchronized void stop() {
         if (!mRunning) return;
         mRunning = false;
         if (mSm != null) mSm.unregisterListener(this);
+        if (mDm != null) {
+            try { mDm.unregisterDisplayListener(this); } catch (Throwable ignored) { }
+            mDm = null;
+        }
+        mRotIdx = 0;   // 复位默认竖屏(下次 start 重读)
         android.util.Log.i("PhoneGaze", "手机陀螺仪源停止");
     }
 
@@ -85,13 +131,50 @@ public class PhoneGazeSource implements SensorEventListener {
         if (!mRunning || e.sensor.getType() != Sensor.TYPE_ROTATION_VECTOR) return;
         // 旋转矢量 → 四元数([x,y,z,w])
         SensorManager.getQuaternionFromVector(mTmpQ, e.values);
-        step(mTmpQ, android.os.SystemClock.uptimeMillis());
+        step(mTmpQ, android.os.SystemClock.uptimeMillis(), mRotIdx);
+    }
+
+    /* ---- DEV-AXIS: 屏幕旋转跟踪(DisplayListener;主线程回调) ---- */
+
+    @Override public void onDisplayAdded(int displayId) { }
+    @Override public void onDisplayRemoved(int displayId) { }
+
+    @Override public void onDisplayChanged(int displayId) {
+        if (!mRunning || displayId != android.view.Display.DEFAULT_DISPLAY) return;
+        int old = mRotIdx;
+        updateRotIdx();
+        if (mRotIdx != old) {
+            /* 物理转机=重新握持: 旧参考不再成立, 自动重捕(换轴框架下四方向仍内容轴锁定) */
+            recenter();
+            android.util.Log.i("PhoneGaze", "屏幕旋转 " + old + "→" + mRotIdx + " 自动回正重捕");
+        }
+    }
+
+    /** 读当前 Display rotation(0..3;异常/无显示回退旧值, 永不抛) */
+    private void updateRotIdx() {
+        try {
+            android.view.Display d = mDm.getDisplay(android.view.Display.DEFAULT_DISPLAY);
+            if (d != null) {
+                int r = d.getRotation();
+                if (r >= 0 && r <= 3) mRotIdx = r;
+            }
+        } catch (Throwable ignored) { }
     }
 
     /** DEV-POINT 纯核(包私有, GyroGripFrameTest 时钟注入直驱;onSensorChanged 薄壳):
      *  旋转矢量四元数 → 持机回正系相对姿态 + 前向欧拉回显。零 android 依赖。 */
     void step(float[] qRv, long nowMs) {
+        step(qRv, nowMs, 0);   // 默认竖屏 rot0(旧签名兼容, B=恒等零开销)
+    }
+
+    /** DEV-AXIS 带 rotIdx 纯核(GyroAxisRotTest 四态直驱): qGL = C ⊗ qRV ⊗ B(rotIdx)
+     *  换轴在前;回正在后(q0 于换轴后框架捕获, see step 主体)。 */
+    void step(float[] qRv, long nowMs, int rotIdx) {
         quatMul(Q_ENU2GL, qRv, mQGl);                  // qGL = C ⊗ qRV (device→GL 全姿态)
+        if (rotIdx != 0) {
+            quatMul(mQGl, rotSwapQuat(rotIdx), mQSwapped);   // ⊗ B(g): 屏幕旋转→轴向修正
+            System.arraycopy(mQSwapped, 0, mQGl, 0, 4);
+        }
         synchronized (mLock) {
             if (!mRefInit) {
                 System.arraycopy(mQGl, 0, mQ0, 0, 4);  // 回正: 记全姿态(非仅方向)

@@ -4,6 +4,7 @@
 # 覆盖: AttitudeSolver / GlassService$OneEuro / PhoneGazeSource.deltaQuat / Ray+Panel.rayHit
 #       DEV-T2: + Ffb4FrameParser(手柄帧解析) / ImuReader.plausible / DeskScene.rowOf
 #       DEV-CMDPAD: + GyroProject(指针投影) / GyroIntegration(陀螺积分+外推) / CmdPadSource(命令手柄)
+#       DEV-AXIS: + GyroAxisRot(屏幕旋转四态换轴) / GazeShaper(阿西西整形链)
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$HOME/build/glasstheater-tests"
@@ -27,6 +28,8 @@ FAIL=0
 for T in com.vrglass.glasstheater.AttitudeSolverTest \
          com.vrglass.glasstheater.OneEuroTest \
          com.vrglass.glasstheater.GyroGripFrameTest \
+         com.vrglass.glasstheater.GyroAxisRotTest \
+         com.vrglass.glasstheater.GazeShaperTest \
          com.vrglass.glasstheater.Ffb4FrameParserTest \
          com.vrglass.glasstheater.ImuReaderPlausibleTest \
          com.vrglass.glasstheater.VirtualPadSourceTest \

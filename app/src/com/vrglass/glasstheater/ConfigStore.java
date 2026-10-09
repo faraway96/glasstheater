@@ -36,8 +36,9 @@ public final class ConfigStore {
     public static final String CTRL_T3 = "t3";   // 模拟·触摸(SRC=1 管线复用)
     public static final String CTRL_T4 = "t4";   // 模拟·指针(SRC=2)
 
-    /** T4 灵敏度三档系数(低/中/高;§4.4 形态对齐平滑三档;不可变) */
-    public static final float[] GAZE_SENS_FACTORS = {0.6f, 1.0f, 1.6f};
+    /** T4 灵敏度档(DEV-AXIS: 阿西西速度预设 5 档窄区间 {0.85..1.25} 替代旧 3 档 {0.6,1.0,1.6}
+     *  ——跨度大易过冲, EXP-07 §3-2;缺省档 2=1.0 保持旧中档数值, 升级行为不变;不可变) */
+    public static final float[] GAZE_SENS_FACTORS = {0.85f, 0.93f, 1.0f, 1.12f, 1.25f};
     public static final String K_OE_MINCUTOFF = "oe_mincutoff";
     public static final String K_OE_BETA = "oe_beta";
     public static final String K_OE_DCUTOFF = "oe_dcutoff";
@@ -114,15 +115,20 @@ public final class ConfigStore {
         return CTRL_T3.equals(t) || CTRL_T4.equals(t) ? t : CTRL_T1;
     }
 
-    /** T4 灵敏度档读(0..2, 缺省 1=中) */
+    /** T4 灵敏度档读(DEV-AXIS: 0..4, 缺省 2=中 1.0;旧 0..2 存值映射到新窄区间系数) */
     public static int getGazeSensIdx(Context c) {
-        int i = getInt(c, K_GAZE_SENS, 1);
-        return i < 0 || i > 2 ? 1 : i;
+        int i = getInt(c, K_GAZE_SENS, 2);
+        return i < 0 || i > 4 ? 2 : i;
     }
 
-    /** T4 灵敏度档写 */
+    /** T4 灵敏度档写(0..4) */
     public static void putGazeSensIdx(Context c, int idx) {
-        putInt(c, K_GAZE_SENS, idx < 0 ? 0 : (idx > 2 ? 2 : idx));
+        putInt(c, K_GAZE_SENS, idx < 0 ? 0 : (idx > 4 ? 4 : idx));
+    }
+
+    /** DEV-AXIS: 档位中文名(0..4 窄区间;GlassService toast 与测试页按钮共用单源) */
+    public static String gazeSensName(int idx) {
+        return idx <= 0 ? "低" : (idx == 1 ? "中低" : (idx == 2 ? "中" : (idx == 3 ? "中高" : "高")));
     }
 
     /** 确认轻震开关读(拍板④: 默认开) */

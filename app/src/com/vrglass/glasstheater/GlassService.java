@@ -346,6 +346,9 @@ public class GlassService extends Service {
     private final OneEuro mEuroGX = new OneEuro(1f, 0.007f, 1f);
     private final OneEuro mEuroGY = new OneEuro(1f, 0.007f, 1f);
     private long mLastGazeMs;
+    /* DEV-AXIS: 阿西西整形链(死区0.012→EMA0.34→限幅±1;切线投影后归一化域, 仅本手机源路径) */
+    private final GazeShaper mGazeShaper = new GazeShaper();
+    private final float[] mGazeShaped = new float[2];  // 整形输出暂存(零堆分配)
     /* ---- V3-PAD(DES-05 §7.2): 四类型手柄选择器服务侧状态(全部私有实例字段) ----
      * 类型唯一写点=cmd ctrltype 分支(经 ConfigStore 落盘);本类零新增静态可变字段。 ---- */
     private final VirtualPadSource mVPad = VirtualPadSource.get();
@@ -545,6 +548,15 @@ public class GlassService extends Service {
             if (mProjTan) {
                 PointerProjector.projectGaze(mGazeYaw, mGazePitch, S, PointerProjector.FOCAL_PX,
                         mGazeSens, mGazeProj);
+                /* DEV-AXIS: 阿西西整形链(死区0.012→EMA α=0.34→限幅±1)·归一化域=像素偏移/f,
+                 * 仅手机陀螺仪源(本 sink 即 T4/SRC=2 传感器路径;padgyro 测试驱动不整形);
+                 * projlin A/B 旧路径不整形(逃生门与旧版逐位一致)。 */
+                mGazeShaper.step(
+                        (mGazeProj[0] - S / 2f) / PointerProjector.FOCAL_PX,
+                        (mGazeProj[1] - S / 2f) / PointerProjector.FOCAL_PX,
+                        mGazeShaped);
+                mGazeProj[0] = S / 2f + mGazeShaped[0] * PointerProjector.FOCAL_PX;
+                mGazeProj[1] = S / 2f + mGazeShaped[1] * PointerProjector.FOCAL_PX;
             } else {
                 PointerProjector.projectGazeLinear(mGazeYaw, mGazePitch, S, PTR_K, mGazeSens, mGazeProj);
             }
@@ -563,6 +575,7 @@ public class GlassService extends Service {
             mPhoneGaze.start(this, mGazeSink);
             mEuroGX.reset();
             mEuroGY.reset();
+            mGazeShaper.reset();   // DEV-AXIS: 整形链与滤波同拍归零
         } else if (!want && mPhoneGaze != null) {
             mPhoneGaze.stop();
             mPhoneGaze = null;
@@ -1740,8 +1753,8 @@ public class GlassService extends Service {
                     mStandby.pageStep(dir > 0 ? 1 : -1);
                 }
             }
-            else if (cmd.startsWith("gazesens")) {   // V3-PAD(§4.4): T4 灵敏度三档(测试页切换)
-                /* DEV-POINT: "gazesens N"(N=0..2)直接设档——adb 取证用(receiver 转发);
+            else if (cmd.startsWith("gazesens")) {   // V3-PAD(§4.4): T4 灵敏度档(测试页切换;DEV-AXIS 5 档)
+                /* DEV-POINT: "gazesens N"(N=0..4)直接设档——adb 取证用(receiver 转发);
                  * 裸 "gazesens" 行为不变(从 store 刷新, 档位写点仍在测试页)。 */
                 String gArg = cmd.length() > 8 ? cmd.substring(8).trim() : "";
                 if (!gArg.isEmpty()) {
@@ -1751,13 +1764,14 @@ public class GlassService extends Service {
                 mGazeSens = ConfigStore.GAZE_SENS_FACTORS[ConfigStore.getGazeSensIdx(this)];
                 int idx = ConfigStore.getGazeSensIdx(this);
                 android.util.Log.i("GlassService", "gazesens idx=" + idx + " sens=" + mGazeSens);
-                toast("指针灵敏度 → " + (idx == 0 ? "低" : (idx == 1 ? "中" : "高")));
+                toast("指针灵敏度 → " + ConfigStore.gazeSensName(idx));
             }
             else if ("phonerecenter".equals(cmd)) {                    // C2: 触屏双指=回正记参考
                 if (mPhoneGaze != null) {
                     mPhoneGaze.recenter();
                     mEuroGX.reset();
                     mEuroGY.reset();
+                    mGazeShaper.reset();   // DEV-AXIS: 整形链与滤波同拍归零
                     toast("手机陀螺仪: 已回正记参考");
                 }
             }

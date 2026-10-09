@@ -470,8 +470,10 @@ public class ImuReader {
      * 推导: Q=conj(P0)⊗P,Mahony 以 Q̇=½Q⊗ω_body 右乘积分 ⟹ 体轴系右乘外推。
      * 返回 true=执行了外推;false=跳过(静止/退化),q 保持原值。
      * 任何异常吞掉并保持原值(自动退化=无外推,绝不黑屏/姿态跳变)。零堆分配(原位+标量)。
+     * DEV-CMDPAD: private→包私有(仅测试可见性放宽,GyroIntegrationTest 直调;逻辑零改动,
+     * 同 plausible 的 DEV-T2 先例)。
      */
-    private static boolean applyGyroExtrapolation(float[] q, float gx, float gy, float gz, float dtSec) {
+    static boolean applyGyroExtrapolation(float[] q, float gx, float gy, float gz, float dtSec) {
         try {
             float w2 = gx * gx + gy * gy + gz * gz;
             if (!isFin(w2) || w2 <= 0f) return false;

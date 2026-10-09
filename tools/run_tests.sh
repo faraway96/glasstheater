@@ -3,6 +3,7 @@
 # 风格对齐 app/build.sh; 零三方库(无 JUnit), 断言器见 app/tests/.../T.java
 # 覆盖: AttitudeSolver / GlassService$OneEuro / PhoneGazeSource.deltaQuat / Ray+Panel.rayHit
 #       DEV-T2: + Ffb4FrameParser(手柄帧解析) / ImuReader.plausible / DeskScene.rowOf
+#       DEV-CMDPAD: + GyroProject(指针投影) / GyroIntegration(陀螺积分+外推) / CmdPadSource(命令手柄)
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$HOME/build/glasstheater-tests"
@@ -30,7 +31,10 @@ for T in com.vrglass.glasstheater.AttitudeSolverTest \
          com.vrglass.glasstheater.ImuReaderPlausibleTest \
          com.vrglass.glasstheater.VirtualPadSourceTest \
          com.vrglass.glasstheater.desk.RayPanelTest \
-         com.vrglass.glasstheater.desk.DeskRowOfTest; do
+         com.vrglass.glasstheater.desk.DeskRowOfTest \
+         com.vrglass.glasstheater.GyroProjectTest \
+         com.vrglass.glasstheater.GyroIntegrationTest \
+         com.vrglass.glasstheater.CmdPadSourceTest; do
     if java -cp "$WORK/classes:$SDK" "$T"; then :; else FAIL=1; fi
 done
 

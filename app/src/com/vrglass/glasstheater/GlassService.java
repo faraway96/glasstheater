@@ -122,6 +122,8 @@ public class GlassService extends Service {
     public static volatile float OE_DCUTOFF = 1.0f;
     private static OneEuro mEuroX = new OneEuro(1f, 0.007f, 1f);
     private static OneEuro mEuroY = new OneEuro(1f, 0.007f, 1f);
+    private final float[] mProj = new float[2];        // DEV-CMDPAD(A): handlePose 投影暂存(零堆分配)
+    private final float[] mGazeProj = new float[2];    // DEV-CMDPAD(A): mGazeSink 投影暂存(同上)
 
     /** 测试页三档切换: 设参数并重建滤波器(丢历史, 即时生效)
      *  ARCH-1③: 档位经 ConfigStore 落盘留痕(只写不回读,重启回默认的现行语义不变)。 */
@@ -339,6 +341,12 @@ public class GlassService extends Service {
     private String mCtrlType = ConfigStore.CTRL_T1;    // 当前类型(t1/t3/t4;onCreate 恢复)
     private long mConfirmFreezeUntil;                  // T4 确认去抖窗(§4.3: down 后 120ms 姿态帧丢弃)
     private float mGazeSens = 1f;                      // T4 灵敏度系数(§4.4;缺省 1.0=原行为)
+    /* ---- DEV-CMDPAD(C): 命令手柄(调试 E2E 工具;padon 才生效,默认关=零行为) ----
+     * 数据来自命令(cmd 总线/broadcast)的 VirtualPadSource 同构源;唯一管线读点变化=
+     * ctrlOnline() 追加 isActive 项(默认 false,短路后与旧式逐位一致)。 */
+    private final CmdPadSource mCmdPad = CmdPadSource.get();
+    private int mCmdPadSrcRestore = -1;                // padon 前指针源(padoff 还原;-1=未接管)
+    private final float[] mCmdPadProj = new float[2];  // padgyro 投影暂存(零堆分配)
     private boolean mTestMode;
     private boolean mDeskSettlePosted;   // 桌面 4s 稳定窗在途标志
     /* ---- FIX-01②: 2D→3D handoff 零空档 ----
@@ -439,6 +447,31 @@ public class GlassService extends Service {
         }
     };
 
+    /** DEV-CMDPAD(C): 命令手柄转发宿主——与 mVPadHost 同位同链(桌面路由+handleTouch/
+     *  handleButton/maybeDoubleTapRecenter 原样复用,零管线改动);onPose=padgyro 陀螺
+     *  命令经 PointerProjector.projectGaze 投影直写指针(与 mGazeSink 同式单源),
+     *  命令串行到达,padmove(触摸绝对)与 padgyro(角度)后写者赢,同多源既有语义。 */
+    private final CmdPadSource.Host mCmdPadHost = new CmdPadSource.Host() {
+        @Override public void onTouch(int x, int y, boolean contact) {
+            if (mDeskScene != null) mDeskScene.onTouch(x, y, contact);
+            handleTouch(x, y, contact);
+        }
+        @Override public void onButton(int bit, boolean down) {
+            if (mDeskScene != null) mDeskScene.onButton(bit, down);
+            if (bit == 0 && down) maybeDoubleTapRecenter();
+            handleButton(bit, down);
+        }
+        @Override public void onPose(float yawDeg, float pitchDeg) {
+            PointerProjector.projectGaze(yawDeg, pitchDeg, S, PTR_K, mGazeSens, mCmdPadProj);
+            mPtrX = PointerProjector.clampCoord(mCmdPadProj[0], S);
+            mPtrY = PointerProjector.clampCoord(mCmdPadProj[1], S);
+            pushPose();
+        }
+        @Override public void onEcho(String line) {
+            android.util.Log.i("GlassService", "cmdpad " + line);
+        }
+    };
+
     /** 双击触摸板=回正(两次下降沿 <300ms;docs/07 §4.6) */
     private long mLastPadDownMs;
     private void maybeDoubleTapRecenter() {
@@ -469,8 +502,9 @@ public class GlassService extends Service {
             if (VrController.getPointerSrc() != 2 || mIdle == null) return;
             if (now - mLastGazeMs < 16) return;    // ~60Hz
             mLastGazeMs = now;
-            mPtrX = clampf(S / 2f + mGazeYaw * PTR_K * mGazeSens, 120, S - 120);   // V3-PAD §4.4 灵敏度
-            mPtrY = clampf(S / 2f - mGazePitch * PTR_K * mGazeSens, 120, S - 120);
+            PointerProjector.projectGaze(mGazeYaw, mGazePitch, S, PTR_K, mGazeSens, mGazeProj);
+            mPtrX = PointerProjector.clampCoord(mGazeProj[0], S);   // V3-PAD §4.4 灵敏度(原式经 PointerProjector 单源)
+            mPtrY = PointerProjector.clampCoord(mGazeProj[1], S);
             pushPose();   // → 待机页/测试页渲染更新(桌面 HUD P3 接)
         }
     };
@@ -503,9 +537,13 @@ public class GlassService extends Service {
 
     /** DES-05 §3.4: 控制源在线判定(本批唯一必增行为点)——T3/T4 看虚拟源 isActive(),
      *  T1 看 BLE;T3/T4 下 BLE 未连不再导致指针静默失效。原 VrController.isConnected()
-     *  读点(pushPose ×2 / updateStandbyInfo ×1)替换为本方法。 */
+     *  读点(pushPose ×2 / updateStandbyInfo ×1)替换为本方法。
+     *  DEV-CMDPAD(C): T1 分支追加命令手柄 isActive 项——padon 调试语义下指针可见
+     *  (无真柄无虚拟类型时 pushPose 的 setPointer(true) 需要在线态);默认关时该项
+     *  恒 false,短路后与旧式逐位一致。 */
     private boolean ctrlOnline() {
-        return isVirtualCtrl() ? mVPad.isActive() : VrController.isConnected();
+        if (isVirtualCtrl()) return mVPad.isActive();
+        return VrController.isConnected() || mCmdPad.isActive();
     }
 
     /** 手柄类型绑定(幂等;cmd ctrltype 唯一触发+onCreate 恢复):置 SRC+切 Listener
@@ -618,6 +656,10 @@ public class GlassService extends Service {
 
     /** 选择器类型切换(MainActivity 调;类型先落盘 ConfigStore,服务端回读绑定) */
     public static void notifyCtrlType(Context c) { sendCmd(c, "ctrltype"); }
+
+    /** DEV-CMDPAD(C): 命令手柄 cmd 总线公共出口(CmdPadReceiver 转发用)——broadcast
+     *  与 in-app 命令同一条解析路径(onStartCommand 分支),语义单源。 */
+    public static void cmdPad(Context c, String cmd) { sendCmd(c, cmd); }
 
     /** 面板「翻页」钮(dir=+1 下一页 / -1 上一页;落 pageStep 同一入口,§3.2) */
     public static void notifyPadPage(Context c, int dir) {
@@ -782,25 +824,23 @@ public class GlassService extends Service {
     }
 
     /** 姿态→内容坐标指针:指向投影模型。回调四元数即 qRel(相对最近一次回正),
-     *  v = R(qRel)·(0,0,-1) 为指向单位向量,透视投影 px=800+(vx/−vz)·K,py=800−(vy/−vz)·K */
+     *  v = R(qRel)·(0,0,-1) 为指向单位向量,透视投影 px=800+(vx/−vz)·K,py=800−(vy/−vz)·K
+     *  DEV-CMDPAD(A): 投影公式已收进 PointerProjector(VER-02 §2.4 接缝抽取,同输入同
+     *  输出零行为变化);本方法只留时序状态(OneEuro/60Hz 节流)与调试欧拉角回显。 */
     private void handlePose(float[] q) {
         // 倾斜+磁偏航(e-compass): pitch 驱动纵向, yaw 驱动横向 → 完整 2D 指向
         float[] t = new float[3];
         VrController.getTilt(t);
         float sx = PTR_INVERT_X != 0 ? -1f : 1f;
         float sy = PTR_INVERT_Y != 0 ? -1f : 1f;
-        float pitchDeg = t[0] * sy;    // 抬头+
-        float rollDeg = t[1] * sx;     // 右倾+
-        float yawDeg = t[2] * sx;      // 磁航向(相对回正, ±180)
         long nowMs = android.os.SystemClock.uptimeMillis();
-        float rawFx = S / 2f + rollDeg * PTR_K;       // 右倾 → 右移(回退: 磁航向对角退化, 滚转横向稳定)
-        float rawFy = S / 2f - pitchDeg * PTR_K;      // 俯仰 → 上下
-        mPtrFx = clampf(mEuroX.filter(rawFx, nowMs), 120, S - 120);   // One Euro: 静稳+动态跟手
-        mPtrFy = clampf(mEuroY.filter(rawFy, nowMs), 120, S - 120);
+        PointerProjector.project(t[0], t[1], S, PTR_K, PTR_INVERT_X, PTR_INVERT_Y, mProj);
+        mPtrFx = PointerProjector.clampCoord(mEuroX.filter(mProj[0], nowMs), S);   // One Euro: 静稳+动态跟手
+        mPtrFy = PointerProjector.clampCoord(mEuroY.filter(mProj[1], nowMs), S);
         // 欧拉角(测试页显示,相对回正参考)
-        mYaw = yawDeg;
-        mPitch = pitchDeg;
-        mRoll = rollDeg;
+        mYaw = t[2] * sx;
+        mPitch = t[0] * sy;
+        mRoll = t[1] * sx;
         mPoseN++;
         long now = android.os.SystemClock.uptimeMillis();
         if (now - mLastPoseMs < 16) return;   // ~60Hz 节流
@@ -1735,6 +1775,53 @@ public class GlassService extends Service {
                 LensWarp.resetFactory();
                 toast("畸变参数: 出厂值 " + LensWarp.state());
             }
+            /* ---- DEV-CMDPAD(C): 命令手柄(调试 E2E 工具;broadcast 入口 CmdPadReceiver
+             *   转同一条 cmd 总线,语义单源)。默认关:仅 padon 后命令注入管线。 ---- */
+            else if ("padon".equals(cmd)) {            // 开启命令手柄(指针源临时切触摸管线)
+                cmdPadSet(true);
+            }
+            else if ("padoff".equals(cmd)) {           // 关闭并还原指针源(padmove 中则自动抬手)
+                cmdPadSet(false);
+            }
+            else if (cmd.startsWith("padmove ")) {     // padmove x y(触点 0..255 绝对值)
+                int[] xy = padXY(cmd.substring(8));
+                if (xy != null) mCmdPad.move(xy[0], xy[1]);
+            }
+            else if ("padup".equals(cmd)) {            // 抬手收笔
+                mCmdPad.up();
+            }
+            else if ("padtap".equals(cmd) || cmd.startsWith("padtap ")) {   // padtap [x y]:轻点(缺省=最近触点)
+                String arg = cmd.length() > 6 ? cmd.substring(7).trim() : "";
+                if (arg.isEmpty()) {
+                    mCmdPad.tap(mCmdPad.lastX255(), mCmdPad.lastY255());
+                } else {
+                    int[] xy = padXY(arg);
+                    if (xy != null) mCmdPad.tap(xy[0], xy[1]);
+                }
+            }
+            else if (cmd.startsWith("padbtn ")) {      // padbtn N down|up(或 1/0)
+                try {
+                    String[] p = cmd.substring(7).trim().split("[,， ]+");
+                    int bit = Integer.parseInt(p[0].trim());
+                    boolean down = p.length < 2 || !("up".equalsIgnoreCase(p[1].trim())
+                            || "0".equals(p[1].trim()));
+                    mCmdPad.button(bit, down);
+                } catch (Exception e) { toast("用法: padbtn N down|up (N=0..5)"); }
+            }
+            else if (cmd.startsWith("padgyro ")) {     // padgyro yaw pitch(度;yaw 右转+/pitch 抬头+)
+                try {
+                    String[] p = cmd.substring(8).trim().split("[,， ]+");
+                    mCmdPad.gyro(Float.parseFloat(p[0].trim()),
+                            p.length > 1 ? Float.parseFloat(p[1].trim()) : 0f);
+                } catch (Exception e) { toast("用法: padgyro yaw pitch(度)"); }
+            }
+            else if ("padstate".equals(cmd)) {         // 诊断: 命令手柄状态一行(logcat)
+                android.util.Log.i("GlassService", "cmdpad state active=" + mCmdPad.isActive()
+                        + " src=" + VrController.getPointerSrc() + "(还原=" + mCmdPadSrcRestore + ")"
+                        + " last=(" + mCmdPad.lastX255() + "," + mCmdPad.lastY255() + ")");
+                toast("命令手柄: " + (mCmdPad.isActive() ? "开" : "关")
+                        + " · 指针源=" + VrController.getPointerSrc());
+            }
         }
         return START_STICKY;
     }
@@ -1743,6 +1830,47 @@ public class GlassService extends Service {
     private static float clampF(String v, float lo, float hi) {
         float f = Float.parseFloat(v.trim());
         return f < lo ? lo : (f > hi ? hi : f);
+    }
+
+    /* ---- DEV-CMDPAD(C): 命令手柄服务侧(padon/padoff 生命周期与解析;全部私有) ----
+     * padon 语义: 指针源临时切 1(触点绝对映射管线,padmove/padtap 的落点通道),
+     * 经 setPointerSrc 官方写点(SrcListener→syncPhoneGaze 幂等,手机源照常启停);
+     * padoff 还原 padon 前源。不碰 ctrltype/BLE/虚拟类型——真柄优先级不受影响,
+     * 模拟类型(t3/t4)下 padon 只是追加一个命令数据源,padoff 即回到原状。 */
+
+    /** padon/padoff 唯一写点(幂等;toast 只在状态翻转时发,防脚本连发刷屏) */
+    private void cmdPadSet(boolean on) {
+        if (on) {
+            if (mCmdPad.isActive()) return;
+            mCmdPad.start(mCmdPadHost);
+            if (mCmdPadSrcRestore < 0) mCmdPadSrcRestore = VrController.getPointerSrc();
+            if (VrController.getPointerSrc() != 1) VrController.setPointerSrc(1);
+            toast("命令手柄: 开(padmove/padtap/padbtn/padgyro,padoff 关)");
+            android.util.Log.i("GlassService", "cmdpad on(指针源 1, 还原=" + mCmdPadSrcRestore + ")");
+        } else {
+            if (!mCmdPad.isActive() && mCmdPadSrcRestore < 0) return;
+            mCmdPad.stop();   // 内部自动抬手,防悬挂笔画
+            if (mCmdPadSrcRestore >= 0 && VrController.getPointerSrc() != mCmdPadSrcRestore) {
+                VrController.setPointerSrc(mCmdPadSrcRestore);
+            }
+            mCmdPadSrcRestore = -1;
+            toast("命令手柄: 关(指针源已还原)");
+            android.util.Log.i("GlassService", "cmdpad off");
+            pushPose();
+        }
+    }
+
+    /** "x y" → int[2]{0..255 钳位};非法返回 null 并 toast 用法 */
+    private int[] padXY(String arg) {
+        try {
+            String[] p = arg.trim().split("[,， ]+");
+            if (!mCmdPad.isActive()) { toast("命令手柄未开启: 先发 padon"); return null; }
+            return new int[]{ Integer.parseInt(p[0].trim()),
+                    p.length > 1 ? Integer.parseInt(p[1].trim()) : mCmdPad.lastY255() };
+        } catch (Exception e) {
+            toast("用法: padmove x y(触点 0..255)");
+            return null;
+        }
     }
 
     /** FIX-01④: 手柄/指针链路四项一次性 dump(3DoF 桌面指针无反应排查;logcat 过滤 deskdiag)。

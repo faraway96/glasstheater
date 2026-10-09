@@ -50,6 +50,20 @@
             </intent-filter>
         </receiver>
 
+        <!-- DEV-CMDPAD: 命令手柄 adb 出口(exported;动作白名单+数值 extras 严格钳位,
+             全部转 cmd 总线同一条解析路径;仅 padon 后注入管线,默认关=零行为) -->
+        <receiver android:name=".CmdPadReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.vrglass.glasstheater.CMDPAD_ON"/>
+                <action android:name="com.vrglass.glasstheater.CMDPAD_OFF"/>
+                <action android:name="com.vrglass.glasstheater.CMDPAD_MOVE"/>
+                <action android:name="com.vrglass.glasstheater.CMDPAD_UP"/>
+                <action android:name="com.vrglass.glasstheater.CMDPAD_TAP"/>
+                <action android:name="com.vrglass.glasstheater.CMDPAD_BTN"/>
+                <action android:name="com.vrglass.glasstheater.CMDPAD_GYRO"/>
+            </intent-filter>
+        </receiver>
+
         <service android:name=".GlassService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback"/>

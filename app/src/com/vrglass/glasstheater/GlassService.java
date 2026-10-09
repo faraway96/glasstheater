@@ -2220,7 +2220,7 @@ public class GlassService extends Service {
     private void loadAppsInto(com.vrglass.glasstheater.desk.DeskScene scene) {
         try {
             String[][] np = LauncherApps.load(this);
-            scene.setApps(np[0], np[1]);
+            scene.setApps(np[0], np[1], LauncherApps.vdUsable(this, np[1]));   // DES-06 N3: 角标同源预计算
         } catch (Throwable t) {
             android.util.Log.w("GlassService", "应用扫描失败 " + t);
         }

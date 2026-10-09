@@ -41,4 +41,22 @@ final class LauncherApps {
         }
         return new String[][]{names.toArray(new String[0]), pkgs.toArray(new String[0])};
     }
+
+    /**
+     * DES-06 N3: 逐应用「可上镜」判定(上镜开关开 && 非黑名单;VdSession 同源守卫,
+     * 与 GlassService.tryLaunchVd 一致)。与 load 同为宿主公共抽取(GlassService/预览共用)。
+     * @return 与 pkgs 等长的 boolean 数组;查询异常=全 false(角标仅手机, 路由仍有守卫兜底)
+     */
+    static boolean[] vdUsable(Context c, String[] pkgs) {
+        boolean[] out = new boolean[pkgs != null ? pkgs.length : 0];
+        try {
+            boolean on = VdSession.enabled(c);
+            for (int i = 0; i < out.length; i++) {
+                out[i] = on && !VdSession.blacklisted(c, pkgs[i]);
+            }
+        } catch (Throwable t) {
+            java.util.Arrays.fill(out, false);
+        }
+        return out;
+    }
 }

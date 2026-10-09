@@ -272,7 +272,7 @@ public class DeskPreviewActivity extends Activity {
     private void loadApps() {
         try {
             String[][] np = LauncherApps.load(this);
-            mScene.setApps(np[0], np[1]);
+            mScene.setApps(np[0], np[1], LauncherApps.vdUsable(this, np[1]));   // DES-06 N3
         } catch (Throwable t) {
             android.util.Log.w(TAG, "应用扫描失败 " + t);
         }

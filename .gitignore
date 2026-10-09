@@ -17,3 +17,11 @@ tools/data.tar
 tools/alib_tmp/
 tools/adb_new
 tools/adb_real
+
+# 密钥/签名（不入仓；历史 blob 仍在，私有仓风险可接受，公开前须重写历史或换钥）
+app/keystore/
+*.keystore
+*.jks
+
+# 工具构建产物
+tools/deskunlock/build/

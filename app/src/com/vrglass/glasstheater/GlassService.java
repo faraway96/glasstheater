@@ -1473,38 +1473,16 @@ public class GlassService extends Service {
         }
     }
 
+    /** ARCH-1①(VER-02 §2.1 L1): 识别规则唯一权威实现收进 GlassDisplay;本类只留委托,
+     *  reconcile/稳定窗等 §9.7 敏感调用图原样(调用点不动,只换实现来源)。 */
     private Display findGlass() {
-        for (Display d : mDm.getDisplays()) {
-            if (d.getDisplayId() == Display.DEFAULT_DISPLAY) continue;
-            String nm = d.getName();
-            if (nm == null) continue;
-            String u = nm.toUpperCase();
-            if (u.contains("HUAWEI") || u.contains("AV03") || u.contains("CV10")) return d;
-        }
-        return null;
+        return GlassDisplay.find(mDm);
     }
 
-    /** DEV-VD2: VD 链路专用眼镜查找——findGlass(名字表,2D 桌面主链,不动)失配时的兜底:
-     *  眼镜经 DP 转接可能被枚举为「HDMI 屏幕」等名字(实测本机 RTK 转接即如此),名字表
-     *  失配会导致 VD/桌面全链静默失效(07:15 实测症状同源)。兜底=首个 ON 态外接物理屏
-     *  判据与 dumpsys 实测一致;Display.getType 在精简 jar 缺失故不用。命中打日志供核对。 */
+    /** DEV-VD2: VD 链路专用眼镜查找(findGlass 名字表失配时的外接屏兜底,规则原样)
+     *  ARCH-1①: 兜底实现同址收进 GlassDisplay.findOrFallback(日志串/tag 逐字保留)。 */
     private Display findGlassVd() {
-        Display d = findGlass();
-        if (d != null) return d;
-        try {
-            Display[] ds = mDm.getDisplays();
-            for (int i = 0; i < ds.length; i++) {
-                Display x = ds[i];
-                if (x.getDisplayId() == Display.DEFAULT_DISPLAY) continue;
-                if (x.getState() != Display.STATE_ON) continue;
-                String nm = x.getName();
-                if (nm != null && nm.contains("内置")) continue;   // 折叠内/外屏(内置)
-                android.util.Log.w("GlassService", "findGlassVd: 名字表失配,外接屏兜底 disp="
-                        + x.getDisplayId() + " name=" + nm);
-                return x;
-            }
-        } catch (Throwable ignored) { }
-        return null;
+        return GlassDisplay.findOrFallback(mDm);
     }
 
     private void showIdle(Display glass) {

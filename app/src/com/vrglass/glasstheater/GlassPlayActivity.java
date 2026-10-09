@@ -240,7 +240,7 @@ public class GlassPlayActivity extends Activity {
 
         registerReceiver(mUsbDetach, new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED));
         registerReceiver(mUsbPerm, new IntentFilter(ACT_USB_PERM));
-        mDm.registerDisplayListener(mDispListener, null);
+        GlassDisplay.addListener(this, mDispListener);   // ARCH-1①: 单点注册(主线程投递语义同原 null handler)
 
         VrController.start(this, mVrListener);  // V3: 手柄扫描+自动连接(已连则只换 Listener)
 
@@ -263,15 +263,9 @@ public class GlassPlayActivity extends Activity {
         return "视频 " + (mIndex + 1);
     }
 
-        private Display findGlassDisplay() {
-        for (Display d : mDm.getDisplays()) {
-            if (d.getDisplayId() == Display.DEFAULT_DISPLAY) continue;
-            String nm = d.getName();
-            if (nm == null) continue;
-            String u = nm.toUpperCase();
-            if (u.contains("HUAWEI") || u.contains("AV03") || u.contains("CV10")) return d;
-        }
-        return null;
+    /** ARCH-1①: 识别规则唯一权威实现收进 GlassDisplay(本文件原第三份副本已删) */
+    private Display findGlassDisplay() {
+        return GlassDisplay.find(mDm);
     }
 
     private void attachPresentation() {
@@ -637,7 +631,7 @@ public class GlassPlayActivity extends Activity {
         mHandler.removeCallbacks(mPoll);
         unregisterReceiver(mUsbDetach);
         unregisterReceiver(mUsbPerm);
-        mDm.unregisterDisplayListener(mDispListener);
+        GlassDisplay.removeListener(mDispListener);   // ARCH-1①: 单点注销
         releasePlayer();
         if (mPres != null) {
             try { mPres.dismiss(); } catch (Exception ignored) { }

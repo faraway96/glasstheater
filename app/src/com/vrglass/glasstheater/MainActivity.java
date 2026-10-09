@@ -253,7 +253,7 @@ public class MainActivity extends Activity {
         initTabs();   // 启动落影院 tab:不弹权限窗,只显示权限条(DES-01 §3.2 定稿流)
 
         // P0-7: 启动不再立即申请媒体权限(原 :128-131 移除);切进影院 tab 时申请
-        mDm.registerDisplayListener(mDispListener, null);   // C2: 字段注册,onDestroy 注销
+        GlassDisplay.addListener(this, mDispListener);   // C2: 字段注册,onDestroy 注销(ARCH-1① 单点注册)
 
         ensureNotifPermOnce();   // P1-12: POST_NOTIFICATIONS 一次性申请,失败不阻塞
 
@@ -704,15 +704,9 @@ public class MainActivity extends Activity {
         startActivity(it);
     }
 
+    /** ARCH-1①: 识别规则唯一权威实现收进 GlassDisplay(本文件原第二份副本已删) */
     private Display findGlassDisplay() {
-        for (Display dp : mDm.getDisplays()) {
-            if (dp.getDisplayId() == Display.DEFAULT_DISPLAY) continue;
-            String nm = dp.getName();
-            if (nm == null) continue;
-            String u = nm.toUpperCase();
-            if (u.contains("HUAWEI") || u.contains("AV03") || u.contains("CV10")) return dp;
-        }
-        return null;
+        return GlassDisplay.find(mDm);
     }
 
     /** 技术状态明细(收纳在眼镜 tab 折叠区;DES-02 §2) */
@@ -748,7 +742,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        mDm.unregisterDisplayListener(mDispListener);   // C2(VER-02 §2.6 C5): 修复重建泄漏
+        GlassDisplay.removeListener(mDispListener);   // C2(VER-02 §2.6 C5): 修复重建泄漏(ARCH-1① 单点注销)
         super.onDestroy();
     }
 }

@@ -351,7 +351,11 @@ public class VrGlRenderer {
             GLES20.glUniform4f(uCrop, cx0, cy0, cx1, cy1);
             float midX = cx0 + (cx1 - cx0) * 0.5f;          // SBS 3D:左右半幅分界
             int eyeW = mSbs3d ? Math.max(1, vw2 / 2) : vw2; // SBS 时单眼内容宽=整幅一半(修正宽高比)
-            if (m3dof) {
+            /* DEV-DISTORT H4: distgrid=镜上对照网格诊断态(独占画面, 不走任何常规绘制);
+             * 关(默认)时本分支短路, 下方路径与旧版逐位一致。 */
+            if (LensWarp.grid()) {
+                drawDistGrid(W, H);
+            } else if (m3dof) {
                 /* SBS 双视口,左右眼同姿(3DoF);roll 对齐面板几何(SBS-B: 左+90/右-90)。
                  * SBS 3D:左眼取左半幅、右眼取右半幅(uCrop 半窗),宽高比按单眼内容算 */
                 int rL = ((mode == 1) ? -90 : 90) + rotX;
@@ -425,6 +429,10 @@ public class VrGlRenderer {
         mInput = null;
         GLES20.glDeleteProgram(prog);
         GLES20.glDeleteProgram(prog3);
+        /* DEV-DISTORT H5: 懒建的 warp/网格 program 随 context 销毁(off 时为 0, 空操作) */
+        if (mProgWarp > 0) GLES20.glDeleteProgram(mProgWarp);
+        if (mProgGrid > 0) GLES20.glDeleteProgram(mProgGrid);
+        mProgWarp = 0; mProgGrid = 0;
         GLES20.glDeleteTextures(1, tex, 0);
         EGL14.eglMakeCurrent(disp, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
         EGL14.eglDestroySurface(disp, eglOut);
@@ -440,6 +448,13 @@ public class VrGlRenderer {
     private void drawEye3d(int prog, int aPos, int aUV, int uMVP, int uST, int uCrop, int uTex,
             float[] xform, float cx0, float cy0, float cx1, float cy1,
             int vx, int vy, int vpw, int vph, int contW, int contH, int rollImg) {
+        /* DEV-DISTORT H2: 畸变预校正开且 3D 场景在线 → 换 warp mesh 路径(华为同款思路);
+         * off(默认)或纯视频路径(mScene==null)走下方原代码, 与旧版逐位一致。
+         * warp 只动「采哪里的纹」, MVP/roll/FOV/轴系与原路径同一公式(H3 镜像), 投影零改动。 */
+        if (mScene != null && LensWarp.enabled() && ensureWarpRes()) {
+            drawEye3dWarp(xform, cx0, cy0, cx1, cy1, vx, vy, vpw, vph, contW, contH, rollImg);
+            return;
+        }
         GLES20.glUseProgram(prog);
         GLES20.glUniformMatrix4fv(uST, 1, false, xform, 0);
         GLES20.glUniform4f(uCrop, cx0, cy0, cx1, cy1);
@@ -505,6 +520,24 @@ public class VrGlRenderer {
     private final FloatBuffer mQuadUV = ByteBuffer.allocateDirect(8 * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
 
+    /* ---- DEV-DISTORT H1: 镜片畸变预校正 GL 资源(懒建, 首次 diston 才编译/烘焙; off=全 null 零开销) ----
+     * 网格静态烘焙一次(33×25 段, EXP-04 §3-A 建议 32×24 足够), 每帧只更新 4 个 uniform,
+     * 零逐帧堆分配(位姿/MVP 全部走预分配 scratch)。draw call 与 quad 路径 1:1(每眼仍 1 次)。 */
+    private int mProgWarp;                 // 0=未建
+    private int mWPos, mWMVP, mWST, mWCrop, mWTex, mWQuad, mWNdc, mWK, mWC, mWS;
+    private FloatBuffer mMeshPos;          // 单位平面网格顶点[-1,1]²(z=0), 静态
+    private java.nio.ShortBuffer mMeshIdx; // 三角形索引, 静态
+    private int mMeshIdxCount;
+    /* 网格对照诊断(distgrid)资源, 同样懒建 */
+    private int mProgGrid;
+    private int mGPos, mGWK, mGWC, mGWS, mGColor, mGYOff, mGFlag;
+    private FloatBuffer mGridBuf;
+    private int mGridVertCount;
+    /* warp 路径预分配 scratch(避免每帧堆分配; 仅 GL 线程触碰) */
+    private final float[] mSq = new float[4], mSqn = new float[4], mSV = new float[16],
+            mSProj = new float[16], mSRcam = new float[16], mSVeye = new float[16],
+            mSmvp = new float[16];
+
     /** 哈密顿积 (x,y,z,w) */
     private static float[] quatMul(float[] a, float[] b, float[] out) {
         float ax = a[0], ay = a[1], az = a[2], aw = a[3];
@@ -523,17 +556,263 @@ public class VrGlRenderer {
         return new float[]{x * s, y * s, z * s, (float) Math.cos(h)};
     }
 
-    /** 单位四元数 → 旋转矩阵(列主序) */
+    /** 单位四元数 → 旋转矩阵(列主序)。DEV-DISTORT: 原签名保留(原路径 snapshotView/drawEye3d
+     *  逐位不动), 实现委托预分配版, 数值与旧实现完全一致。 */
     private static float[] rotMatFromQuat(float[] q) {
+        float[] r = new float[16];
+        rotMatFromQuat(q, r);
+        return r;
+    }
+
+    /** 单位四元数 → 旋转矩阵(列主序, 写入调用方预分配 out;DEV-DISTORT warp 路径零堆分配用) */
+    private static void rotMatFromQuat(float[] q, float[] out) {
         float x = q[0], y = q[1], z = q[2], w = q[3];
         float xx = x * x, yy = y * y, zz = z * z;
         float xy = x * y, xz = x * z, yz = y * z;
         float wx = w * x, wy = w * y, wz = w * z;
-        return new float[]{
-                1 - 2 * (yy + zz), 2 * (xy + wz), 2 * (xz - wy), 0,
-                2 * (xy - wz), 1 - 2 * (xx + zz), 2 * (yz + wx), 0,
-                2 * (xz + wy), 2 * (yz - wx), 1 - 2 * (xx + yy), 0,
-                0, 0, 0, 1};
+        out[0] = 1 - 2 * (yy + zz); out[1] = 2 * (xy + wz); out[2] = 2 * (xz - wy); out[3] = 0;
+        out[4] = 2 * (xy - wz); out[5] = 1 - 2 * (xx + zz); out[6] = 2 * (yz + wx); out[7] = 0;
+        out[8] = 2 * (xz + wy); out[9] = 2 * (yz - wx); out[10] = 1 - 2 * (xx + yy); out[11] = 0;
+        out[12] = 0; out[13] = 0; out[14] = 0; out[15] = 1;
+    }
+
+    /* ================================================================
+     * DEV-DISTORT H3: 镜片畸变预校正 warp mesh(华为同款思路, EXP-04 §3 路线A)
+     * 模型: s(r)=k0+k1·r²+k2·r⁴+k3·r⁶(LensWarp 注释与报告§2);顶点着色器把采样 UV 按
+     * s(r)/s(R) 预扭曲(R=巨幕角点 NDC 半径, 角点钉住→不扩 FOV/不动投影矩阵, 红线合规)。
+     * 网格静态烘焙一次;每帧仅 4 组 uniform;零逐帧堆分配;每眼仍 1 次 draw call。
+     * ================================================================ */
+    private static final int WARP_SEG_X = 32, WARP_SEG_Y = 24;
+
+    /** warp 版单眼巨幕——位姿/MVP 逐行镜像 drawEye3d(两处同源, 勿单边修改);
+     * 差异仅: progWarp + 静态 33×25 网格 + 着色器内 UV 预扭曲。 */
+    private void drawEye3dWarp(float[] xform, float cx0, float cy0, float cx1, float cy1,
+            int vx, int vy, int vpw, int vph, int contW, int contH, int rollImg) {
+        GLES20.glUseProgram(mProgWarp);
+        GLES20.glUniformMatrix4fv(mWST, 1, false, xform, 0);
+        GLES20.glUniform4f(mWCrop, cx0, cy0, cx1, cy1);
+        GLES20.glUniform1i(mWTex, 0);
+
+        synchronized (mPoseLock) { System.arraycopy(mQ, 0, mSq, 0, 4); }
+        /* G=Q 直用约定与 drawEye3d 同(2026-10-06 实测定案, 详见其注释) */
+        mSqn[0] = -mSq[0]; mSqn[1] = -mSq[1]; mSqn[2] = -mSq[2]; mSqn[3] = mSq[3];
+        rotMatFromQuat(mSqn, mSV);                                   // R(G)ᵀ
+
+        float d = mDist;
+        float scale = Math.max(0.2f, mScale);
+        float halfW = d * (float) Math.tan(Math.toRadians(mScreenDeg) / 2f) * scale;
+        float aspect = contH > 0 ? contW / (float) contH : 16f / 9f;
+        float halfH = halfW / aspect;
+
+        Matrix.perspectiveM(mSProj, 0, fovY(), vpw / (float) vph, 0.05f, 200f);
+        Matrix.setIdentityM(mSRcam, 0);
+        Matrix.rotateM(mSRcam, 0, rollImg, 0, 0, 1);
+        Matrix.multiplyMM(mSVeye, 0, mSRcam, 0, mSV, 0);
+        Matrix.multiplyMM(mSmvp, 0, mSProj, 0, mSVeye, 0);
+        GLES20.glUniformMatrix4fv(mWMVP, 1, false, mSmvp, 0);
+
+        /* 巨幕角点在该眼视口 NDC 的半径(与 d 无关: 分子分母同含 d;随 scale/aspect/FOV 变) */
+        float t = (float) Math.tan(Math.toRadians(fovY()) / 2f);
+        float tanH = (float) Math.tan(Math.toRadians(mScreenDeg) / 2f) * scale;
+        float nX = tanH / (t * (vpw / (float) vph));
+        float nY = tanH / (t * aspect);
+        float k0 = LensWarp.k0(), k1 = LensWarp.k1(), k2 = LensWarp.k2(), k3 = LensWarp.k3();
+        float r2c = nX * nX + nY * nY;
+        float denom = k0 + k1 * r2c + k2 * r2c * r2c + k3 * r2c * r2c * r2c;
+        float ws = Math.abs(denom) > 1e-4f ? 1f / denom : 1f;   // 退化参数保护
+        GLES20.glUniform3f(mWQuad, halfW, halfH, -d);
+        GLES20.glUniform2f(mWNdc, nX, nY);
+        GLES20.glUniform4f(mWK, k0, k1, k2, k3);
+        GLES20.glUniform2f(mWC, LensWarp.cx(), LensWarp.cy());
+        GLES20.glUniform1f(mWS, ws);
+
+        GLES20.glViewport(vx, vy, vpw, vph);
+        mMeshPos.position(0);
+        GLES20.glVertexAttribPointer(mWPos, 3, GLES20.GL_FLOAT, false, 0, mMeshPos);
+        GLES20.glEnableVertexAttribArray(mWPos);
+        mMeshIdx.position(0);
+        GLES20.glDrawElements(GLES20.GL_TRIANGLES, mMeshIdxCount, GLES20.GL_UNSIGNED_SHORT, mMeshIdx);
+    }
+
+    /** 懒建 warp 资源(仅 GL 线程调用);失败置 -1 哨兵不再重试(渲染不中断, 回落原路径)。 */
+    private boolean ensureWarpRes() {
+        if (mProgWarp != 0) return mProgWarp > 0;
+        int p = buildWarpProgram();
+        if (p == 0) { mProgWarp = -1; return false; }
+        mWPos = GLES20.glGetAttribLocation(p, "aPos3");
+        mWMVP = GLES20.glGetUniformLocation(p, "uMVP");
+        mWST = GLES20.glGetUniformLocation(p, "uST");
+        mWCrop = GLES20.glGetUniformLocation(p, "uCrop");
+        mWTex = GLES20.glGetUniformLocation(p, "uTex");
+        mWQuad = GLES20.glGetUniformLocation(p, "uQuad");
+        mWNdc = GLES20.glGetUniformLocation(p, "uNdc");
+        mWK = GLES20.glGetUniformLocation(p, "uWK");
+        mWC = GLES20.glGetUniformLocation(p, "uWC");
+        mWS = GLES20.glGetUniformLocation(p, "uWS");
+        buildWarpMesh();
+        if (mWPos < 0 || mWMVP < 0 || mWST < 0 || mWCrop < 0 || mWTex < 0
+                || mWQuad < 0 || mWNdc < 0 || mWK < 0 || mWC < 0 || mWS < 0
+                || mMeshIdxCount == 0) {
+            GLES20.glDeleteProgram(p);
+            android.util.Log.w(TAG, "DEV-DISTORT warp 资源构建失败, 回落原路径");
+            mProgWarp = -1;
+            return false;
+        }
+        mProgWarp = p;
+        android.util.Log.i(TAG, "DEV-DISTORT warp mesh 就绪 " + WARP_SEG_X + "x" + WARP_SEG_Y
+                + " 段 k=" + LensWarp.state());
+        return true;
+    }
+
+    /** warp 着色器: 位置=单位平面×巨幕尺寸(MVP 与 quad 路径同);采样 UV=径向多项式预扭曲。 */
+    private static int buildWarpProgram() {
+        String vs = "attribute vec3 aPos3;\n"
+                + "uniform mat4 uMVP;\n"
+                + "uniform mat4 uST;\n"
+                + "uniform vec4 uCrop;\n"
+                + "uniform vec3 uQuad;\n"      // (halfW, halfH, -d)
+                + "uniform vec2 uNdc;\n"       // 巨幕角点 NDC 半径
+                + "uniform vec4 uWK;\n"        // k0..k3
+                + "uniform vec2 uWC;\n"        // 畸变中心
+                + "uniform float uWS;\n"       // 1/poly(|uNdc|)
+                + "varying vec2 vTC;\n"
+                + "void main(){"
+                + " gl_Position = uMVP * vec4(aPos3.x*uQuad.x, aPos3.y*uQuad.y, uQuad.z, 1.0);"
+                + " vec2 dvec = aPos3.xy*uNdc - uWC;"
+                + " float r2 = dot(dvec,dvec);"
+                + " float s = (uWK.x + uWK.y*r2 + uWK.z*r2*r2 + uWK.w*r2*r2*r2) * uWS;"
+                + " vec2 uvw = 0.5 + 0.5*(uWC + dvec*s)/uNdc;"
+                + " vTC = (uST * vec4(mix(uCrop.xy, uCrop.zw, uvw),0.0,1.0)).xy; }";
+        String fs = "#extension GL_OES_EGL_image_external : require\n"
+                + "precision mediump float;\n"
+                + "uniform samplerExternalOES uTex;\n"
+                + "varying vec2 vTC;\n"
+                + "void main(){ gl_FragColor = texture2D(uTex, vTC); }";
+        return buildLinkedProgram(vs, fs);
+    }
+
+    /** 静态单位平面网格(33×25 顶点, 三角形索引), 进程内烘焙一次。 */
+    private void buildWarpMesh() {
+        int cols = WARP_SEG_X + 1, rows = WARP_SEG_Y + 1;
+        mMeshPos = ByteBuffer.allocateDirect(cols * rows * 3 * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        for (int j = 0; j < rows; j++) {
+            for (int i = 0; i < cols; i++) {
+                mMeshPos.put(i / (float) WARP_SEG_X * 2f - 1f);
+                mMeshPos.put(j / (float) WARP_SEG_Y * 2f - 1f);
+                mMeshPos.put(0f);
+            }
+        }
+        mMeshPos.position(0);
+        mMeshIdx = ByteBuffer.allocateDirect(WARP_SEG_X * WARP_SEG_Y * 6 * 2)
+                .order(ByteOrder.nativeOrder()).asShortBuffer();
+        for (int j = 0; j < WARP_SEG_Y; j++) {
+            for (int i = 0; i < WARP_SEG_X; i++) {
+                short a = (short) (j * cols + i);
+                short b = (short) (a + 1);
+                short c = (short) (a + cols);
+                short e = (short) (c + 1);
+                mMeshIdx.put(a).put(b).put(c).put(b).put(e).put(c);
+            }
+        }
+        mMeshIdx.position(0);
+        mMeshIdxCount = WARP_SEG_X * WARP_SEG_Y * 6;
+    }
+
+    /* ---- DEV-DISTORT H4: 镜上畸变对照网格(cmd distgrid;诊断态独占画面) ----
+     * 每眼上半=未校正原始格(镜下看是弯的), 下半=同模型预扭曲格(校正对了镜下是直的)。
+     * 径向模型/中心与渲染路径同参数; 归一化半径取整视口角 √2(诊断固定参考, 与渲染的内容角点
+     * 归一不同——全局径向缩放不影响直线度判断, 差异见报告§5)。 */
+    private void drawDistGrid(int W, int H) {
+        if (!ensureGridRes()) return;
+        GLES20.glUseProgram(mProgGrid);
+        float k0 = LensWarp.k0(), k1 = LensWarp.k1(), k2 = LensWarp.k2(), k3 = LensWarp.k3();
+        float denom = k0 + k1 * 2f + k2 * 4f + k3 * 8f;          // r²=2 (√2²)
+        float ws = Math.abs(denom) > 1e-4f ? 1f / denom : 1f;
+        GLES20.glUniform4f(mGWK, k0, k1, k2, k3);
+        GLES20.glUniform2f(mGWC, LensWarp.cx(), LensWarp.cy());
+        GLES20.glUniform1f(mGWS, ws);
+        GLES20.glUniform4f(mGColor, 1f, 1f, 1f, 1f);
+        mGridBuf.position(0);
+        GLES20.glVertexAttribPointer(mGPos, 2, GLES20.GL_FLOAT, false, 0, mGridBuf);
+        GLES20.glEnableVertexAttribArray(mGPos);
+        GLES20.glLineWidth(2f);
+        int hw = Math.max(1, W / 2);
+        for (int e = 0; e < 2; e++) {
+            GLES20.glViewport(e * hw, 0, hw, H);
+            GLES20.glUniform1f(mGYOff, 0.5f);                    // 上半: 原始
+            GLES20.glUniform1f(mGFlag, 0f);
+            GLES20.glDrawArrays(GLES20.GL_LINES, 0, mGridVertCount);
+            GLES20.glUniform1f(mGYOff, -0.5f);                   // 下半: 预扭曲
+            GLES20.glUniform1f(mGFlag, 1f);
+            GLES20.glDrawArrays(GLES20.GL_LINES, 0, mGridVertCount);
+        }
+    }
+
+    private boolean ensureGridRes() {
+        if (mProgGrid != 0) return mProgGrid > 0;
+        String vs = "attribute vec2 aP;\n"
+                + "uniform vec4 uWK;\n"
+                + "uniform vec2 uWC;\n"
+                + "uniform float uWS;\n"
+                + "uniform float uYOff;\n"     // +0.5 上半 / -0.5 下半
+                + "uniform float uFlag;\n"     // 0=原样 1=预扭曲
+                + "void main(){"
+                + " vec2 p = vec2(aP.x, aP.y*0.5 + uYOff);"
+                + " vec2 dvec = p - uWC;"
+                + " float r2 = dot(dvec,dvec);"
+                + " float s = (uWK.x + uWK.y*r2 + uWK.z*r2*r2 + uWK.w*r2*r2*r2) * uWS;"
+                + " gl_Position = vec4(uWC + dvec*mix(1.0, s, uFlag), 0.0, 1.0); }";
+        String fs = "precision mediump float;\n"
+                + "uniform vec4 uColor;\n"
+                + "void main(){ gl_FragColor = uColor; }";
+        int p = buildLinkedProgram(vs, fs);
+        if (p == 0) { mProgGrid = -1; return false; }
+        mGPos = GLES20.glGetAttribLocation(p, "aP");
+        mGWK = GLES20.glGetUniformLocation(p, "uWK");
+        mGWC = GLES20.glGetUniformLocation(p, "uWC");
+        mGWS = GLES20.glGetUniformLocation(p, "uWS");
+        mGColor = GLES20.glGetUniformLocation(p, "uColor");
+        mGYOff = GLES20.glGetUniformLocation(p, "uYOff");
+        mGFlag = GLES20.glGetUniformLocation(p, "uFlag");
+        /* 21×21 格线(0.1 步进): 竖 21 条 + 横 21 条, 每条 2 顶点 */
+        mGridBuf = ByteBuffer.allocateDirect(42 * 2 * 2 * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        for (int i = 0; i <= 20; i++) {
+            float t = i / 10f - 1f;
+            mGridBuf.put(t).put(-1f).put(t).put(1f);             // 竖线
+            mGridBuf.put(-1f).put(t).put(1f).put(t);             // 横线
+        }
+        mGridBuf.position(0);
+        mGridVertCount = 84;
+        if (mGPos < 0 || mGWK < 0 || mGWC < 0 || mGWS < 0 || mGColor < 0
+                || mGYOff < 0 || mGFlag < 0) {
+            GLES20.glDeleteProgram(p);
+            android.util.Log.w(TAG, "DEV-DISTORT 网格资源构建失败");
+            mProgGrid = -1;
+            return false;
+        }
+        mProgGrid = p;
+        return true;
+    }
+
+    /** 两个新着色器共用的编译链接(fail→0, 不抛不崩; 原有 buildProgram/buildProgram3 不动)。 */
+    private static int buildLinkedProgram(String vs, String fs) {
+        int[] ok = new int[1];
+        int v = GLES20.glCreateShader(GLES20.GL_VERTEX_SHADER);
+        GLES20.glShaderSource(v, vs);
+        GLES20.glCompileShader(v);
+        int f = GLES20.glCreateShader(GLES20.GL_FRAGMENT_SHADER);
+        GLES20.glShaderSource(f, fs);
+        GLES20.glCompileShader(f);
+        int p = GLES20.glCreateProgram();
+        GLES20.glAttachShader(p, v);
+        GLES20.glAttachShader(p, f);
+        GLES20.glLinkProgram(p);
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0);
+        GLES20.glDeleteShader(v);
+        GLES20.glDeleteShader(f);
+        return ok[0] == GLES20.GL_TRUE ? p : 0;
     }
 
     private static int buildProgram3() {

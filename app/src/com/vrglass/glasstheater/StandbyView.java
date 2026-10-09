@@ -215,6 +215,16 @@ public class StandbyView extends View {
     /** Dock 模式格二态标签(「进 VR 桌面」/「回 2D 桌面」) */
     public void setModeLabel(String s) { mModeLabel = s; invalidate(); }
 
+    /* V3-PAD(DES-05 §6-3): Dock 第 4 格「测试」→「手柄」——标签随类型/在线态
+     * (GlassService.padCellLabel 喂给);命中区 RG_TEST/坐标零改动,Dock 保持 4 格。 */
+    private String mPadCell = "手柄";
+
+    /** Dock「手柄」格标签喂给(「手柄·模拟触摸」/「手柄·未连接」等;空值回退「手柄」) */
+    public void setPadCell(String s) {
+        mPadCell = s == null || s.length() == 0 ? "手柄" : s;
+        invalidate();
+    }
+
     /** 亮度回喂(托盘激活态 + Dock「亮度·100%」标签) */
     public void setBrightnessPct(int pct) { mBriPct = pct; invalidate(); }
 
@@ -588,7 +598,7 @@ public class StandbyView extends View {
         drawDockCell(c, RG_MODE, mModeLabel, R_MODE, flash);
         drawDockCell(c, RG_OFF, "关闭画面", R_OFF, flash);
         drawDockCell(c, RG_BRI, "亮度·" + mBriPct + "%", R_BRI, flash);
-        drawDockCell(c, RG_TEST, "测试", R_TEST, flash);
+        drawDockCell(c, RG_TEST, mPadCell, R_TEST, flash);   // V3-PAD §6-3: 「测试」→「手柄」格
     }
 
     private void drawDockCell(Canvas c, RectF r, String label, int rid, boolean flash) {

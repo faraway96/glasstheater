@@ -333,6 +333,12 @@ public class GlassService extends Service {
     private final OneEuro mEuroGX = new OneEuro(1f, 0.007f, 1f);
     private final OneEuro mEuroGY = new OneEuro(1f, 0.007f, 1f);
     private long mLastGazeMs;
+    /* ---- V3-PAD(DES-05 §7.2): 四类型手柄选择器服务侧状态(全部私有实例字段) ----
+     * 类型唯一写点=cmd ctrltype 分支(经 ConfigStore 落盘);本类零新增静态可变字段。 ---- */
+    private final VirtualPadSource mVPad = VirtualPadSource.get();
+    private String mCtrlType = ConfigStore.CTRL_T1;    // 当前类型(t1/t3/t4;onCreate 恢复)
+    private long mConfirmFreezeUntil;                  // T4 确认去抖窗(§4.3: down 后 120ms 姿态帧丢弃)
+    private float mGazeSens = 1f;                      // T4 灵敏度系数(§4.4;缺省 1.0=原行为)
     private boolean mTestMode;
     private boolean mDeskSettlePosted;   // 桌面 4s 稳定窗在途标志
     /* ---- FIX-01②: 2D→3D handoff 零空档 ----
@@ -410,6 +416,29 @@ public class GlassService extends Service {
         @Override public void onPointerSrcChanged(int src) { syncPhoneGaze(); }
     };
 
+    /** V3-PAD(DES-05 §3.3): 虚拟手柄转发宿主——onTouch/onButton 直连 mVrListener 现有链
+     *  (handleTouch/handleButton/maybeDoubleTapRecenter 原样复用);onState 不委托
+     *  mVrListener(其断连隐指针分支以 VrController.isConnected() 为准,虚拟态可见性
+     *  由 ctrlOnline() 在 pushPose/updateStandbyInfo 决定)。 */
+    private final VirtualPadSource.Host mVPadHost = new VirtualPadSource.Host() {
+        @Override public void onTouch(int x, int y, boolean contact) {
+            if (mDeskScene != null) mDeskScene.onTouch(x, y, contact);
+            handleTouch(x, y, contact);
+        }
+        @Override public void onButton(int bit, boolean down) {
+            if (mDeskScene != null) mDeskScene.onButton(bit, down);
+            if (bit == 0 && down) maybeDoubleTapRecenter();
+            handleButton(bit, down);
+        }
+        @Override public void onState(String s) {
+            mVrState = s;
+            updateStandbyInfo();
+        }
+        @Override public void onGesture(String desc) {
+            android.util.Log.i("GlassService", "虚拟手柄: " + desc);
+        }
+    };
+
     /** 双击触摸板=回正(两次下降沿 <300ms;docs/07 §4.6) */
     private long mLastPadDownMs;
     private void maybeDoubleTapRecenter() {
@@ -429,6 +458,8 @@ public class GlassService extends Service {
     /** 手机源数据:桌面射线(源=2 时替换手柄射线) + 2D 指针投影(与手柄同一出口) */
     private final PhoneGazeSource.Sink mGazeSink = new PhoneGazeSource.Sink() {
         @Override public void onGaze(float[] qDelta, float yawDeg, float pitchDeg) {
+            // V3-PAD(DES-05 §4.3): 确认去抖窗——down 已命中,窗内姿态帧丢弃(光标不漂移)
+            if (android.os.SystemClock.uptimeMillis() < mConfirmFreezeUntil) return;
             if (mDeskScene != null && VrController.getPointerSrc() == 2) {
                 mDeskScene.onHandlePose(qDelta);   // 射线方向改由手机驱动
             }
@@ -438,8 +469,8 @@ public class GlassService extends Service {
             if (VrController.getPointerSrc() != 2 || mIdle == null) return;
             if (now - mLastGazeMs < 16) return;    // ~60Hz
             mLastGazeMs = now;
-            mPtrX = clampf(S / 2f + mGazeYaw * PTR_K, 120, S - 120);
-            mPtrY = clampf(S / 2f - mGazePitch * PTR_K, 120, S - 120);
+            mPtrX = clampf(S / 2f + mGazeYaw * PTR_K * mGazeSens, 120, S - 120);   // V3-PAD §4.4 灵敏度
+            mPtrY = clampf(S / 2f - mGazePitch * PTR_K * mGazeSens, 120, S - 120);
             pushPose();   // → 待机页/测试页渲染更新(桌面 HUD P3 接)
         }
     };
@@ -462,6 +493,145 @@ public class GlassService extends Service {
     /** 外部命令入口:手机音量键确认 / 触屏双指回正(本 App Activity 前台时拦截转发) */
     public static void notifyPhoneConfirm(Context c) { sendCmd(c, "phoneconfirm"); }
     public static void notifyPhoneRecenter(Context c) { sendCmd(c, "phonerecenter"); }
+
+    /* ---- V3-PAD(DES-05 §7.2): 类型绑定/在线判定/手柄段文案(全部新增私有方法+分支) ---- */
+
+    /** 当前是否虚拟手柄类型(T3 模拟·触摸 / T4 模拟·指针) */
+    private boolean isVirtualCtrl() {
+        return !ConfigStore.CTRL_T1.equals(mCtrlType);
+    }
+
+    /** DES-05 §3.4: 控制源在线判定(本批唯一必增行为点)——T3/T4 看虚拟源 isActive(),
+     *  T1 看 BLE;T3/T4 下 BLE 未连不再导致指针静默失效。原 VrController.isConnected()
+     *  读点(pushPose ×2 / updateStandbyInfo ×1)替换为本方法。 */
+    private boolean ctrlOnline() {
+        return isVirtualCtrl() ? mVPad.isActive() : VrController.isConnected();
+    }
+
+    /** 手柄类型绑定(幂等;cmd ctrltype 唯一触发+onCreate 恢复):置 SRC+切 Listener
+     *  提供方+(T4)手机源启停(经 setter 内 SrcListener)。切模拟不断 BLE(§2.2):
+     *  只摘/回挂服务侧 mVrListener,GATT 连接态原样保留。 */
+    private void rebindCtrlSource() {
+        mCtrlType = ConfigStore.getCtrlType(this);
+        if (ConfigStore.CTRL_T4.equals(mCtrlType)) {
+            VrController.setPointerSrc(2);   // T4=手机陀螺仪源(setter 回调启停手机源)
+        } else if (ConfigStore.CTRL_T3.equals(mCtrlType)) {
+            VrController.setPointerSrc(1);   // T3 借道 SRC=1 管线(触点绝对映射,数据源直喂)
+        } else if (VrController.getPointerSrc() == 2) {
+            VrController.setPointerSrc(0);   // 回 T1:从手机源退出到指向子模式
+        }
+        if (isVirtualCtrl()) {
+            VrController.removeListener(mVrListener);   // 提供方切换:服务侧不再消费 BLE 事件
+            mVPad.start(mVPadHost);
+        } else {
+            mVPad.stop();
+            if (mVrOwned || mIdle != null) VrController.start(this, mVrListener);   // 原路径
+            else VrController.addListener(mVrListener);   // 未启过 BLE:只回挂,不自行开扫描
+        }
+        refreshFgNoti();          // §7.2-4: 通知栏「手柄面板」action 随类型
+        updateStandbyInfo();      // 状态行/Dock 手柄格即时刷新(§8 清单9: ≤1s 生效)
+        android.util.Log.i("GlassService", "V3-PAD: ctrltype=" + mCtrlType
+                + " src=" + VrController.getPointerSrc()
+                + " bleConn=" + VrController.isConnected());
+    }
+
+    /** showIdle/showDesk 原直启点收口(两处调用点替换,均在本批枚举):按当前类型决定
+     *  挂虚拟源还是走原 VrController.start(T1 行为逐位一致);模拟态不启 BLE。 */
+    private void ensureCtrlBound() {
+        if (isVirtualCtrl()) {
+            mVPad.start(mVPadHost);
+            return;
+        }
+        VrController.start(this, mVrListener);
+    }
+
+    /** V3-PAD §6-5: 状态行手柄段——T1「手柄 85%」;T3/T4「手柄 · 模拟触摸」;
+     *  BLE 在线但选模拟 → 追加「真柄在线未使用」(不断链可见性,§2.2)。 */
+    private String padSegment() {
+        if (isVirtualCtrl()) {
+            String s = "手柄 · " + ConfigStore.ctrlTypeName(mCtrlType);
+            if (VrController.isConnected()) s += " · 真柄在线未使用";
+            return s;
+        }
+        int batt = VrController.getBattery();
+        return "手柄 " + (batt >= 0 ? batt + "%" : "--");
+    }
+
+    /** V3-PAD §6-3: Dock「手柄」格标签(当前类型+在线态;命中区/坐标零改动) */
+    private String padCellLabel() {
+        if (!ctrlOnline()) return "手柄·未连接";
+        return "手柄·" + ConfigStore.ctrlTypeName(mCtrlType);
+    }
+
+    /** V3-PAD §6-3/6-4: Dock「手柄」格动作——眼镜端只出可见提示,拉起手机端
+     *  (模拟类型→手柄面板,T1→参数化测试页);眼镜端测试页仅诊断 cmd "test" 可入。 */
+    private void padCellAction() {
+        if (mStandby != null) {
+            mStandby.setStatusLine("手柄设置与测试在手机 App", StandbyView.STATUS_GUIDE);
+        }
+        try {
+            Intent it = new Intent(this, isVirtualCtrl() ? CtrlPadActivity.class
+                    : ControllerTestActivity.class);
+            if (isVirtualCtrl()) it.putExtra("mode", mCtrlType);
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(it);
+        } catch (Throwable t) {
+            android.util.Log.w("GlassService", "拉起手机端手柄页失败 " + t);
+        }
+    }
+
+    /** V3-PAD §7.2-4: FGS 常驻通知随类型刷新——T3/T4 生效期附「手柄面板」action
+     *  (startForeground 同 id 重发;T1 回基本通知)。onCreate 原构建保持不动。 */
+    private void refreshFgNoti() {
+        try {
+            Notification.Builder b = new Notification.Builder(this, CH)
+                    .setSmallIcon(android.R.drawable.ic_media_play)
+                    .setContentTitle("GlassTheater")
+                    .setContentText(isVirtualCtrl()
+                            ? "手柄 · " + ConfigStore.ctrlTypeName(mCtrlType) + " 生效中"
+                            : "眼镜服务运行中")
+                    .setOngoing(true)
+                    .addAction(mirrorAction());
+            if (isVirtualCtrl()) b.addAction(padAction());
+            Notification n = b.build();
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(1, n,
+                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                startForeground(1, n);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("GlassService", "通知刷新失败 " + t);
+        }
+    }
+
+    /** [手柄面板] action(PendingIntent → CtrlPadActivity,携带当前模式) */
+    private Notification.Action padAction() {
+        Intent it = new Intent(this, CtrlPadActivity.class);
+        it.putExtra("mode", mCtrlType);
+        android.app.PendingIntent pi = android.app.PendingIntent.getActivity(this, 1, it,
+                android.app.PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Action.Builder(null, "手柄面板", pi).build();
+    }
+
+    /* ---- V3-PAD(DES-05): 选择器/面板手机端静态入口(cmd 总线包装,零新增静态可变字段) ---- */
+
+    /** 选择器类型切换(MainActivity 调;类型先落盘 ConfigStore,服务端回读绑定) */
+    public static void notifyCtrlType(Context c) { sendCmd(c, "ctrltype"); }
+
+    /** 面板「翻页」钮(dir=+1 下一页 / -1 上一页;落 pageStep 同一入口,§3.2) */
+    public static void notifyPadPage(Context c, int dir) {
+        try {
+            Intent i = new Intent(c, GlassService.class);
+            i.putExtra("cmd", "padpage");
+            i.putExtra("dir", dir);
+            if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
+            else c.startService(i);
+        } catch (Throwable ignored) { }
+    }
+
+    /** T4 灵敏度档切换(测试页调;服务端回读档位刷新系数) */
+    public static void notifyGazeSens(Context c) { sendCmd(c, "gazesens"); }
 
     /** One-tap: desk mode + show now (glasses must be plugged)
      *  ARCH-1②: 直写 sDeskMode 收编为 cmd desk3d(既有分支内 sDeskMode=true 原样);
@@ -653,11 +823,11 @@ public class GlassService extends Service {
             mTestPad.setTouch(mTouchX, mTouchY, mTouchOn);
             mTestPad.setPtrPressed(pressing);
             mTestPad.update(mPressed, mCounts, mYaw, mPitch, mRoll,
-                    mPtrX, mPtrY, VrController.isConnected());
+                    mPtrX, mPtrY, ctrlOnline());   // V3-PAD §3.4: 原 isConnected() 读点替换
         } else if (mStandby != null && mVdPres == null) {
             // DEV-VD: 上镜态 2D 桌面被 VD 呈现覆盖,暂停其位姿重绘(§8.2: 合成器只画 VD 纹理)
             mStandby.setPtrPressed(pressing);
-            mStandby.setPointer(mPtrX, mPtrY, VrController.isConnected());
+            mStandby.setPointer(mPtrX, mPtrY, ctrlOnline());   // V3-PAD §3.4: 原读点替换
         }
         if (mVdPres != null && mVd != null) {
             mVd.onPointer(mPtrX, mPtrY);   // DEV-VD: VD 光标跟随(§8.3 Y−350 映射在会话内)
@@ -740,7 +910,7 @@ public class GlassService extends Service {
             return;
         }
         switch (r) {
-            case StandbyView.R_TEST:   mStandby.flashRegion(r); enterTest(); break;
+            case StandbyView.R_TEST:   mStandby.flashRegion(r); padCellAction(); break;   // V3-PAD §6-3: 测试格→手柄格
             case StandbyView.R_MODE:   mStandby.flashRegion(r); toggleStandbyMode(); break;
             case StandbyView.R_OFF:    mStandby.flashRegion(r); softCloseScreen(); break;
             case StandbyView.R_BRI:    mStandby.toggleTray(); break;   // 开/合托盘(托盘本身即反馈,免闪)
@@ -1292,9 +1462,10 @@ public class GlassService extends Service {
     private void updateStandbyInfo() {
         if (mStandby == null) return;
         mStandby.setClock(mFmt.format(new Date()), mDateFmt.format(new Date()));   // DEV-DESK2D: 时钟+日期
-        boolean c = VrController.isConnected();
+        boolean c = ctrlOnline();   // V3-PAD §3.4: 在线判定随类型(原 VrController.isConnected())
         int batt = VrController.getBattery();
         mStandby.setModeLabel(sDeskMode ? "回 2D 桌面" : "进 VR 桌面");   // Dock 模式格二态(DES-04 §4.1 14a)
+        mStandby.setPadCell(padCellLabel());   // V3-PAD §6-3: Dock「测试」格→「手柄」格(类型+在线态)
         /* DEV-DESK2D(F8): setInfo/setTip 合并为单槽状态行(DES-04 §1.1,一次只说一件事)。
          * 优先级: 上镜提示(10s,DEV-VD) > 投屏请求提示(10s) > 引导(USB 待授权=警示黄,其余=琥珀) > 状态摘要(三级灰)。
          * 原 3 行状态区/emoji 随四段改版移除(DES-04 §3.2 无 emoji 铁律)。 */
@@ -1307,8 +1478,7 @@ public class GlassService extends Service {
         } else if (!blePermOk() || !c) {
             mStandby.setStatusLine(computeGuideTip(c), StandbyView.STATUS_GUIDE);
         } else {
-            mStandby.setStatusLine("眼镜已连接 · 手柄 "
-                    + (batt >= 0 ? batt + "%" : "--")
+            mStandby.setStatusLine("眼镜已连接 · " + padSegment()   // V3-PAD §6-5: 手柄段随类型
                     + " · " + (sDeskMode ? "VR 模式" : "标准模式"), StandbyView.STATUS_STATE);
         }
     }
@@ -1318,6 +1488,9 @@ public class GlassService extends Service {
     private String computeGuideTip(boolean padConnected) {
         if (!isUsbGranted(this) && hasImuDevice(this)) {
             return "眼镜待授权:VR 头动需要,手机「眼镜」页可授权";
+        }
+        if (isVirtualCtrl()) {   // V3-PAD: 模拟手柄不依赖 BLE——BLE 缺权/未连不再引导(§2.2)
+            return sDeskMode ? "手机可在「眼镜」页切回标准模式" : "手机上可选 VR 模式体验 3D 桌面";
         }
         if (!blePermOk()) {
             return "缺蓝牙权限:手柄连接需要,手机「手柄」页可授权";
@@ -1383,6 +1556,9 @@ public class GlassService extends Service {
             startForeground(1, n);
         registerReceiver(mDetach, new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED));
         VrController.setSrcListener(mSrcListener);   // ARCH-1②: 切源副作用单监听注册
+        // V3-PAD(DES-05 §8 清单8): 服务被杀重启 → 手柄类型粘性恢复(绑定+通知+SRC 对齐)
+        mGazeSens = ConfigStore.GAZE_SENS_FACTORS[ConfigStore.getGazeSensIdx(this)];
+        rebindCtrlSource();
         mHandler.post(mReconcile);
         sLive = this;   // ARCH-1④: 巨幕页静态出口 theaterImu() 用
         sUp = true;   // DEV-V1UX(P0-2): 状态卡只读查询用(VER-02: 私有, 经 isServiceUp() 只读)
@@ -1459,9 +1635,30 @@ public class GlassService extends Service {
             }
             else if ("phoneconfirm".equals(cmd)) {                     // C2: 手机音量键/轻点=确认
                 if (VrController.getPointerSrc() == 2) {
+                    // V3-PAD(DES-05 §4.3): 命中取 down 时刻指向,120ms 姿态去抖窗防点按晃动
+                    mConfirmFreezeUntil = android.os.SystemClock.uptimeMillis() + 120;
                     if (mDeskScene != null) mDeskScene.onButton(0, true);   // 桌面=射线确认
                     else handlePrimaryDown();                                // 待机页=命中测试
                 }
+            }
+            else if ("ctrltype".equals(cmd)) {    // V3-PAD(DES-05 §2.2): 选择器类型切换唯一写点
+                rebindCtrlSource();
+                toast("手柄 → " + ConfigStore.ctrlTypeName(mCtrlType)
+                        + (isVirtualCtrl() && VrController.isConnected()
+                        ? "（真柄在线但未使用）" : ""));
+            }
+            else if ("padpage".equals(cmd)) {     // V3-PAD(§3.2): 面板「翻页」钮→pageStep 同一入口
+                int dir = i.getIntExtra("dir", 1);
+                if (mVdPres != null && mVd != null) {
+                    mVd.onPadLift(400f, dir > 0 ? -400f : 400f);   // VD:快滑语义注入(内部 SRC=1 守卫)
+                } else if (mStandby != null) {
+                    mStandby.pageStep(dir > 0 ? 1 : -1);
+                }
+            }
+            else if ("gazesens".equals(cmd)) {    // V3-PAD(§4.4): T4 灵敏度三档(测试页切换)
+                mGazeSens = ConfigStore.GAZE_SENS_FACTORS[ConfigStore.getGazeSensIdx(this)];
+                int idx = ConfigStore.getGazeSensIdx(this);
+                toast("指针灵敏度 → " + (idx == 0 ? "低" : (idx == 1 ? "中" : "高")));
             }
             else if ("phonerecenter".equals(cmd)) {                    // C2: 触屏双指=回正记参考
                 if (mPhoneGaze != null) {
@@ -1634,7 +1831,7 @@ public class GlassService extends Service {
             java.util.Arrays.fill(mCounts, 0);
             java.util.Arrays.fill(mPressed, false);
             mVrOwned = true;
-            VrController.start(this, mVrListener);   // 手柄一连,待机页即出指针
+            ensureCtrlBound();   // V3-PAD: 原直启点收口(T1=原 VrController.start 行为逐位一致)
             updateStandbyInfo();
         } catch (Throwable t) {
             android.util.Log.e("GlassService", "showIdle 失败", t);
@@ -1750,12 +1947,9 @@ public class GlassService extends Service {
                                 if (p != null) mDeskMedia.playPath(p);
                             }
                             @Override public void onPointerSrcCycle() {
-                                // ARCH-1②: setter 唯一写口(启停手机源经 SrcListener 在 setter 内完成)
-                                VrController.setPointerSrc(
-                                        (VrController.getPointerSrc() + 1) % 3);   // 0/1/2(C2 手机源)
-                                toast("指针源 → " + (VrController.getPointerSrc() == 1 ? "触摸板拖动"
-                                        : (VrController.getPointerSrc() == 0 ? "倾斜+磁偏航" : "手机陀螺仪")));
-                                if (mDeskScene != null) mDeskScene.invalidateSettings();
+                                // V3-PAD 6-2(DES-05 §6): 控制源选择统一手机端——桌面不再渲染
+                                // 三键入口,本回调保留(DeskScene.Host 接口零改动)但为空实现;
+                                // togglePointerSrc(诊断)与选择器成为仅存写路径(setter 收口)。
                             }
                             @Override public void onPhoneRecenter() {   // C2: 面板按钮回正记参考
                                 if (mPhoneGaze != null) {
@@ -1798,7 +1992,7 @@ public class GlassService extends Service {
         }
         mTestMode = false;
         mVrOwned = true;
-        VrController.start(this, mVrListener);   // 手柄一连即出射线(P2 交互件)
+        ensureCtrlBound();   // V3-PAD: 原直启点收口(同 showIdle)
         startDeskImu();
         syncPhoneGaze();   // C2: 源=2 时手机陀螺仪射线接管(docs/00 §2)
         // 首次进入自动回正: IMU 流稳定后把"正前"定为当前视线(手柄 Home 长按/双击触摸板仍可手动)

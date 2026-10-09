@@ -114,26 +114,11 @@ public final class SettingsUi {
         });
         root.addView(vol);
 
-        root.addView(label(c, "控制源(手动, 不自动降级)"));
-        LinearLayout srcRow = new LinearLayout(c);
-        srcRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] srcNames = {"倾斜", "触摸板", "手机陀螺仪"};
-        for (int i = 0; i < 3; i++) {
-            final int idx = i;
-            Button b = new Button(c);
-            b.setText(srcNames[i]);
-            b.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) {
-                    VrController.setPointerSrc(idx);   // ARCH-1②: setter 唯一写口
-                    h.onPointerSrc(idx);
-                    h.toast("指针源 → " + (idx == 1 ? "触摸板拖动"
-                            : (idx == 0 ? "倾斜+磁偏航" : "手机陀螺仪")));
-                }
-            });
-            srcRow.addView(b, new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        }
-        root.addView(srcRow);
+        /* V3-PAD(DES-05 §6-1): 控制源三键退役——控制源选择统一手机端(用户定调)。
+         * 原位换只读说明行:躺着可知当前手柄,更换去手机 App;Hooks.onPointerSrc 回调
+         * 保留(接口零改动,桌面不再产生该事件)。写路径唯一=手机端选择器(setter 收口)。 */
+        root.addView(label(c, "手柄：" + com.vrglass.glasstheater.ConfigStore.ctrlTypeName(c)
+                + " · 在手机 App 更换"));
 
         LinearLayout btnRow = new LinearLayout(c);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);

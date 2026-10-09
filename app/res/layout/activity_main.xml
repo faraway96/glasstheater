@@ -401,28 +401,161 @@
                     android:padding="@dimen/space_card_pad"
                     android:layout_marginTop="@dimen/space_card_gap">
 
+                    <!-- V3-PAD(DES-05 §2): 区标题行——「手柄」+ 右侧状态字(pad_state 原 id 保留) -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical">
+
+                        <TextView
+                            style="@style/GT.SectionHeader"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="手柄"/>
+
+                        <TextView
+                            android:id="@+id/pad_state"
+                            style="@style/GT.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:gravity="end"
+                            android:text="未连接 · 唤醒后自动重连"/>
+                    </LinearLayout>
+
+                    <!-- 类型单选行 ×4(行高 56dp;选中=btn_mode_active 胶囊,未选中无底无框;
+                         6DoF 灰显「即将支持」不可选。选中态/文案由 MainActivity 刷新) -->
+                    <LinearLayout
+                        android:id="@+id/ctrl_row_t1"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:minHeight="56dp"
+                        android:gravity="center_vertical"
+                        android:paddingStart="12dp" android:paddingEnd="12dp"
+                        android:paddingTop="8dp" android:paddingBottom="8dp"
+                        android:layout_marginTop="8dp"
+                        android:clickable="true" android:focusable="true">
+
+                        <TextView
+                            android:id="@+id/ctrl_title_t1"
+                            style="@style/GT.Body"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="3DoF 手柄"/>
+
+                        <TextView
+                            android:id="@+id/ctrl_sub_t1"
+                            style="@style/GT.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="未连接 · 唤醒即自动重连"/>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/ctrl_row_t2"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:minHeight="56dp"
+                        android:gravity="center_vertical"
+                        android:paddingStart="12dp" android:paddingEnd="12dp"
+                        android:paddingTop="8dp" android:paddingBottom="8dp">
+
+                        <TextView
+                            android:id="@+id/ctrl_title_t2"
+                            style="@style/GT.Body"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="6DoF 手柄"/>
+
+                        <TextView
+                            android:id="@+id/ctrl_sub_t2"
+                            style="@style/GT.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="即将支持"/>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/ctrl_row_t3"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:minHeight="56dp"
+                        android:gravity="center_vertical"
+                        android:paddingStart="12dp" android:paddingEnd="12dp"
+                        android:paddingTop="8dp" android:paddingBottom="8dp"
+                        android:clickable="true" android:focusable="true">
+
+                        <TextView
+                            android:id="@+id/ctrl_title_t3"
+                            style="@style/GT.Body"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="模拟 · 触摸"/>
+
+                        <TextView
+                            android:id="@+id/ctrl_sub_t3"
+                            style="@style/GT.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="手机屏当触摸板 · 无需连接"/>
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/ctrl_row_t4"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:minHeight="56dp"
+                        android:gravity="center_vertical"
+                        android:paddingStart="12dp" android:paddingEnd="12dp"
+                        android:paddingTop="8dp" android:paddingBottom="8dp"
+                        android:clickable="true" android:focusable="true">
+
+                        <TextView
+                            android:id="@+id/ctrl_title_t4"
+                            style="@style/GT.Body"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="模拟 · 指针"/>
+
+                        <TextView
+                            android:id="@+id/ctrl_sub_t4"
+                            style="@style/GT.Caption"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="手机陀螺仪当指向柄 · 无需连接"/>
+                    </LinearLayout>
+
                     <Button
                         android:id="@+id/vrctrl"
                         style="@style/GT.Button.Primary"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:minHeight="56dp"
+                        android:layout_marginTop="10dp"
                         android:text="连接手柄"/>
 
                     <TextView
-                        android:id="@+id/pad_state"
                         style="@style/GT.Caption"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:text="未连接 · 唤醒后自动重连"/>
+                        android:text="切换即时生效;真柄唤醒即自动重连,双击触摸板=回正。"/>
 
-                    <TextView
-                        style="@style/GT.Caption"
+                    <Button
+                        android:id="@+id/pad_test_entry"
+                        style="@style/GT.Button.Ghost"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:text="手柄唤醒即自动重连;双击触摸板=回正;10 分钟未连接自动停扫。"/>
+                        android:text="手柄测试 →"/>
                 </LinearLayout>
 
                 <!-- 技术明细折叠(页内内容,不移诊断中心;§4.4) -->

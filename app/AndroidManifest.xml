@@ -79,6 +79,13 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>
 
+        <!-- V3-PAD(DES-05 §3.1): 模拟手柄双模式面板(拍板① 横屏锁定,不跟随系统旋转) -->
+        <activity android:name=".CtrlPadActivity"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>
+
         <activity android:name=".DeskPreviewActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"/>

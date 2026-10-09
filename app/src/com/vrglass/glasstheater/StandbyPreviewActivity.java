@@ -131,7 +131,7 @@ public class StandbyPreviewActivity extends Activity {
         switch (r) {
             case StandbyView.R_TEST:
                 mView.flashRegion(r);
-                toast("命中:测试格(线上=enterTest)");
+                toast("命中:手柄格(线上=拉起手机端手柄页;眼镜端测试页仅诊断 cmd 可入)");
                 break;
             case StandbyView.R_MODE:
                 mView.flashRegion(r);

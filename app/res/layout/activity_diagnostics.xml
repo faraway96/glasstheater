@@ -287,7 +287,7 @@
                     <TextView style="@style/GT.Caption"
                         android:layout_width="match_parent" android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="按键 · 姿态 · 90° 校准"/>
+                        android:text="真柄硬件 · 模拟触摸 · 模拟指针(参数化)"/>
                 </LinearLayout>
                 <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
             </LinearLayout>

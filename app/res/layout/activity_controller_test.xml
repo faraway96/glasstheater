@@ -1,14 +1,65 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- V3-PAD(DES-05 §5): 参数化手柄测试页——顶部三分段切换(ViewFlipper 原生控件):
+     子页0=真柄·3DoF(原内容平移,逻辑零改动) / 子页1=模拟·触摸 / 子页2=模拟·指针(Java 建)。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true">
+    android:orientation="vertical">
 
+    <!-- 三段分段切换(选中态 btn_mode_active 胶囊,由代码刷新) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="12dp">
+        android:orientation="horizontal"
+        android:padding="8dp">
+
+        <Button
+            android:id="@+id/seg_real"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="48dp"
+            android:textAllCaps="false"
+            android:text="真柄·3DoF"/>
+
+        <Button
+            android:id="@+id/seg_touch"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:minHeight="48dp"
+            android:textAllCaps="false"
+            android:text="模拟·触摸"/>
+
+        <Button
+            android:id="@+id/seg_gaze"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:minHeight="48dp"
+            android:textAllCaps="false"
+            android:text="模拟·指针"/>
+    </LinearLayout>
+
+    <ViewFlipper
+        android:id="@+id/ctl_flipper"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <!-- ═══ 子页0: 真柄·3DoF(原页内容整体平移,逐行未动) ═══ -->
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="12dp">
 
         <TextView
             android:id="@+id/ctl_status"
@@ -273,5 +324,9 @@
             android:text="提示:触摸板已接入(GATT 触点[15]/[16])。手机贴近手柄会扰磁(yaw 基准偏移),回正后保持相对位置。"
             android:textSize="12sp"
             android:textColor="#888888"/>
-    </LinearLayout>
-</ScrollView>
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- 子页1(模拟·触摸)/子页2(模拟·指针)由 ControllerTestActivity 以代码构建(DES-05 §5) -->
+    </ViewFlipper>
+</LinearLayout>

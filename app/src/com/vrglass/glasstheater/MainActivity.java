@@ -66,6 +66,16 @@ public class MainActivity extends Activity {
     private View mDotGlass, mDotPad;
     private TextView mAmbientGlass, mAmbientPad;
 
+    /* ---- V3-PAD(DES-05 §2): 设备 tab 手柄选择器(四类型单选卡) ----
+     * 类型状态在 ConfigStore(ctrl_ 域)+服务端 cmd 绑定;本页零新增静态可变字段。 ---- */
+    private static final String[] CTRL_KEYS = {
+            ConfigStore.CTRL_T1, ConfigStore.CTRL_T2, ConfigStore.CTRL_T3, ConfigStore.CTRL_T4};
+    private static final String[] CTRL_NAMES = {"3DoF 手柄", "6DoF 手柄", "模拟 · 触摸", "模拟 · 指针"};
+    private final View[] mCtrlRows = new View[4];
+    private final TextView[] mCtrlTitles = new TextView[4];
+    private final TextView[] mCtrlSubs = new TextView[4];
+    private Button mVrCtrlBtn;
+
     private final ArrayList<String> mPaths = new ArrayList<>();
     private final ArrayList<String> mNames = new ArrayList<>();
     private final ArrayList<Integer> mDurs = new ArrayList<>();
@@ -169,7 +179,17 @@ public class MainActivity extends Activity {
             }
         });
         findViewById(R.id.vrctrl).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { toggleVrCtrl(); }
+            @Override public void onClick(View v) {
+                // V3-PAD §2.2: T1=连接/断开(原语义);T3/T4=打开手柄面板(Secondary 层级)
+                if (isVirtualCtrl()) openCtrlPad(); else toggleVrCtrl();
+            }
+        });
+        bindCtrlSelector();   // V3-PAD §2: 四类型单选卡绑定(持久化+cmd 下发+文案切换)
+        findViewById(R.id.pad_test_entry).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                // DES-05 §5: 手柄测试入口(参数化三分区,默认落当前类型分区)
+                startActivity(new Intent(MainActivity.this, ControllerTestActivity.class));
+            }
         });
         findViewById(R.id.mirror).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -491,16 +511,23 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** DEV-UIR(§4.4 P1): 手柄状态行(pad_state)——与状态卡同一只读刷新路径,不改既有回调 */
+    /** DEV-UIR(§4.4 P1): 手柄状态行(pad_state)——V3-PAD 起随类型分文案并带动选择器刷新 */
     private void refreshPadState() {
         TextView pad = (TextView) findViewById(R.id.pad_state);
-        if (pad == null) return;
-        if (VrController.isConnected()) {
-            int b = VrController.getBattery();
-            pad.setText(b >= 0 ? "已连接 · 电量 " + b + "%" : "已连接");
-        } else {
-            pad.setText("未连接 · 唤醒后自动重连");
+        if (pad != null) {
+            String cur = ConfigStore.getCtrlType(this);
+            boolean ble = VrController.isConnected();
+            if (!ConfigStore.CTRL_T1.equals(cur)) {
+                // §2.2: 切模拟不断 BLE——真柄在线但未使用时可见提示(GT.Caption 灰,不打扰)
+                pad.setText(ble ? "真柄在线但未使用 · 模拟手柄生效中" : "模拟手柄 · 无需连接");
+            } else if (VrController.isConnected()) {
+                int b = VrController.getBattery();
+                pad.setText(b >= 0 ? "已连接 · 电量 " + b + "%" : "已连接");
+            } else {
+                pad.setText("未连接 · 唤醒后自动重连");
+            }
         }
+        refreshPadSelector();   // V3-PAD §2: 选中态/副行/动作钮同源刷新
     }
 
     /** V3: 手柄连接开关(扫描+自动连接,状态走 toast) */
@@ -514,7 +541,6 @@ public class MainActivity extends Activity {
                     Manifest.permission.BLUETOOTH_CONNECT}, REQ_BLE);
         }
         mVrOn = !mVrOn;
-        Button b = (Button) findViewById(R.id.vrctrl);
         if (mVrOn) {
             VrController.start(this, new VrController.Listener() {
                 @Override public void onButton(int bit, boolean down) { }
@@ -524,10 +550,89 @@ public class MainActivity extends Activity {
                 }
                 @Override public void onTouch(int x, int y, boolean c) { }
             });
-            b.setText("断开手柄");   // DEV-UIR(§5.1)
         } else {
             VrController.stop();
-            b.setText("连接手柄");
+        }
+        refreshPadState();   // V3-PAD: 按钮文案/状态行统一由选择器刷新(单一来源)
+    }
+
+    /* ---- V3-PAD(DES-05 §2): 手柄选择器(四类型单选卡+类型化动作钮) ---- */
+
+    /** 当前是否模拟手柄类型(T3/T4) */
+    private boolean isVirtualCtrl() {
+        return !ConfigStore.CTRL_T1.equals(ConfigStore.getCtrlType(this));
+    }
+
+    /** 绑定四类型单选行(点击即生效:落盘+cmd 下发+UI 刷新;6DoF 灰显不可点) */
+    private void bindCtrlSelector() {
+        int[] rows = {R.id.ctrl_row_t1, R.id.ctrl_row_t2, R.id.ctrl_row_t3, R.id.ctrl_row_t4};
+        int[] titles = {R.id.ctrl_title_t1, R.id.ctrl_title_t2, R.id.ctrl_title_t3, R.id.ctrl_title_t4};
+        int[] subs = {R.id.ctrl_sub_t1, R.id.ctrl_sub_t2, R.id.ctrl_sub_t3, R.id.ctrl_sub_t4};
+        for (int i = 0; i < 4; i++) {
+            mCtrlRows[i] = findViewById(rows[i]);
+            mCtrlTitles[i] = (TextView) findViewById(titles[i]);
+            mCtrlSubs[i] = (TextView) findViewById(subs[i]);
+        }
+        mVrCtrlBtn = (Button) findViewById(R.id.vrctrl);
+        mCtrlRows[0].setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { selectCtrlType(ConfigStore.CTRL_T1); }
+        });
+        // T2 6DoF: 占位不可选(DES-05 §1.1,不落盘不绑定)
+        mCtrlRows[2].setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { selectCtrlType(ConfigStore.CTRL_T3); }
+        });
+        mCtrlRows[3].setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { selectCtrlType(ConfigStore.CTRL_T4); }
+        });
+    }
+
+    /** 单选即生效:持久化(重启记忆)+cmd ctrltype 服务绑定+状态即时刷新(§2.2) */
+    private void selectCtrlType(String t) {
+        ConfigStore.putCtrlType(this, t);
+        GlassService.notifyCtrlType(this);
+        Toast.makeText(this, "手柄 → " + ConfigStore.ctrlTypeName(t), Toast.LENGTH_SHORT).show();
+        refreshPadState();
+    }
+
+    /** 打开手柄面板(双模式,T3/T4 同页;manifest 横屏锁定) */
+    private void openCtrlPad() {
+        Intent it = new Intent(this, CtrlPadActivity.class);
+        it.putExtra("mode", ConfigStore.getCtrlType(this));
+        startActivity(it);
+    }
+
+    /** 选择器选中态/副行/动作钮刷新(DES-03 §4.3 token;数据源全部只读) */
+    private void refreshPadSelector() {
+        if (mCtrlRows[0] == null) return;
+        String cur = ConfigStore.getCtrlType(this);
+        boolean ble = VrController.isConnected();
+        for (int i = 0; i < 4; i++) {
+            boolean sel = CTRL_KEYS[i].equals(cur);
+            mCtrlRows[i].setBackgroundResource(
+                    sel ? R.drawable.btn_mode_active : android.R.color.transparent);
+            mCtrlTitles[i].setTextColor(getColor(sel ? R.color.gt_accent
+                    : (i == 1 ? R.color.gt_text_tertiary : R.color.gt_text_primary)));
+            mCtrlSubs[i].setTextColor(getColor(R.color.gt_text_tertiary));
+        }
+        // 副行动态段
+        int b = VrController.getBattery();
+        mCtrlSubs[0].setText((ble ? "已连接" + (b >= 0 ? " · 电量 " + b + "%" : "")
+                + " · " + (VrController.getPointerSrc() == 1 ? "触摸板" : "指向")
+                : "未连接 · 唤醒即自动重连"));
+        mCtrlSubs[1].setText("即将支持");
+        String liveT3 = ConfigStore.CTRL_T3.equals(cur) ? " · 生效中" : "";
+        String liveT4 = ConfigStore.CTRL_T4.equals(cur) ? " · 生效中" : "";
+        mCtrlSubs[2].setText("手机屏当触摸板 · 无需连接" + liveT3);
+        mCtrlSubs[3].setText("手机陀螺仪当指向柄 · 无需连接" + liveT4);
+        // 动作钮:层级随类型(T1 Primary 琥珀;T3/T4 Secondary)
+        if (ConfigStore.CTRL_T1.equals(cur)) {
+            mVrCtrlBtn.setBackgroundResource(R.drawable.btn_primary);
+            mVrCtrlBtn.setTextColor(getColor(R.color.gt_on_accent));
+            mVrCtrlBtn.setText(mVrOn ? "断开手柄" : "连接手柄");
+        } else {
+            mVrCtrlBtn.setBackgroundResource(R.drawable.btn_secondary);
+            mVrCtrlBtn.setTextColor(getColor(R.color.gt_text_primary));
+            mVrCtrlBtn.setText("打开手柄面板");
         }
     }
 

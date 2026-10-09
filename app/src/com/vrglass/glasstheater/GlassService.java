@@ -260,6 +260,73 @@ public class GlassService extends Service {
     private com.vrglass.glasstheater.desk.DeskMedia mDeskMedia;
     private com.vrglass.glasstheater.desk.DeskScene mDeskScene;
     private ImuReader mImu;
+    /* ---- ARCH-1④(B3): IMU 所有权统一——全 App 唯一 ImuReader 归本服务(mImu),
+     *  巨幕页(GlassPlayActivity)不再自建实例/自行授权,经 cmd imuon/imuoff + 静态注册
+     *  位姿出口取流;桌面会话与巨幕会话共用同一实例,路由见 mSharedImuSink。 ---- */
+
+    /** 服务存活引用(巨幕页静态出口 theaterImu() 用;私有 static,sUp/isServiceUp 同款先例) */
+    private static volatile GlassService sLive;
+    /** 巨幕页位姿出口(私有 static volatile;巨幕 3DoF 开启时注册,onDestroy 注销) */
+    private static volatile ImuReader.PoseSink sTheaterSink;
+    /** 巨幕页 IMU 事件转发(原巨幕自建时 setListener 的 toast 通道;随位姿出口同注册) */
+    private static volatile ImuReader.Listener sTheaterListener;
+    private static volatile android.os.Handler sTheaterListenerUi;
+
+    /** 巨幕页注册位姿出口(3DoF 开启;注销传 null) */
+    public static void setTheaterPoseSink(ImuReader.PoseSink sink) { sTheaterSink = sink; }
+
+    /** 巨幕页注册 IMU 事件监听(原 startImu 的 toast 通道;注销传 null) */
+    public static void setTheaterImuListener(ImuReader.Listener l, android.os.Handler ui) {
+        sTheaterListener = l;
+        sTheaterListenerUi = ui;
+    }
+
+    /** 巨幕页只读访问共享 IMU(mPoll 状态行 stats/euler/回正;未启动=null) */
+    public static ImuReader theaterImu() {
+        GlassService s = sLive;
+        return s != null ? s.mImu : null;
+    }
+
+    /** ARCH-1④: 巨幕 3DoF 共享 IMU 启停请求(写方不 import 内部状态,cmd 总线同形态) */
+    public static void notifyTheaterImu(Context c, boolean on) {
+        sendCmd(c, on ? "imuon" : "imuoff");
+    }
+
+    /** 共享 IMU 路由 sink: 巨幕会话在场→巨幕呈现;否则→桌面原路径(handoff 直投语义原样) */
+    private final ImuReader.PoseSink mSharedImuSink = new ImuReader.PoseSink() {
+        @Override public void onPose(float x, float y, float z, float w) {
+            ImuReader.PoseSink t = sTheaterSink;
+            if (t != null) { t.onPose(x, y, z, w); return; }
+            // FIX-01②: handoff 期间 mIdle 还是 2D 待机(非 GlassPresentation),
+            // 位姿直投 mDeskPres,首帧后视角无断档;常规路径 mIdle 即桌面(原 startDeskImu sink 体)
+            GlassPresentation gp = mDeskPres != null ? mDeskPres
+                    : (mIdle instanceof GlassPresentation ? (GlassPresentation) mIdle : null);
+            if (gp != null) gp.setPose(x, y, z, w);
+        }
+    };
+
+    /** ARCH-1④: 桌面 IMU 授权宿主(冷却/日志保留原语义;流程收编 GlassUsbGranter 单一入口) */
+    private final GlassUsbGranter.Host mImuGrantHost = new GlassUsbGranter.Host() {
+        @Override public void onSilentGranted() {
+            android.util.Log.i("GlassService", "IMU 权限: Shizuku 静默授权");
+        }
+        @Override public boolean onDialogNeeded(UsbManager um, UsbDevice d,
+                    android.app.PendingIntent pi) {
+            // DEV-V1UX(P0-6): 拒绝/失败后本插拔会话不再重复弹系统窗(实例标志随
+            // 服务 stopSelf 重建自动复位);静默授权已生效时不进入本回调
+            if (mUsbDialogShownThisSession) return false;
+            mUsbDialogShownThisSession = true;
+            try {
+                um.requestPermission(d, pi);
+                android.util.Log.i("GlassService", "IMU 权限请求已发(拒绝则桌面视角固定)");
+                return true;
+            } catch (Throwable t) {
+                android.util.Log.w("GlassService", "IMU 权限请求失败 " + t);
+                return true;   // 已尝试(原 catch 后落到底部 hasPermission 复查=不启动)
+            }
+        }
+        @Override public void onDialogSendFailed(Throwable t) { }
+    };
     /* ---- C2: 手机陀螺仪源(POINTER_SRC=2, docs/00 §2 回退主力) ---- */
     private PhoneGazeSource mPhoneGaze;
     private float mGazeYaw, mGazePitch;                 // 回正后 yaw/pitch(°, 已滤波)
@@ -1317,6 +1384,7 @@ public class GlassService extends Service {
         registerReceiver(mDetach, new IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED));
         VrController.setSrcListener(mSrcListener);   // ARCH-1②: 切源副作用单监听注册
         mHandler.post(mReconcile);
+        sLive = this;   // ARCH-1④: 巨幕页静态出口 theaterImu() 用
         sUp = true;   // DEV-V1UX(P0-2): 状态卡只读查询用(VER-02: 私有, 经 isServiceUp() 只读)
     }
 
@@ -1357,6 +1425,12 @@ public class GlassService extends Service {
             }
             else if ("theaterExit".equals(cmd)) {    // ARCH-1②: 接管解除(原 sPlaying=false 直写)
                 mTheaterActive = false;
+            }
+            else if ("imuon".equals(cmd)) {          // ARCH-1④: 巨幕 3DoF 请求共享 IMU(未授权静默,原自建守卫同款)
+                startTheaterImu();
+            }
+            else if ("imuoff".equals(cmd)) {         // ARCH-1④: 巨幕 3DoF 释放共享 IMU
+                stopTheaterImu();
             }
             else if ("desk2d".equals(cmd)) { sDeskMode = false; hideIdle(); }
             else if ("screenoff".equals(cmd)) {   // FIX-01③: 设备页「关闭眼镜画面」(软关闭)
@@ -1809,56 +1883,52 @@ public class GlassService extends Service {
                 + "    📱 " + (pb >= 0 ? pb + "%" : "--"));
     }
 
-    /** 桌面 3DoF 视角:IMU 已授权直启;未授权请求一次(拒绝/失败=视角固定, docs/06 §7 兜底) */
+    /** 桌面 3DoF 视角:IMU 已授权直启;未授权请求一次(拒绝/失败=视角固定, docs/06 §7 兜底)。
+     *  ARCH-1④: 授权流程收编 GlassUsbGranter.ensure 单一入口(静默→弹窗与冷却语义逐点对齐
+     *  原实现,宿主差异在 mImuGrantHost);位姿 sink 换共享路由器(巨幕会话在场时让位)。 */
     private void startDeskImu() {
         if (mImu != null) return;
+        int r = GlassUsbGranter.ensure(this,
+                android.app.PendingIntent.getBroadcast(this, 0,
+                        new Intent("com.vrglass.glasstheater.GLASS_IMU_PERM")
+                                .setPackage(getPackageName()),
+                        android.app.PendingIntent.FLAG_MUTABLE),
+                mImuGrantHost);
+        if (r == GlassUsbGranter.NO_DEVICE) return;
+        if (!GlassUsbGranter.isGranted(this)) return;   // 仍未授权 → 视角固定兜底(docs/06 §7)
         UsbManager um = (UsbManager) getSystemService(USB_SERVICE);
         UsbDevice d = ImuReader.findDevice(um);
         if (d == null) return;
-        if (!um.hasPermission(d)) {
-            try {   // Shizuku 静默授权优先(shell uid 持 MANAGE_USB, 2026-10-08 实测)
-                IShellService sh = PermShellHolder.user();
-                if (sh == null) PermShellHolder.bindUserService(this, null);
-                sh = PermShellHolder.user();
-                if (sh != null) {
-                    sh.grantGlassUsb(d, android.os.Process.myUid());
-                    android.util.Log.i("GlassService", "IMU 权限: Shizuku 静默授权");
-                }
-            } catch (Throwable t) {
-                android.util.Log.w("GlassService", "IMU 静默授权失败, 走弹窗: " + t);
-            }
-            // DEV-V1UX(P0-6): 拒绝/失败后本插拔会话不再重复弹系统窗(实例标志随
-            // 服务 stopSelf 重建自动复位); 静默授权已生效时不弹, 直接落到底部启动 IMU
-            if (!um.hasPermission(d) && !mUsbDialogShownThisSession) {
-                mUsbDialogShownThisSession = true;
-                try {
-                    Intent pi = new Intent("com.vrglass.glasstheater.GLASS_IMU_PERM")
-                            .setPackage(getPackageName());
-                    um.requestPermission(d, android.app.PendingIntent.getBroadcast(
-                            this, 0, pi, android.app.PendingIntent.FLAG_MUTABLE));
-                    android.util.Log.i("GlassService", "IMU 权限请求已发(拒绝则桌面视角固定)");
-                } catch (Throwable t) {
-                    android.util.Log.w("GlassService", "IMU 权限请求失败 " + t);
-                }
-            }
-            if (!um.hasPermission(d)) return;   // 仍未授权 → 视角固定兜底(docs/06 §7)
-        }
-        ImuReader r = new ImuReader();
-        r.setPoseSink(new ImuReader.PoseSink() {
-            @Override public void onPose(float x, float y, float z, float w) {
-                // FIX-01②: handoff 期间 mIdle 还是 2D 待机(非 GlassPresentation),
-                // 位姿直投 mDeskPres,首帧后视角无断档;常规路径 mIdle 即桌面
-                GlassPresentation gp = mDeskPres != null ? mDeskPres
-                        : (mIdle instanceof GlassPresentation ? (GlassPresentation) mIdle : null);
-                if (gp != null) gp.setPose(x, y, z, w);
-            }
-        });
-        r.start(um, d);
-        mImu = r;
+        ImuReader imu = new ImuReader();
+        imu.setPoseSink(mSharedImuSink);
+        if (sTheaterListener != null) imu.setListener(sTheaterListener, sTheaterListenerUi);
+        imu.start(um, d);
+        mImu = imu;
         android.util.Log.i("GlassService", "桌面 IMU 已启动(3DoF 视角)");
     }
 
+    /** cmd「imuon」: 为巨幕会话确保共享 IMU 已启动(未授权=静默不启,原巨幕自建守卫同款) */
+    private void startTheaterImu() {
+        if (mImu != null) return;   // 已在跑(桌面/先前请求)——路由 sink 已覆盖巨幕出口
+        UsbManager um = (UsbManager) getSystemService(USB_SERVICE);
+        UsbDevice d = ImuReader.findDevice(um);
+        if (d == null || !um.hasPermission(d)) return;
+        ImuReader r = new ImuReader();
+        r.setPoseSink(mSharedImuSink);
+        if (sTheaterListener != null) r.setListener(sTheaterListener, sTheaterListenerUi);
+        r.start(um, d);
+        mImu = r;
+        android.util.Log.i("GlassService", "巨幕 IMU 已启动(共享实例)");
+    }
+
+    /** cmd「imuoff」: 巨幕会话释放共享 IMU(巨幕出口已注销才真停,防误杀) */
+    private void stopTheaterImu() {
+        if (sTheaterSink != null) return;   // 出口未注销=巨幕仍在用;注销由巨幕页 onDestroy 保证
+        stopDeskImu();
+    }
+
     private void stopDeskImu() {
+        if (sTheaterSink != null) return;   // ARCH-1④: 巨幕会话正消费共享 IMU,不随桌面隐藏而停
         if (mImu != null) {
             try { mImu.stop(); } catch (Throwable ignored) { }
             mImu = null;
@@ -1917,6 +1987,7 @@ public class GlassService extends Service {
     @Override
     public void onDestroy() {
         sUp = false;   // DEV-V1UX(P0-2)
+        sLive = null;   // ARCH-1④
         mHandler.removeCallbacks(mReconcile);
         unregisterReceiver(mDetach);
         hideIdle();

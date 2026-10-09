@@ -195,6 +195,18 @@ public class PermActivity extends Activity {
         }}, "su-test").start();
     }
 
+    /** ARCH-1④: USB 授权宿主(流程在 GlassUsbGranter 单一入口;本页差异=免弹窗白话提示与刷新节奏) */
+    private final GlassUsbGranter.Host mUsbGrantHost = new GlassUsbGranter.Host() {
+        @Override public void onSilentGranted() {
+            toast("已免弹窗授权");   // P0-5: 白话化,不出现技术词
+        }
+        @Override public boolean onDialogNeeded(UsbManager um, UsbDevice d, PendingIntent pi) {
+            um.requestPermission(d, pi);   // 原实现此处无 try/catch,保持同型(异常由 ensure 兜)
+            return true;
+        }
+        @Override public void onDialogSendFailed(Throwable t) { }
+    };
+
     private void request(String key) {
         switch (key) {
             case "media":
@@ -202,26 +214,19 @@ public class PermActivity extends Activity {
                         REQ_MEDIA);
                 break;
             case "usb": {
+                // ARCH-1④: 授权流程收编 GlassUsbGranter.ensure 单一入口(静默优先→弹窗兜底),
+                // 本页 toast/refresh 节奏经 Host 原样保留
                 UsbDevice d = findGlassUsb();
                 if (d == null) { toast("眼镜未插入"); break; }
-                if (!mUsb.hasPermission(d)) {
-                    IShellService sh = PermShellHolder.user();
-                    if (sh == null) PermShellHolder.bindUserService(this, null);
-                    if (sh != null) {
-                        try {
-                            sh.grantGlassUsb(d, android.os.Process.myUid());
-                            toast("已免弹窗授权");   // P0-5: 白话化,不出现技术词
-                            refresh();
-                            break;
-                        } catch (Throwable t) {
-                            android.util.Log.w("PermActivity", "silent grant: " + t);
-                        }
-                    }
-                }
                 PendingIntent pi = PendingIntent.getBroadcast(this, REQ_USB,
                         new Intent(ACT_USB_PERM).setPackage(getPackageName()),
                         PendingIntent.FLAG_MUTABLE);
-                mUsb.requestPermission(d, pi);
+                if (mUsb.hasPermission(d)) {
+                    mUsbGrantHost.onDialogNeeded(mUsb, d, pi);   // 原实现已授权也走一次幂等 request,行为保持
+                    break;
+                }
+                int r = GlassUsbGranter.ensure(this, pi, mUsbGrantHost);
+                if (r == GlassUsbGranter.SILENT_GRANTED) refresh();
                 break;
             }
             case "shizuku_run":

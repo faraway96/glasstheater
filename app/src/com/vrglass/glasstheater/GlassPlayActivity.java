@@ -81,12 +81,44 @@ public class GlassPlayActivity extends Activity {
         }
     };
 
-    /* ---- V2: 3DoF 头动巨幕 ---- */
+    /* ---- V2: 3DoF 头动巨幕(ARCH-1④: IMU 实例唯一归 GlassService,本页只注册位姿出口
+     *  +经 cmd imuon/imuoff 启停;USB 授权统一走 GlassUsbGranter.ensure 单一入口) ---- */
     private static final String ACT_USB_PERM = "com.vrglass.glasstheater.USB_PERM";
-    private ImuReader mImu;
     private boolean m3dofOn;
     private boolean mSbs3dOn;
     private Button mBtn3dof;
+
+    /** 位姿出口(注册进 GlassService 共享 IMU 路由;3DoF 开启才投本页呈现) */
+    private final ImuReader.PoseSink mTheaterPoseSink = new ImuReader.PoseSink() {
+        @Override public void onPose(float x, float y, float z, float w) {
+            if (m3dofOn && mPres != null) mPres.setPose(x, y, z, w);
+        }
+    };
+
+    /** ARCH-1④: USB 授权宿主(流程在 GlassUsbGranter;本页差异=toast 文案与失败回摆) */
+    private final GlassUsbGranter.Host mUsbGrantHost = new GlassUsbGranter.Host() {
+        @Override public void onSilentGranted() {
+            toast("已免弹窗授权");   // B3 收敛: Shizuku 就绪时不再多弹一次系统窗
+        }
+        @Override public boolean onDialogNeeded(UsbManager um, UsbDevice d, PendingIntent pi) {
+            try {
+                um.requestPermission(d, pi);
+                toast("请允许访问 USB 设备");
+                return true;
+            } catch (Exception e) {
+                toast("权限请求失败: " + e);
+                revert3dof();
+                return true;
+            }
+        }
+        @Override public void onDialogSendFailed(Throwable t) { }
+    };
+
+    private void revert3dof() {
+        m3dofOn = false;
+        mBtn3dof.setText("3DoF · 关");
+        if (mPres != null) mPres.set3dof(false);
+    }
 
     private final Runnable mPoll = new Runnable() {
         @Override public void run() {
@@ -101,10 +133,11 @@ public class GlassPlayActivity extends Activity {
                 } catch (IllegalStateException ignored) { }
             }
             mHandler.postDelayed(this, 500);
-            if (mImu != null) {
-                ImuReader.Stats s = mImu.stats();
+            ImuReader timu = GlassService.theaterImu();   // ARCH-1④: 共享实例只读访问
+            if (timu != null) {
+                ImuReader.Stats s = timu.stats();
                 float[] eu = new float[3];
-                mImu.getEulerDeg(eu);
+                timu.getEulerDeg(eu);
                 mInfo.setText(String.format(
                         "IMU %s | %dHz f=%d e=%d | yaw%.0f° pitch%.0f° roll%.0f°",
                         s.running ? s.ifaceDesc : s.phase,
@@ -224,7 +257,8 @@ public class GlassPlayActivity extends Activity {
         });
         findViewById(R.id.btncenter).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                if (mImu != null) { mImu.recenter(); toast("已回正"); }
+                ImuReader im = GlassService.theaterImu();   // ARCH-1④: 共享实例只读访问
+                if (im != null) { im.recenter(); toast("已回正"); }
                 else toast("先开 3DoF");
             }
         });
@@ -484,64 +518,44 @@ public class GlassPlayActivity extends Activity {
         else if (mPlayer != null && mPrepared) mPlayer.seekTo(0);
     }
 
-    /* ---- V2: 3DoF 开关与 IMU 生命周期 ---- */
+    /* ---- V2: 3DoF 开关与共享 IMU 生命周期(ARCH-1④) ---- */
     private void toggle3dof() {
         m3dofOn = !m3dofOn;
         mBtn3dof.setText(m3dofOn ? "3DoF · 开" : "3DoF · 关");   // DEV-UIR(§5.1)
         if (mPres != null) mPres.set3dof(m3dofOn);
-        if (m3dofOn) {
-            UsbManager um = (UsbManager) getSystemService(USB_SERVICE);
-            UsbDevice d = ImuReader.findDevice(um);
-            if (d == null) {
-                toast("未找到眼镜 IMU(12d1:107E),插好眼镜再试");
-                m3dofOn = false;
-                mBtn3dof.setText("3DoF · 关");
-                if (mPres != null) mPres.set3dof(false);
-                return;
-            }
-            if (!um.hasPermission(d)) {
-                try {
-                    Intent pi = new Intent(ACT_USB_PERM).setPackage(getPackageName());
-                    PendingIntent p = PendingIntent.getBroadcast(this, 0, pi,
-                            PendingIntent.FLAG_MUTABLE);
-                    um.requestPermission(d, p);
-                    toast("请允许访问 USB 设备");
-                } catch (Exception e) {
-                    toast("权限请求失败: " + e);
-                    m3dofOn = false;
-                    mBtn3dof.setText("3DoF · 关");
-                    if (mPres != null) mPres.set3dof(false);
-                }
-                return;
-            }
-            startImu();
-        } else {
-            stopImu();
+        if (!m3dofOn) { stopImu(); return; }
+        int r = GlassUsbGranter.ensure(this, buildUsbPermPi(), mUsbGrantHost);
+        if (r == GlassUsbGranter.NO_DEVICE) {
+            toast("未找到眼镜 IMU(12d1:107E),插好眼镜再试");
+            revert3dof();
+            return;
         }
+        if (GlassUsbGranter.isGranted(this)) {
+            startImu();
+        }
+        // 未授权: 弹窗在途,等 mUsbPerm 接收器回调(原路径同形态)
     }
 
+    /** 弹窗回调 PendingIntent(action/接收器=本页注册的 ACT_USB_PERM,原样保留) */
+    private PendingIntent buildUsbPermPi() {
+        return PendingIntent.getBroadcast(this, 0,
+                new Intent(ACT_USB_PERM).setPackage(getPackageName()),
+                PendingIntent.FLAG_MUTABLE);
+    }
+
+    /** 3DoF 数据链: 注册位姿出口+经 cmd 请求服务端共享 IMU(授权已由 toggle3dof/接收器确保) */
     private void startImu() {
-        if (mImu != null) return;
-        UsbManager um = (UsbManager) getSystemService(USB_SERVICE);
-        UsbDevice d = ImuReader.findDevice(um);
-        if (d == null || !um.hasPermission(d)) return;
-        mImu = new ImuReader();
-        mImu.setPoseSink(new ImuReader.PoseSink() {
-            @Override public void onPose(float x, float y, float z, float w) {
-                if (m3dofOn && mPres != null) mPres.setPose(x, y, z, w);
-            }
-        });
-        mImu.setListener(new ImuReader.Listener() {
+        GlassService.setTheaterPoseSink(mTheaterPoseSink);
+        GlassService.setTheaterImuListener(new ImuReader.Listener() {
             @Override public void onImuEvent(String what) { toast("IMU: " + what); }
         }, new Handler(Looper.getMainLooper()));
-        mImu.start(um, d);
+        GlassService.notifyTheaterImu(this, true);
     }
 
     private void stopImu() {
-        if (mImu != null) {
-            mImu.stop();
-            mImu = null;
-        }
+        GlassService.setTheaterPoseSink(null);
+        GlassService.setTheaterImuListener(null, null);
+        GlassService.notifyTheaterImu(this, false);
     }
 
     /* ---- V3: 手柄——触摸板切换手机端控制面板 ---- */

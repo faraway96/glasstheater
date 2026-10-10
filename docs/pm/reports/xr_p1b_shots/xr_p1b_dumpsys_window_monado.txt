@@ -1,0 +1,24 @@
+# dumpsys window windows | Monado overlay 窗口（实跑时抓取,2026-10-10 11:52）
+  Window #8 Window{38dab4 u0 Monado}:
+    mDisplayId=0 mSession=Session{401bdfa 11498:u0a10340} mClient=android.os.BinderProxy@79dbfc6
+    mOwnerUid=10340 showForAllUsers=false package=org.freedesktop.monado.openxr_runtime.out_of_process appop=SYSTEM_ALERT_WINDOW
+    mAttrs={(0,0)(fillxfill) sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+      fl=1000408
+      pfl=40000000
+      bhv=2
+      fitTypes=107
+      frameRateBoostOnTouch=true
+      dvrrWindowFrameRateHint=true naviIconColor=0}
+    Requested w=1920 h=1033 mLayoutSeq=1285
+    mBaseLayer=111000 mSubLayer=0    mToken=WindowToken{7bd2b87 type=2038 android.os.BinderProxy@79dbfc6}
+    mViewVisibility=0x0 mHaveFrame=true mObscured=false
+    mFullConfiguration={... winConfig={ mBounds=Rect(0, 0 - 1920, 1200) mAppBounds=Rect(0, 0 - 1920, 1200) mMaxBounds=Rect(0, 0 - 1920, 1200) mDisplayRotation=ROTATION_0 mWindowingMode=fullscreen ...}}
+
+# dumpsys SurfaceFlinger 关键层（同窗口期）
+RequestedLayerState{38dab4 Monado#2615 parentId=2614}
+RequestedLayerState{Monado$_11498#2616 parentId=2615}
+RequestedLayerState{5b603cd SurfaceView[Monado]@0#2618 parentId=2617 relativeParentId=2616 z=-2}
+  Layer [2619] 5b603cd SurfaceView[Monado]@0(BLAST)#2619
+    frame=13638 contentDirty   ← 帧号持续增长=合成循环活着
+    bounds={0,167,1200,1920} toDisplayTransform={ tx=0.0000 ty=167.0000 }
+    outputFilter{layerstack:0, toInternalDisplay:false, skipScreenshot:false}  ← layerstack 0 = display 0

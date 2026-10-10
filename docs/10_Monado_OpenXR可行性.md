@@ -5,6 +5,7 @@
 > 素材位置:`apk_work/monado_study/`(HuaweiVRGlass-ALVR、phonexr、monado_upstream/ 上游关键文件)
 > 证据等级标注:**[实证]**=源码/文档原文可查;**[推测]**=基于实证的推断,未真机验证;**[待验证]**=必须真机/真环境确认
 > **修订(2026-10-09,PM 落笔)**:「hidraw root」为 RE 期遗产措辞,与产品现状不符——产品 ImuReader 实走 **USB Host API 免 root**(`UsbManager.openDevice + claimInterface(true) + UsbRequest` 阻塞读,见 `ImuReader.java`;docs/02「工程化首选…免 root」早有定案)。全文相关表述已同步更正;原风险②「hidraw root 进程架构」降级重写为「IMU→runtime 进程通路设计」(壳 app 持 USB claim 经 localhost UDP 喂 runtime,或 in-process 直调——均免 root,不触产品零 root 红线)。
+> **修订(2026-10-10,PM 落笔)**:「70Hz」表述定源勘误——CV10 EDID 实报 **90/70 双模式(3200×1600,默认 90Hz)**;「锁 70」实为华为手机内核 DP 驱动行为:EDID 名前缀匹配 "HUAWEIAV02/03"→dptx_vr=true→强制 70Hz 屏蔽 90(`dp_irq.c PREFERRED_FPS_OF_VR_MODE 70`,EXP-09 实证)。**OneUI 等非华为机=标准 DP 仲裁走 90Hz,用户态无换频途径**(SF set-user-preferred 实测无效)。GlassTheater 按 **90Hz 设计为终审基线**;本文各处「70Hz 锁帧/70fps」按「华为机 70/本机 90,帧率配置项双档可配」理解。displayId 为动态枚举(实测 9→10 重插漂移),严禁写死。详见 `docs/pm/reports/探索组_EXP-09_眼镜时序模式选择_20261010.md`。
 
 ---
 

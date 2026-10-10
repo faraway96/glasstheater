@@ -32,7 +32,12 @@ public class VrGlRenderer {
 
     /* 预览 FOV 覆盖(默认 78=glasses 标定值;preview 视口横纵比不同, 拉宽看全场景) */
     private volatile float mFovY = -1f;
-    private float fovY() { return mFovY > 0f ? mFovY : FOV_Y; }
+    /* DES-VR01 K1(P3 显示批 B2): 眼镜渲染 FOV_Y 覆盖旋钮, 默认 -1=逐位同旧行为;
+     *  55-78 可调, 广播口=VR_FOV(VdDiagReceiver);镜下收敛前不落盘。 */
+    private static volatile float FOV_Y_OVERRIDE = -1f;
+    public static void setFovYOverride(float deg) { FOV_Y_OVERRIDE = deg; }
+    public static float fovYOverride() { return FOV_Y_OVERRIDE; }
+    private float fovY() { return FOV_Y_OVERRIDE > 0f ? FOV_Y_OVERRIDE : (mFovY > 0f ? mFovY : FOV_Y); }
     public void setFovY(float deg) { mFovY = deg; kick(); }
 
     /* 桌面全局 roll(镜下实测: SBS-B 两半视口同向旋转, 桌面所有元素双眼同 roll;
@@ -84,7 +89,14 @@ public class VrGlRenderer {
 
     /* ---- V2: 3DoF 头动追踪巨幕(docs/02 落地路径第 4 步) ---- */
     private volatile boolean m3dof;
-    private volatile float mDist = 3.0f;       // 巨幕距离(米)
+    /* DES-VR01 K2(P3 显示批 B2): 巨幕虚拟距离旋钮(米, 正值;默认 3.0=逐位同旧)。
+     *  单源: DeskScene 海报墙命中代理(z=-WALL_Z)与巨幕投影(mDist=+WALL_Z)同读本旋钮;
+     *  广播口=WALL_Z(VdDiagReceiver, 2.0-6.0 钳位);K2 不改投影矩阵角点关系(DES-VR01 §4.3)。 */
+    private static volatile float WALL_Z = 3.0f;
+    public static void setWallZ(float z) { WALL_Z = z; }
+    public static float wallZ() { return WALL_Z; }
+
+    private volatile float mDist = WALL_Z;     // 巨幕距离(米;初值同源 K2, setScreenGeometry 仍可覆写)
     private volatile float mScreenDeg = 62f;   // 巨幕水平张角(度)
     private volatile boolean mSbs3d;           // SBS 左右 3D 分目
     private final Object mPoseLock = new Object();

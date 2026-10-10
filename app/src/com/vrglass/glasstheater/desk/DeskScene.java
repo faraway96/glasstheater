@@ -445,7 +445,9 @@ public class DeskScene {
         mHud = new Panel(0f, 1.05f, -2.2f, 0.86f, 0.13f, 0f);
         mHud.setTexture(texOf(drawHudBitmap()), HudW, HudH);
         // DES-06 N1 §5-1: 视频墙命中代理(无纹理, 不产生 draw call)
-        mWall = new Panel(0f, 0f, -3.0f, 3.606f, 2.028f, 0f, 0f);
+        // DES-VR01 K2(P3 B2): 巨幕虚拟距离单源读 VrGlRenderer.WALL_Z(命中代理 z=-WALL_Z,
+        // 渲染器投影 mDist=+WALL_Z 同源, 禁两处硬编码;默认 3.0=逐位同旧)
+        mWall = new Panel(0f, 0f, -com.vrglass.glasstheater.VrGlRenderer.wallZ(), 3.606f, 2.028f, 0f, 0f);
         Bitmap d = drawDockBitmap();
         if (d != null) mDock.setTexture(texOf(d), DockW, DockH);
         rebuildGroupTex();
@@ -750,6 +752,14 @@ public class DeskScene {
     }
 
     private void updateRayAndHover() {
+        // DES-VR01 K2(P3 B2): WALL_Z 广播改距离后, 命中代理在 GL 线程本帧原位重建
+        // (Panel z final;仅替换代理 Panel 自身, 渲染投影侧 mDist 逐帧同源读, 零时序触碰)
+        float wantZ = -com.vrglass.glasstheater.VrGlRenderer.wallZ();
+        if (mWall != null && Math.abs(wantZ - mWall.z) > 0.01f) {
+            mPanels.remove(mWall);
+            mWall = new Panel(0f, 0f, wantZ, 3.606f, 2.028f, 0f, 0f);
+            mPanels.add(mWall);
+        }
         synchronized (mInputLock) {
             Ray.qRotInto(mHeadQ, Ray.ANCHOR, mRayO);
             Ray.qRotInto(mHandleQ, Ray.FORWARD, mRayD);

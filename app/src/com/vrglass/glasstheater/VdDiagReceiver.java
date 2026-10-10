@@ -81,6 +81,28 @@ public class VdDiagReceiver extends BroadcastReceiver {
                 android.util.Log.w("VdDiag", "DIST_C extras 非法, 忽略");
             }
         }
+        /* ---- DES-VR01(P3 显示批 B2): K1/K2 旋钮 shell 出口(带 float extras, DIST_K 同款
+         *   钳位纪律)。K1: VR_FOV --ef deg 55..78(≤0=恢复默认);K2: WALL_Z --ef m 2.0..6.0。
+         *   ⚠ K1 改动必须与 K5 distgrid(DIST_GRID) 绑定验证(DES-VR01 §5-3 红线)。 ---- */
+        else if ("com.vrglass.glasstheater.VR_FOV".equals(a)) {
+            try {
+                float deg = clamp(i.getFloatExtra("deg", -1f), -1f, 78f);
+                if (deg < 55f) deg = -1f;   // ≤55(含缺省/负值)=恢复旧默认
+                VrGlRenderer.setFovYOverride(deg);
+                android.util.Log.i("VdDiag", "broadcast: FOV_Y_OVERRIDE="
+                        + VrGlRenderer.fovYOverride() + " (同步跑 DIST_GRID 复核直线度!)");
+            } catch (Exception e) {
+                android.util.Log.w("VdDiag", "VR_FOV extras 非法, 忽略");
+            }
+        } else if ("com.vrglass.glasstheater.WALL_Z".equals(a)) {
+            try {
+                float z = clamp(i.getFloatExtra("m", 3.0f), 2.0f, 6.0f);
+                VrGlRenderer.setWallZ(z);
+                android.util.Log.i("VdDiag", "broadcast: WALL_Z=" + VrGlRenderer.wallZ());
+            } catch (Exception e) {
+                android.util.Log.w("VdDiag", "WALL_Z extras 非法, 忽略");
+            }
+        }
     }
 
     /** DEV-DISTORT: broadcast extras 钳位(与 GlassService.clampF 同规则)。 */

@@ -58,8 +58,8 @@ public class GlassService extends Service {
     private volatile boolean mTheaterActive = false;
     /* ---- DES-07 §5.3: XR 集成(P2 头动批)——私有实例字段, 全部增量=加分支/私有方法 ----
      * mXrBridge: UDP 桥发送端(xr 包新文件);mSharedImuSink 第二消费者, ImuReader 一行不动。
-     * mXrActive: XR 会话标志(唯一写点=cmd xrenter/xrexit/xrstop/XR_READY 失败回滚);
-     * reconcile 仅加两处条件项(§3.3: mTheaterActive 同形态读法 + mVdPres==null 空判先例)。 */
+     * mXrActive: XR 会话标志(P3 B1 §3.1 时序: 唯一写点=cmd xrready(让位点)/xrTeardown 回滚;
+     * reconcile 仅加两处条件项(§3.3: mTheaterActive 同形态读法 + mVdPres==null 空判先例))。 */
     private XrBridgeSender mXrBridge;
     private volatile boolean mXrActive = false;
     /* XR-P2FIX2: xrenter 进入中标志——reconcile 因 mXrActive 置位收起 2D 待机页(wantIdle 条件项),
@@ -2020,10 +2020,19 @@ public class GlassService extends Service {
             else if ("xrstate".equals(cmd)) {           // 取证(§7.3: logcat 过滤 XrBridge/XrSession)
                 xrDumpState();
             }
-            else if ("xrready".equals(cmd)) {           // runtime XR_READY(§3.1 ④⑤; P2 已在 xrenter arm, 此处记录+对时)
-                android.util.Log.i("XrSession", "XR_READY: runtime 就绪(心跳 3s 起)");
+            else if ("xrready".equals(cmd)) {           // runtime XR_READY(§3.1 ④⑤: P3 起为让位点——
+                //   mXrActive 唯一置位点, reconcile ≤1s 收桌面;8s 启动超时取消+12s 心跳看门狗起)
+                mHandler.removeCallbacks(mXrReadyTimeout);
+                if (!mXrActive) {
+                    mXrActive = true;   // DES-07 §3.1 ⑤: 让位只发生在 XR_READY 之后
+                    mXrRearmTries = 0;
+                    toast("XR 会话: runtime 就绪-桌面让位");
+                }
+                xrKickWatchdog();
+                android.util.Log.i("XrSession", "XR_READY: runtime 就绪(mXrActive=true, 心跳看门狗 12s 起)");
             }
-            else if ("xrheartbeat".equals(cmd)) {       // 心跳: 桥 down 时驱动 1Hz 重 arm(§5.2 要点4)
+            else if ("xrheartbeat".equals(cmd)) {       // 心跳: 看门狗喂狗(12s 重排)+ 桥 down 时 1Hz 重 arm
+                if (mXrActive) xrKickWatchdog();
                 if (mXrActive && mXrBridge != null && mXrBridge.downAtMs() != 0) {
                     mHandler.removeCallbacks(mXrRearm);
                     mHandler.post(mXrRearm);
@@ -2044,7 +2053,9 @@ public class GlassService extends Service {
 
     /* ---- DES-07 §5.3: XR 会话私有方法(xrenter/xrTeardown/重 arm/取证;全部私有实例方法) ---- */
 
-    /** xrenter: 前置校验(§3.1 ① 的 P2 子集——显示项全部不碰)→桥 arm→mXrActive 置位。 */
+    /** xrenter(§3.1 完整时序, P3 显示批 B1): 前置校验→桥 arm→XR_PREPARE 广播→等 XR_READY
+     *  (8s 超时)→xrready 分支才置 mXrActive 让位。让位/收桌面只发生在 XR_READY 之后;
+     *  超时路径不撤桌面(进入期间 mXrActive=false, reconcile 不收待机页)。 */
     private void xrEnter() {
         if (!xrEnabled(this)) { toast("XR 未开启: 先发 xron"); return; }              // 降级矩阵行 1
         if (mVdPres != null || mVd != null || mTheaterActive) {                       // 行 11: 会话互斥
@@ -2061,8 +2072,8 @@ public class GlassService extends Service {
                     "xrenter 拒绝: runtime FLAG_STOPPED(提示不代操作, VD3 产品原则)");
             return;
         }
-        if (findGlass() == null) {   // P2 桥链路验证允许无镜(手机传感器替身); 仅记录不拒绝
-            android.util.Log.i("XrSession", "xrenter: 眼镜不在场(P2 桥链路验证模式)");
+        if (findGlass() == null) {   // 无镜替身模式允许(display0 回退); 仅记录不拒绝
+            android.util.Log.i("XrSession", "xrenter: 眼镜不在场(runtime 侧回退 display0)");
         }
         if (mXrBridge == null) mXrBridge = new XrBridgeSender();
         try {
@@ -2071,13 +2082,38 @@ public class GlassService extends Service {
             toast("XR 桥 arm 失败");
             return;
         }
-        mXrEntering = true;   // XR-P2FIX2: reconcile 收起待机页触发的那次 hideIdle 走进入豁免
-        mXrActive = true;
+        mXrEntering = true;   // XR-P2FIX2: READY 后 reconcile 收起待机页的那次 hideIdle 走进入豁免
         mXrRearmTries = 0;
         xrBroadcastRuntime("com.vrglass.glasstheater.xr.XR_PREPARE");   // §3.1 ②: 含协议版本握手 extra
-        toast("XR 会话: 桥已 arm(127.0.0.1:42430 头帧 200Hz)");
-        android.util.Log.i("XrSession", "xrenter: mXrActive=true, 桥已 arm, "
-                + "协议 ver=" + com.vrglass.glasstheater.xr.XrFrame.PROTOCOL_VERSION);
+        mHandler.removeCallbacks(mXrReadyTimeout);
+        mHandler.postDelayed(mXrReadyTimeout, 8000);                    // §3.1 超时: 8s 无 XR_READY
+        toast("XR 会话: 进入中(等 runtime XR_READY, 8s 超时)");
+        android.util.Log.i("XrSession", "xrenter: 桥已 arm, XR_PREPARE 已发(proto_ver="
+                + com.vrglass.glasstheater.xr.XrFrame.PROTOCOL_VERSION + "), 等 XR_READY 8s;此时桌面未让位");
+    }
+
+    /** §3.1 超时(降级矩阵行 4): XR_PREPARE 后 8s 无 XR_READY → XR_STOP 收敛, 桌面全程未撤。 */
+    private final Runnable mXrReadyTimeout = new Runnable() {
+        @Override public void run() {
+            if (mXrActive || mXrBridge == null || !mXrBridge.armed()) return;
+            xrTeardown("XR 启动失败: 8s 无 XR_READY-已回桌面(XR_STOP 已发)");
+            toast("XR 启动失败-已回桌面");
+        }
+    };
+
+    /** §3.2 心跳看门狗(降级矩阵行 5): 12s 无心跳 → 判 runtime 死亡 → 粘性恢复桌面。 */
+    private final Runnable mXrWatchdog = new Runnable() {
+        @Override public void run() {
+            if (!mXrActive) return;
+            xrTeardown("XR 运行时已断开: 心跳缺失≥12s-已回桌面");
+            toast("XR 运行时已断开-已回桌面");
+        }
+    };
+
+    /** 看门狗喂狗: xrready/xrheartbeat 各重排一次(仅主线程 mHandler 路径写, 免竞态)。 */
+    private void xrKickWatchdog() {
+        mHandler.removeCallbacks(mXrWatchdog);
+        mHandler.postDelayed(mXrWatchdog, 12000);
     }
 
     /** xrexit/xrstop/xroff 共用收口: disarm + 标志复位 + XR_STOP 广播(§3.2; 显示零直接操作,
@@ -2088,6 +2124,8 @@ public class GlassService extends Service {
         if (mXrBridge != null) mXrBridge.disarm();
         mXrRearmTries = 0;
         mHandler.removeCallbacks(mXrRearm);
+        mHandler.removeCallbacks(mXrReadyTimeout);   // P3 B1: 8s 启动超时撤销
+        mHandler.removeCallbacks(mXrWatchdog);       // P3 B1: 12s 心跳看门狗撤销
         xrBroadcastRuntime("com.vrglass.glasstheater.xr.XR_STOP");   // 幂等: runtime 未跑则无人收
         android.util.Log.i("XrSession", log);
     }

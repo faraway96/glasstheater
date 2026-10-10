@@ -131,6 +131,17 @@
                 </LinearLayout>
                 <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
             </LinearLayout>
+
+            <!-- DES-07 §7.3(P2): XR 桥状态行(点按=xrstate 取证 dump 到 logcat) -->
+            <View style="@style/GT.Hairline"/>
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_xrstate">
+                <TextView style="@style/GT.Body"
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:id="@+id/diag_xrstate_text"
+                    android:text="XR 桥"/>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
         </LinearLayout>
 
         <!-- DEV-KNOB: 头动外推/推送节流 A/B 对比旋钮(戴镜实时对比体感;cmd 总线同源) -->

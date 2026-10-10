@@ -18,6 +18,12 @@
 
     <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
 
+    <!-- DES-07 §2.3(P2): XR 桥 signature 权限——双包同签(runtime APK 经壳 keystore 重签)后
+         runtime 才能向本壳的 XrEventReceiver 投递事件广播; 第三方广播被系统拒 -->
+    <permission android:name="com.vrglass.glasstheater.permission.XR_BRIDGE"
+        android:protectionLevel="signature"/>
+    <uses-permission android:name="com.vrglass.glasstheater.permission.XR_BRIDGE"/>
+
         <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
     <application
         android:label="GlassTheater"
@@ -61,6 +67,29 @@
                 <action android:name="com.vrglass.glasstheater.CMDPAD_TAP"/>
                 <action android:name="com.vrglass.glasstheater.CMDPAD_BTN"/>
                 <action android:name="com.vrglass.glasstheater.CMDPAD_GYRO"/>
+            </intent-filter>
+        </receiver>
+
+        <!-- DES-07 §2.3(P2): runtime→壳 事件面(XR_READY/XR_HEARTBEAT/XR_EXITED)。
+             exported 但由 signature 权限保护: 只有同签 runtime 能投递。 -->
+        <receiver android:name=".xr.XrEventReceiver"
+            android:exported="true"
+            android:permission="com.vrglass.glasstheater.permission.XR_BRIDGE">
+            <intent-filter>
+                <action android:name="com.vrglass.glasstheater.xr.XR_READY"/>
+                <action android:name="com.vrglass.glasstheater.xr.XR_HEARTBEAT"/>
+                <action android:name="com.vrglass.glasstheater.xr.XR_EXITED"/>
+            </intent-filter>
+        </receiver>
+
+        <!-- DES-07 §7.2(P2): XR 诊断 adb 出口(无参白名单幂等, VdDiagReceiver 同款纪律;
+             纯本地开关不 signature 保护, 与 VD_TEST 同风险面) -->
+        <receiver android:name=".xr.XrDiagReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.vrglass.glasstheater.XR_ENTER"/>
+                <action android:name="com.vrglass.glasstheater.XR_EXIT"/>
+                <action android:name="com.vrglass.glasstheater.XR_STOP"/>
+                <action android:name="com.vrglass.glasstheater.XR_STATE"/>
             </intent-filter>
         </receiver>
 

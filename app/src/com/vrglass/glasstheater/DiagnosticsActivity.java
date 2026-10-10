@@ -92,6 +92,16 @@ public class DiagnosticsActivity extends Activity {
             }
         });
         refreshDistortCaption();
+        // ---- DES-07 §7.2/§7.3(P2): XR 状态卡 1 行(点按=xrstate 取证 dump 到 logcat) ----
+        final android.widget.TextView stXr =
+                (android.widget.TextView) findViewById(R.id.diag_xrstate_text);
+        if (stXr != null) stXr.setText(GlassService.xrStateLine(this) + " · 点按取证");
+        findViewById(R.id.diag_xrstate).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                GlassService.xrEvent(DiagnosticsActivity.this, "xrstate");
+                toast("XR 状态已 dump: logcat 过滤 XrSession");
+            }
+        });
     }
 
     private android.widget.TextView mStPred, mStSink, mStDistort;

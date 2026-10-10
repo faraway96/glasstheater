@@ -158,5 +158,6 @@
     </application>
 <queries>
     <package android:name="moe.shizuku.privileged.api"/>
+    <package android:name="com.vrglass.glasstheater.xr"/>
 </queries>
 </manifest>

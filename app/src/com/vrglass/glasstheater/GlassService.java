@@ -62,6 +62,10 @@ public class GlassService extends Service {
      * reconcile 仅加两处条件项(§3.3: mTheaterActive 同形态读法 + mVdPres==null 空判先例)。 */
     private XrBridgeSender mXrBridge;
     private volatile boolean mXrActive = false;
+    /* XR-P2FIX2: xrenter 进入中标志——reconcile 因 mXrActive 置位收起 2D 待机页(wantIdle 条件项),
+     * 该收起会走 hideIdle, 若不豁免会触发 XR 收口 → 进入即退出(会话自杀)。仅由 xrEnter 置位、
+     * hideIdle XR 分支消费清零, 其余 hideIdle 路径行为不变。 */
+    private volatile boolean mXrEntering = false;
     /** 1Hz 重 arm 重试计数(§5.2 要点4: send 失败后有限次重试, 10 次放弃降级提示) */
     private int mXrRearmTries = 0;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
@@ -2067,6 +2071,7 @@ public class GlassService extends Service {
             toast("XR 桥 arm 失败");
             return;
         }
+        mXrEntering = true;   // XR-P2FIX2: reconcile 收起待机页触发的那次 hideIdle 走进入豁免
         mXrActive = true;
         mXrRearmTries = 0;
         xrBroadcastRuntime("com.vrglass.glasstheater.xr.XR_PREPARE");   // §3.1 ②: 含协议版本握手 extra
@@ -2079,6 +2084,7 @@ public class GlassService extends Service {
      *  待机页由 reconcile ≤1s 自恢复——mXrActive 条件项已加, 零新增显示时序)。 */
     private void xrTeardown(String log) {
         mXrActive = false;
+        mXrEntering = false;   // XR-P2FIX2: 收口后不留滞留标志
         if (mXrBridge != null) mXrBridge.disarm();
         mXrRearmTries = 0;
         mHandler.removeCallbacks(mXrRearm);
@@ -2570,7 +2576,12 @@ public class GlassService extends Service {
     private void hideIdle() {
         // DES-07 §5.3: XR 侧收口(与 destroyVdQuiet 同位同级;增分支不改时序)——
         // 拔线/软关闭/播放接管等任一 hideIdle 路径都粘性退出 XR 会话+通知 runtime 停。
-        if (mXrActive || (mXrBridge != null && mXrBridge.armed())) {
+        // XR-P2FIX2: xrenter 触发的待机页收起(reconcile wantIdle 项)属进入路径而非退出意图,
+        // mXrEntering 置位时豁免本次 teardown 并消费标志; 其余路径照旧收口。
+        if (mXrEntering) {
+            mXrEntering = false;
+            android.util.Log.i("XrSession", "hideIdle: XR 进入豁免(待机页收起不收口会话)");
+        } else if (mXrActive || (mXrBridge != null && mXrBridge.armed())) {
             xrTeardown("hideIdle: XR 会话随显示收口退出");
         }
         if (mVdPres != null || mVd != null) {

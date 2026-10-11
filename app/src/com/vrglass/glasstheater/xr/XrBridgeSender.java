@@ -67,6 +67,7 @@ public final class XrBridgeSender implements VrController.Listener {
 
     /** send 失败时刻(1Hz 重 arm 判定用; 0=健康) */
     public long downAtMs() { return mDownAtMs; }
+    public long sentHead() { return mSentHead; }   // P3.1 案A 方案B: binder 探活双信号用
 
     // —— 头侧(ImuUsb 线程调): 从 mSharedImuSink 第二消费者分支进入 ——
     // hot path: 手工 LE 写偏移→send; 无 String/format/装箱/迭代器, 零分配。

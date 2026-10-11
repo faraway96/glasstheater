@@ -8,6 +8,8 @@ import com.vrglass.glasstheater.GlassService;
 
 /**
  * DES-07 §2.3/§5.3: runtime→壳 反向事件接收器(XR_READY/XR_HEARTBEAT/XR_EXITED)。
+ * [deprecated P3.1 案A] 本机 ROM 对该广播面持续丢包(显式组件亦零队列痕迹)——主路径
+ * 改 binder(XrServiceBinder 方案B); 本类保留不删(问题解耦, 未来再战), 事件到达仍照常收敛。
  *
  * Manifest 侧 exported=true 且 android:permission=
  * com.vrglass.glasstheater.permission.XR_BRIDGE(protectionLevel=signature)——只有与壳

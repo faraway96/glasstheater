@@ -61,6 +61,9 @@ public class GlassService extends Service {
      * mXrActive: XR 会话标志(P3 B1 §3.1 时序: 唯一写点=cmd xrready(让位点)/xrTeardown 回滚;
      * reconcile 仅加两处条件项(§3.3: mTheaterActive 同形态读法 + mVdPres==null 空判先例))。 */
     private XrBridgeSender mXrBridge;
+    /* P3.1 案A 方案B: 显式 bind runtime MonadoService(binder 控制面, 免疫本机广播丢弃);
+     * onServiceConnected≈XR_READY / onDisconnected≈EXITED; 探活双信号=bind 存活+sentHead 增长。 */
+    private com.vrglass.glasstheater.xr.XrServiceBinder mXrBinder;
     private volatile boolean mXrActive = false;
     /* XR-P2FIX2: xrenter 进入中标志——reconcile 因 mXrActive 置位收起 2D 待机页(wantIdle 条件项),
      * 该收起会走 hideIdle, 若不豁免会触发 XR 收口 → 进入即退出(会话自杀)。仅由 xrEnter 置位、
@@ -2058,6 +2061,12 @@ public class GlassService extends Service {
                 if (mIdle instanceof GlassPresentation) { ((GlassPresentation) mIdle).setScreenParams(z, deg); n++; }
                 android.util.Log.i("XrSession", "applyWallZ: " + z + "m/" + deg + "° 下发 " + n + " 个在屏 Presentation");
             }
+            else if ("xrbinderdead".equals(cmd)) {      // 方案B: binder 断链/断流 → 粘性回桌面(≈XR_EXITED)
+                if (mXrActive) {
+                    xrTeardown("XR 运行时已断开(binder)-已回桌面");
+                    toast("XR 运行时已断开-已回桌面");
+                }
+            }
             else if ("xrexited".equals(cmd)) {          // §3.2: 应用退出-壳提示不自动退出
                 toast("XR 应用已退出-可回桌面或再启动");
             }
@@ -2102,14 +2111,32 @@ public class GlassService extends Service {
             toast("XR 桥 arm 失败");
             return;
         }
+        if (mXrBinder == null) {
+            mXrBinder = new com.vrglass.glasstheater.xr.XrServiceBinder(this.getApplicationContext(),
+                    new com.vrglass.glasstheater.xr.XrServiceBinder.Host() {
+                        @Override public void onServiceReady() {
+                            // ≈ XR_READY: 与广播路径同一收敛点(cmd xrready 分支逻辑)
+                            sendCmd(GlassService.this, "xrready");
+                        }
+                        @Override public void onServiceGone() {
+                            // ≈ XR_EXITED: 断链/断流 → 粘性回桌面
+                            if (mXrActive) sendCmd(GlassService.this, "xrbinderdead");
+                        }
+                        @Override public String logTag() { return "XrSession"; }
+                    });
+        }
+        boolean bound = mXrBinder.bind();
         mXrEntering = true;   // XR-P2FIX2: READY 后 reconcile 收起待机页的那次 hideIdle 走进入豁免
         mXrRearmTries = 0;
-        xrBroadcastRuntime("com.vrglass.glasstheater.xr.XR_PREPARE");   // §3.1 ②: 含协议版本握手 extra
+        xrBroadcastRuntime("com.vrglass.glasstheater.xr.XR_PREPARE");   // [deprecated] 广播面保留取证, 主路径=binder
         mHandler.removeCallbacks(mXrReadyTimeout);
-        mHandler.postDelayed(mXrReadyTimeout, 8000);                    // §3.1 超时: 8s 无 XR_READY
-        toast("XR 会话: 进入中(等 runtime XR_READY, 8s 超时)");
-        android.util.Log.i("XrSession", "xrenter: 桥已 arm, XR_PREPARE 已发(proto_ver="
-                + com.vrglass.glasstheater.xr.XrFrame.PROTOCOL_VERSION + "), 等 XR_READY 8s;此时桌面未让位");
+        mHandler.postDelayed(mXrReadyTimeout, 8000);                    // §3.1 超时: 8s 无 READY(binder/broadcast 任一)
+        mHandler.removeCallbacks(mXrBindProbe);
+        mHandler.postDelayed(mXrBindProbe, 3000);                       // 方案B: 3s 探活双信号
+        toast("XR 会话: 进入中(bind " + (bound ? "ok" : "失败, 仅广播路径") + ")");
+        android.util.Log.i("XrSession", "xrenter: 桥已 arm, bind=" + bound
+                + ", XR_PREPARE[deprecated] 已发(proto_ver="
+                + com.vrglass.glasstheater.xr.XrFrame.PROTOCOL_VERSION + "), 等 READY 8s;此时桌面未让位");
     }
 
     /** §3.1 超时(降级矩阵行 4): XR_PREPARE 后 8s 无 XR_READY → XR_STOP 收敛, 桌面全程未撤。 */
@@ -2130,7 +2157,24 @@ public class GlassService extends Service {
         }
     };
 
-    /** 看门狗喂狗: xrready/xrheartbeat 各重排一次(仅主线程 mHandler 路径写, 免竞态)。 */
+    /** 方案B 探活(3s): 双信号=bind 存活+sentHead 增长; 探活成功=喂 12s 看门狗
+     *  (与广播心跳等价转换, IMonado 无探活方法——DES-07 §3.1 ④ 取舍已报告)。 */
+    private final Runnable mXrBindProbe = new Runnable() {
+        @Override public void run() {
+            if (!mXrActive || mXrBinder == null) return;
+            long sent = mXrBridge != null ? mXrBridge.sentHead() : 0;
+            if (mXrBinder.probe(sent)) {
+                xrKickWatchdog();   // 存活: 喂狗
+                mHandler.postDelayed(this, 3000);
+            }   // 断流: xrbinderdead 已由 onServiceGone 路径收口; stale 路径在此收口
+            else if (mXrActive) {
+                xrTeardown("XR 运行时已断开(头帧断流≥12s)-已回桌面");
+                toast("XR 运行时已断开-已回桌面");
+            }
+        }
+    };
+
+    /** 看门狗喂狗: xrready/xrheartbeat/探活 各重排一次(仅主线程 mHandler 路径写, 免竞态)。 */
     private void xrKickWatchdog() {
         mHandler.removeCallbacks(mXrWatchdog);
         mHandler.postDelayed(mXrWatchdog, 12000);
@@ -2146,6 +2190,8 @@ public class GlassService extends Service {
         mHandler.removeCallbacks(mXrRearm);
         mHandler.removeCallbacks(mXrReadyTimeout);   // P3 B1: 8s 启动超时撤销
         mHandler.removeCallbacks(mXrWatchdog);       // P3 B1: 12s 心跳看门狗撤销
+        mHandler.removeCallbacks(mXrBindProbe);      // P3.1 方案B: 探活撤销
+        if (mXrBinder != null) mXrBinder.unbind();
         xrBroadcastRuntime("com.vrglass.glasstheater.xr.XR_STOP");   // 幂等: runtime 未跑则无人收
         android.util.Log.i("XrSession", log);
     }

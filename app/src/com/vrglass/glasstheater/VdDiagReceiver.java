@@ -96,7 +96,7 @@ public class VdDiagReceiver extends BroadcastReceiver {
             }
         } else if ("com.vrglass.glasstheater.WALL_Z".equals(a)) {
             try {
-                float z = clamp(i.getFloatExtra("m", 3.0f), 2.0f, 6.0f);
+                float z = clamp(i.getFloatExtra("m", 4.5f), 2.0f, 6.0f);   // 缺省=出厂默认 4.5(迭代五定档)
                 VrGlRenderer.setWallZ(z);
                 // P3 迭代四: 静态旋钮之外必须下发渲染顶点(巨幕 quad 距离是 renderer
                 // 实例字段, 构造时快照;只写静态=画面零变化——插镜实证), DeskScene

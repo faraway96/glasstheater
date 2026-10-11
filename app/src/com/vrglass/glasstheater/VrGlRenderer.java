@@ -83,21 +83,25 @@ public class VrGlRenderer {
     private volatile float mScale = 1.0f; /* 画面占比, 往后推=调小 */
     private volatile boolean mFrameDirty = true;
     private volatile Surface mInput;
+    private int mMediaOesTex;   // P3 迭代五: 媒体/海报墙 OES 纹理 id(drawEye3d 显式回绑)
     private volatile Host mHost;
     private final Object mLock = new Object();
     private android.os.HandlerThread mCbThread;
 
     /* ---- V2: 3DoF 头动追踪巨幕(docs/02 落地路径第 4 步) ---- */
     private volatile boolean m3dof;
-    /* DES-VR01 K2(P3 显示批 B2): 巨幕虚拟距离旋钮(米, 正值;默认 3.0=逐位同旧)。
+    /* DES-VR01 K2(P3 显示批 B2;迭代五定档): 巨幕虚拟距离旋钮(米, 正值)。
+     *  出厂默认 4.5=用户镜下定档(2026-10-11), 与张角按「世界尺寸不变」语义配对
+     *  (wallScreenDeg: 幕布恒 3.606×2.028m, 4.5m→43.67°)。
      *  单源: DeskScene 海报墙命中代理(z=-WALL_Z)与巨幕投影(mDist=+WALL_Z)同读本旋钮;
-     *  广播口=WALL_Z(VdDiagReceiver, 2.0-6.0 钳位);K2 不改投影矩阵角点关系(DES-VR01 §4.3)。 */
-    private static volatile float WALL_Z = 3.0f;
+     *  广播口=WALL_Z(VdDiagReceiver, 2.0-6.0 钳位)。 */
+    private static volatile float WALL_Z = 4.5f;
     public static void setWallZ(float z) { WALL_Z = z; }
     public static float wallZ() { return WALL_Z; }
 
-    private volatile float mDist = WALL_Z;     // 巨幕距离(米;初值同源 K2, setScreenGeometry 仍可覆写)
-    private volatile float mScreenDeg = 62f;   // 巨幕水平张角(度)
+    private volatile float mDist = WALL_Z;     // 巨幕距离(米;初值同源 K2, setScreenParams 仍可覆写)
+    private volatile float mScreenDeg =
+            com.vrglass.glasstheater.desk.DeskScene.wallScreenDeg(WALL_Z);   // 与 K2 世界尺寸语义配对(3.0 时=62f 逐位同旧)
     private volatile boolean mSbs3d;           // SBS 左右 3D 分目
     private final Object mPoseLock = new Object();
     private final float[] mQ = {0, 0, 0, 1};   // 显示位姿 x,y,z,w(回正后,IMU 世界系)
@@ -254,6 +258,7 @@ public class VrGlRenderer {
 
         int[] tex = new int[1];
         GLES20.glGenTextures(1, tex, 0);
+        mMediaOesTex = tex[0];   // P3 迭代五: 墙面显式回绑用(场景面板会抢占 unit0 OES 绑定)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex[0]);
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);

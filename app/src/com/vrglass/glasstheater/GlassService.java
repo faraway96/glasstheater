@@ -798,10 +798,6 @@ public class GlassService extends Service {
         sendCmd(c, "vdstop");
     }
 
-    /** 巨幕水平张角(renderer 初值 62f 的同值镜像;VrGlRenderer 迭代四红线不碰,
-     *  此处仅经既有 setScreenParams 公共口下发, 无新渲染逻辑) */
-    private static final float DESK_SCREEN_DEG = 62f;
-
     /** DES-VR01 K2(P3 迭代四): WALL_Z 运行时落到渲染顶点——巨幕渲染 quad 的距离是
      *  renderer 实例字段(构造时从 WALL_Z 快照), 广播只写静态不影响已建会话。
      *  此处经 GlassPresentation.setScreenParams 既有公共口把新距离下发给全部在屏

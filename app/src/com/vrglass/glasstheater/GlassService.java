@@ -324,8 +324,11 @@ public class GlassService extends Service {
     }
 
     /** 共享 IMU 路由 sink: 巨幕会话在场→巨幕呈现;否则→桌面原路径(handoff 直投语义原样) */
+    private volatile long mLastSinkPoseMs;   // P3.2 件3: 共享 sink 最近位姿时刻(自愈看门狗判据)
+
     private final ImuReader.PoseSink mSharedImuSink = new ImuReader.PoseSink() {
         @Override public void onPose(float x, float y, float z, float w) {
+            mLastSinkPoseMs = android.os.SystemClock.uptimeMillis();   // P3.2 件3
             // DES-07 §5.3: XR 桥第二消费者分支(匿名回调内增分支, DEV-VD :82 允许项;
             // ARCH-1 报告预留的「二期 PoseHub 挂点即此路由器」兑现)。不 return, 不影响下游。
             if (mXrBridge != null) mXrBridge.onHeadPose(x, y, z, w);
@@ -2645,7 +2648,10 @@ public class GlassService extends Service {
                         android.app.PendingIntent.FLAG_MUTABLE),
                 mImuGrantHost);
         if (r == GlassUsbGranter.NO_DEVICE) return;
-        if (!GlassUsbGranter.isGranted(this)) return;   // 仍未授权 → 视角固定兜底(docs/06 §7)
+        if (!GlassUsbGranter.isGranted(this)) {   // 仍未授权 → 通知引导(不依赖弹窗路由)+视角固定兜底
+            notifyImuPermissionNeeded();
+            return;
+        }
         UsbManager um = (UsbManager) getSystemService(USB_SERVICE);
         UsbDevice d = ImuReader.findDevice(um);
         if (d == null) return;
@@ -2654,6 +2660,7 @@ public class GlassService extends Service {
         if (sTheaterListener != null) imu.setListener(sTheaterListener, sTheaterListenerUi);
         imu.start(um, d);
         mImu = imu;
+        scheduleImuHeal();
         android.util.Log.i("GlassService", "桌面 IMU 已启动(3DoF 视角)");
     }
 
@@ -2668,6 +2675,7 @@ public class GlassService extends Service {
         if (sTheaterListener != null) r.setListener(sTheaterListener, sTheaterListenerUi);
         r.start(um, d);
         mImu = r;
+        scheduleImuHeal();
         android.util.Log.i("GlassService", "巨幕 IMU 已启动(共享实例)");
     }
 
@@ -2682,6 +2690,53 @@ public class GlassService extends Service {
      *  mIdle dismiss→stopDeskImu→IMU 停; 推送循环与呈现生命周期错误耦合)。 */
     static boolean imuStopAllowed(boolean theaterSinkActive, boolean xrActive) {
         return !theaterSinkActive && !xrActive;
+    }
+
+    /** P3.2 件3: 半开态自愈——读线程启动后 8s 共享 sink 无一位姿(授权阶梯半开/
+     *  open 半死, 实锤: 授权后二次 imuon 激活阶梯不出现) → close→重新 open 一轮。
+     *  有数据即撤销; 自愈后仍无数据允许再走一轮(重开本身重挂看门狗, 天然单循环)。 */
+    private static final long IMU_HEAL_TIMEOUT_MS = 8000;
+    private final Runnable mImuHeal = new Runnable() {
+        @Override public void run() {
+            if (mImu == null) return;
+            long now = android.os.SystemClock.uptimeMillis();
+            boolean noData = mLastSinkPoseMs == 0
+                    || (now - mLastSinkPoseMs) > IMU_HEAL_TIMEOUT_MS;
+            if (!noData) return;   // 有数据: 撤销(一次自愈循环结束)
+            android.util.Log.w("GlassService", "IMU 自愈: 启动后 8s 无位姿, close→重新 open");
+            try { mImu.stop(); } catch (Throwable ignored) { }
+            mImu = null;
+            startDeskImu();   // 重开(内部重新 scheduleImuHeal; 仍死则再自愈一轮)
+        }
+    };
+
+    private void scheduleImuHeal() {
+        mHandler.removeCallbacks(mImuHeal);
+        mHandler.postDelayed(mImuHeal, IMU_HEAL_TIMEOUT_MS);
+    }
+
+    /** P3.2 件3: IMU 授权缺失引导走通知(不依赖 USB 弹窗路由——坏内屏上系统弹窗
+     *  成僵尸的 AOSP 定性见报告; 系统侧登记不修)。 */
+    private void notifyImuPermissionNeeded() {
+        try {
+            android.app.NotificationManager nm =
+                    (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            android.app.NotificationChannel ch = new android.app.NotificationChannel(
+                    "gt_imu", "眼镜 IMU", android.app.NotificationManager.IMPORTANCE_DEFAULT);
+            nm.createNotificationChannel(ch);
+            android.app.Notification n = new android.app.Notification.Builder(this, "gt_imu")
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle("眼镜 IMU 需要授权")
+                    .setContentText("点按打开 GlassTheater 完成 USB 设备授权(头动追踪)")
+                    .setContentIntent(android.app.PendingIntent.getActivity(this, 1,
+                            new Intent(this, MainActivity.class),
+                            android.app.PendingIntent.FLAG_IMMUTABLE))
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(2001, n);
+        } catch (Throwable t) {
+            android.util.Log.w("GlassService", "IMU 授权通知失败 " + t);
+        }
     }
 
     private void stopDeskImu() {

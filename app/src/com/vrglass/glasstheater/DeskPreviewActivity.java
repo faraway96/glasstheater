@@ -228,7 +228,12 @@ public class DeskPreviewActivity extends Activity {
             if (p != null && mMedia != null) mMedia.playPath(p);
         }
         @Override public void onWallTap() {   // DES-06 N1 §5-1: 海报墙点击=播当前片(预览同链路)
-            if (mMedia != null) mMedia.playCurrent();
+            // P3 迭代五: 媒体库空不再静默
+            if (mMedia == null || !mMedia.hasMedia()) {
+                SettingsUi.toast(DeskPreviewActivity.this, "海报墙: 媒体库为空-先在手机端添加媒体");
+            } else {
+                mMedia.playCurrent();
+            }
         }
         @Override public void onWallSwipe(int dir) {   // N1 §5-2: 轻扫切海报
             if (mMedia != null) mMedia.stepPoster(dir);

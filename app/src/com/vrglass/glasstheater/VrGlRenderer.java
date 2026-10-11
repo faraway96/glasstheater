@@ -473,6 +473,11 @@ public class VrGlRenderer {
             return;
         }
         GLES20.glUseProgram(prog);
+        // P3 迭代五修复: drawSceneEye 里 ViewPanel(OES 面板)会把 unit0 的 OES 绑定改成
+        // 设置面板纹理, 本方法原先依赖 init 期遗留绑定 → 海报墙显示设置内容(插镜实锤)。
+        // 墙必须显式回绑媒体纹理(一行级绑定修复, 非结构性改动;登记红线偏离)。
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, mMediaOesTex);
         GLES20.glUniformMatrix4fv(uST, 1, false, xform, 0);
         GLES20.glUniform4f(uCrop, cx0, cy0, cx1, cy1);
         GLES20.glUniform1i(uTex, 0);
@@ -606,6 +611,9 @@ public class VrGlRenderer {
     private void drawEye3dWarp(float[] xform, float cx0, float cy0, float cx1, float cy1,
             int vx, int vy, int vpw, int vph, int contW, int contH, int rollImg) {
         GLES20.glUseProgram(mProgWarp);
+        // P3 迭代五: 同 drawEye3d——场景面板抢占 unit0 OES 绑定后墙须显式回绑媒体纹理
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, mMediaOesTex);
         GLES20.glUniformMatrix4fv(mWST, 1, false, xform, 0);
         GLES20.glUniform4f(mWCrop, cx0, cy0, cx1, cy1);
         GLES20.glUniform1i(mWTex, 0);

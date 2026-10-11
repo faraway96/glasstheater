@@ -2463,7 +2463,12 @@ public class GlassService extends Service {
                                 showSettingsPanel(vp, d);
                             }
                             @Override public void onWallTap() {   // DES-06 N1 §5-1: 海报墙点击=播当前片
-                                if (mDeskMedia != null) mDeskMedia.playCurrent();
+                                // P3 迭代五: 媒体库空不再静默(镜下「墙点不动」实证=空库 no-op)
+                                if (mDeskMedia == null || !mDeskMedia.hasMedia()) {
+                                    toast("海报墙: 媒体库为空-先在手机端添加媒体");
+                                } else {
+                                    mDeskMedia.playCurrent();
+                                }
                             }
                             @Override public void onWallSwipe(int dir) {   // N1 §5-2: 轻扫切海报
                                 if (mDeskMedia != null) mDeskMedia.stepPoster(dir);

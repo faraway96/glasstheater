@@ -173,6 +173,9 @@ public class DeskMedia {
     }
 
     /** 点海报墙=播当前海报片(DeskScene 墙命中 → Host.onWallTap → 这里;主线程)。 */
+    /** P3 迭代五: 墙面点击可发声诊断(媒体库空时宿主给提示而非静默) */
+    public boolean hasMedia() { return mCount > 0; }
+
     public void playCurrent() {
         if (mCount <= 0) return;
         playCandidate(mPosterIdx);

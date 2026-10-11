@@ -159,6 +159,11 @@ public class DeskPreviewActivity extends Activity {
         mGl.set3dof(true);
         mGl.setSingleEye(mMono);
         mGl.setFovY(95f);          // 预览视口横纵比与眼镜不同, 拉宽看全场景
+        // P3 迭代四: K2 WALL_Z 预览佐证——renderer mDist/mScreenDeg 是构造期快照,
+        // 按世界尺寸不变语义(DeskScene.wallScreenDeg)下发, 与巨幕路径同源
+        mGl.setScreenParams(com.vrglass.glasstheater.VrGlRenderer.wallZ(),
+                com.vrglass.glasstheater.desk.DeskScene.wallScreenDeg(
+                        com.vrglass.glasstheater.VrGlRenderer.wallZ()));
         mScene = new DeskScene(this, mHost);
         mScene.setBatteryHud("预览 📱 " + phoneBattery() + "% · " + GAZE_NAMES[mGazeMode]);
         loadApps();

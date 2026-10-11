@@ -798,6 +798,20 @@ public class GlassService extends Service {
         sendCmd(c, "vdstop");
     }
 
+    /** 巨幕水平张角(renderer 初值 62f 的同值镜像;VrGlRenderer 迭代四红线不碰,
+     *  此处仅经既有 setScreenParams 公共口下发, 无新渲染逻辑) */
+    private static final float DESK_SCREEN_DEG = 62f;
+
+    /** DES-VR01 K2(P3 迭代四): WALL_Z 运行时落到渲染顶点——巨幕渲染 quad 的距离是
+     *  renderer 实例字段(构造时从 WALL_Z 快照), 广播只写静态不影响已建会话。
+     *  此处经 GlassPresentation.setScreenParams 既有公共口把新距离下发给全部在屏
+     *  Presentation(巨幕/桌面), DeskScene 命中代理由 GL 线程条件重建(既有)——
+     *  描/hit 双面同帧生效;默认 3.0 从不广播=逐位同旧。 */
+    public static void applyWallZ(Context c) {
+        start(c);
+        sendCmd(c, "applywallz");
+    }
+
     /** DEV-VD3(修正二): 真实应用画面检查入口(诊断中心+broadcast;手工清单 #3/#4 自动化) */
     public static void vdAppCheck(Context c) {
         start(c);
@@ -2038,6 +2052,15 @@ public class GlassService extends Service {
                     mHandler.removeCallbacks(mXrRearm);
                     mHandler.post(mXrRearm);
                 }
+            }
+            else if ("applywallz".equals(cmd)) {        // P3 迭代四: K2 WALL_Z 下发渲染顶点(见 applyWallZ 注)
+                float z = com.vrglass.glasstheater.VrGlRenderer.wallZ();
+                float deg = com.vrglass.glasstheater.desk.DeskScene.wallScreenDeg(z);   // 世界尺寸不变语义
+                int n = 0;
+                if (mVdPres != null) { mVdPres.setScreenParams(z, deg); n++; }
+                if (mDeskPres != null) { mDeskPres.setScreenParams(z, deg); n++; }
+                if (mIdle instanceof GlassPresentation) { ((GlassPresentation) mIdle).setScreenParams(z, deg); n++; }
+                android.util.Log.i("XrSession", "applyWallZ: " + z + "m/" + deg + "° 下发 " + n + " 个在屏 Presentation");
             }
             else if ("xrexited".equals(cmd)) {          // §3.2: 应用退出-壳提示不自动退出
                 toast("XR 应用已退出-可回桌面或再启动");

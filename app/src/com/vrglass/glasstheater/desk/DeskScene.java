@@ -424,6 +424,15 @@ public class DeskScene {
         }
     }
 
+    /** DES-VR01 K2(P3 迭代四): 巨幕世界尺寸不变语义——幕布恒 3.606×2.028m(半宽 1.803m,
+     *  DES-06 N1 定案), 距离 z 对应水平张角 2·atan(1.803/z);z=3.0 回落 62f 逐位同旧
+     *  (renderer mDist 单独改距离是「角锁定」: 张角不变→画面零变化, 插镜实证)。
+     *  GlassService.applywallz 与 DeskPreviewActivity 预览同源调用本方法。 */
+    public static float wallScreenDeg(float z) {
+        if (Math.abs(z - 3.0f) <= 0.01f) return 62f;
+        return (float) Math.toDegrees(2.0 * Math.atan2(1.803f, z));
+    }
+
     private void buildPanels() {
         mDock = new Panel(0f, -1.28f, -2.16f, 1.62f, 0.46f, 0f, -30f);
         mLeft = new Panel(-1.18f, 0.05f, -2.22f, 0.92f, 1.30f, 28f);   // yaw 28deg: inside 78deg FOV (40deg fell off-screen)

@@ -98,7 +98,12 @@ public class VdDiagReceiver extends BroadcastReceiver {
             try {
                 float z = clamp(i.getFloatExtra("m", 3.0f), 2.0f, 6.0f);
                 VrGlRenderer.setWallZ(z);
-                android.util.Log.i("VdDiag", "broadcast: WALL_Z=" + VrGlRenderer.wallZ());
+                // P3 迭代四: 静态旋钮之外必须下发渲染顶点(巨幕 quad 距离是 renderer
+                // 实例字段, 构造时快照;只写静态=画面零变化——插镜实证), DeskScene
+                // 命中代理由 GL 线程条件重建(既有), 描/hit 双面同帧生效
+                GlassService.applyWallZ(c);
+                android.util.Log.i("VdDiag", "broadcast: WALL_Z=" + VrGlRenderer.wallZ()
+                        + " (已下发在屏 Presentation)");
             } catch (Exception e) {
                 android.util.Log.w("VdDiag", "WALL_Z extras 非法, 忽略");
             }

@@ -2343,7 +2343,38 @@ public class GlassService extends Service {
         return GlassDisplay.findOrFallback(mDm);
     }
 
+    /** P3.1 热修: 显示接入就绪门——热插拔竞态实锤(CV10 刚挂载、SF 物理显示表未就绪时
+     *  Presentation.show() 在 HWUI 侧 SIGABRT "Failed to acquire physical displays for
+     *  WCG support!", abort 不可 try/catch)。就绪判据=isValid+STATE_ON+真实尺寸非 0;
+     *  未就绪 200ms 步进重试(上限 15 次=3s), 期间待机页不上屏、reconcile 照常零报错;
+     *  仅作用于 2D 非 GL 路径, §9.7 4s 稳定窗语义零触碰。 */
+    private int mIdleRetryCount = 0;
+
+    private static boolean displayAttachable(Display d) {
+        if (d == null || !d.isValid()) return false;
+        if (d.getState() != Display.STATE_ON) return false;
+        try {
+            android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+            d.getRealMetrics(dm);
+            return dm.widthPixels > 0 && dm.heightPixels > 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private void showIdle(Display glass) {
+        if (!displayAttachable(glass)) {   // 热修: 就绪门(热插拔竞态, 见上注)
+            if (mIdleRetryCount < 15) {
+                mIdleRetryCount++;
+                final Display fd = glass;
+                mHandler.postDelayed(new Runnable() { @Override public void run() { showIdle(fd); } }, 200);
+            } else {
+                mIdleRetryCount = 0;
+                android.util.Log.w("GlassService", "showIdle: display 3s 未就绪, 放弃本轮(reconcile 下轮重试)");
+            }
+            return;
+        }
+        mIdleRetryCount = 0;
         if (sDeskMode) {
             // 热插拔稳定窗(2026-10-08 实测: 眼镜 DP 屏挂载后 1.1s 内上 GL 桌面伴随
             // system_server 重启) → 延迟 4s 且复验仍在屏才上桌; 2D 待机页不受此限
@@ -2388,6 +2419,7 @@ public class GlassService extends Service {
             mVrOwned = true;
             ensureCtrlBound();   // V3-PAD: 原直启点收口(T1=原 VrController.start 行为逐位一致)
             updateStandbyInfo();
+            android.util.Log.i("GlassService", "showIdle: 2D 待机上屏(就绪门通过)");
         } catch (Throwable t) {
             android.util.Log.e("GlassService", "showIdle 失败", t);
             mIdle = null;

@@ -11,22 +11,19 @@ import com.vrglass.glasstheater.T;
  */
 public class DeskDesk3dTest {
     public static void main(String[] a) {
-        // ---- ① Dock 重排(DES-06 §2.2/§4.2) ----
-        T.ok("D1 五格", DeskScene.DOCK_ITEMS.length == 5);
+        // ---- ① Dock 重排(DES-06 §2.2/§4.2;DES-08 四格: 设置退役迁手机 App) ----
+        T.ok("D1 四格", DeskScene.DOCK_ITEMS.length == 4);
         T.ok("D2 序=媒体库", "媒体库".equals(DeskScene.DOCK_ITEMS[0]));
         T.ok("D3 序=应用", "应用".equals(DeskScene.DOCK_ITEMS[1]));
         T.ok("D4 序=巨幕", "巨幕".equals(DeskScene.DOCK_ITEMS[2]));
         T.ok("D5 序=投屏", "投屏".equals(DeskScene.DOCK_ITEMS[3]));
-        T.ok("D6 序=设置", "设置".equals(DeskScene.DOCK_ITEMS[4]));
-        boolean noBack = true;
-        for (String s : DeskScene.DOCK_ITEMS) if ("返回".equals(s)) noBack = false;
-        T.ok("D7 「返回」格已删(bit5 承接)", noBack);
+        boolean noGone = true;
+        for (String s : DeskScene.DOCK_ITEMS) if ("返回".equals(s) || "设置".equals(s)) noGone = false;
+        T.ok("D7 「返回/设置」格已删(bit5 承接返回;设置迁手机)", noGone);
         T.ok("D8 格0 媒体库→组切换", DeskScene.dockCellAction(0) == DeskScene.ACT_LIBRARY);
         T.ok("D9 格1 应用→主页组", DeskScene.dockCellAction(1) == DeskScene.ACT_HOME);
         T.ok("D10 格2 巨幕→发射", DeskScene.dockCellAction(2) == DeskScene.ACT_THEATER);
         T.ok("D11 格3 投屏→组切换", DeskScene.dockCellAction(3) == DeskScene.ACT_CAST);
-        T.ok("D12 格4 设置→面板显隐", DeskScene.dockCellAction(4) == DeskScene.ACT_PANEL);
-        T.ok("D13 越界钳末格(=面板显隐)", DeskScene.dockCellAction(99) == DeskScene.ACT_PANEL);
 
         // ---- ② N1 海报轮播纯函数 ----
         T.ok("P1 环回 +1", DeskMedia.posterStep(0, 1, 5) == 1);

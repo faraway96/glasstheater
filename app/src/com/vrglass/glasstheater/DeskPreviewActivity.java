@@ -21,8 +21,7 @@ import android.widget.Toast;
 
 import com.vrglass.glasstheater.desk.DeskMedia;
 import com.vrglass.glasstheater.desk.DeskScene;
-import com.vrglass.glasstheater.desk.SettingsUi;
-import com.vrglass.glasstheater.desk.ViewPanel;
+import com.vrglass.glasstheater.desk.DeskScene;
 
 /**
  * 无眼镜桌面预览(自测 harness, 不在产品路径):
@@ -50,7 +49,6 @@ public class DeskPreviewActivity extends Activity {
     private DeskScene mScene;
     private DeskMedia mMedia;
     private PhoneGazeSource mGaze;
-    private Presentation mVpPres;                  // 设置 ViewPanel 的 Presentation
     private SurfaceView mSv;
     private FrameLayout mRoot;
     /* true=单眼平铺(易读) false=双目SBS-B(眼镜同款);am start --es mono 0 → 双目 */
@@ -230,7 +228,7 @@ public class DeskPreviewActivity extends Activity {
         @Override public void onWallTap() {   // DES-06 N1 §5-1: 海报墙点击=播当前片(预览同链路)
             // P3 迭代五: 媒体库空不再静默
             if (mMedia == null || !mMedia.hasMedia()) {
-                SettingsUi.toast(DeskPreviewActivity.this, "海报墙: 媒体库为空-先在手机端添加媒体");
+                DeskScene.toast(DeskPreviewActivity.this, "海报墙: 媒体库为空-先在手机端添加媒体");
             } else {
                 mMedia.playCurrent();
             }
@@ -239,8 +237,8 @@ public class DeskPreviewActivity extends Activity {
             if (mMedia != null) mMedia.stepPoster(dir);
         }
         @Override public void onPointerSrcCycle() {
-            SettingsUi.toast(DeskPreviewActivity.this,
-                    "控制源已在设置面板列出(预览射线恒用手机陀螺仪)");
+            DeskScene.toast(DeskPreviewActivity.this,
+                    "控制源: 预览射线恒用手机陀螺仪(设置迁移手机 App, DES-08)");
             if (mScene != null) mScene.invalidateSettings();
         }
         @Override public void onPhoneRecenter() {
@@ -255,26 +253,6 @@ public class DeskPreviewActivity extends Activity {
                     startActivity(i);
                 }
             } catch (Throwable t) { toast("启动失败 " + pkg); }
-        }
-        @Override public void onViewPanelReady(final ViewPanel vp, Display d, int w, int h) {
-            mUi.post(new Runnable() { @Override public void run() {
-                mVpPres = SettingsUi.showOnDisplay(DeskPreviewActivity.this, vp, d, mVpPres,
-                        new SettingsUi.Hooks() {
-                            @Override public Window brightnessWindow() {
-                                return DeskPreviewActivity.this.getWindow();   // 预览: 手机屏亮度
-                            }
-                            @Override public void onPointerSrc(int idx) {
-                                if (mScene != null) mScene.invalidateSettings();
-                            }
-                            @Override public void onRecenterAll() {
-                                if (mGaze != null) mGaze.recenter();
-                            }
-                            @Override public void onRefreshHud() { }
-                            @Override public void toast(String s) {
-                                SettingsUi.toast(DeskPreviewActivity.this, s);
-                            }
-                        });
-            }});
         }
     };
 
@@ -347,7 +325,6 @@ public class DeskPreviewActivity extends Activity {
     protected void onDestroy() {
         if (mGaze != null) { mGaze.stop(); mGaze = null; }
         if (mMedia != null) { mMedia.release(); mMedia = null; }
-        if (mVpPres != null) { try { mVpPres.dismiss(); } catch (Throwable ignored) { } mVpPres = null; }
         stopGl();
         super.onDestroy();
     }

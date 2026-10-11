@@ -1788,7 +1788,7 @@ public class GlassService extends Service {
                 }
             }
             else if ("deskrc".equals(cmd)) {   // 镜下回正: 当前视线=桌面正前
-                com.vrglass.glasstheater.desk.SettingsUi.recenterAll(mImu, mPhoneGaze);
+                com.vrglass.glasstheater.desk.DeskScene.recenterAll(mImu, mPhoneGaze);
                 mEuroX.reset(); mEuroY.reset(); mEuroGX.reset(); mEuroGY.reset();
                 toast("已回正: 当前视线=桌面正前");
             }
@@ -2457,11 +2457,6 @@ public class GlassService extends Service {
                             @Override public void onLaunchApp(String pkg) {   // P3: 应用网格
                                 launchApp(pkg);   // DEV-DESK2D: 同款模式抽私有复用(2D 覆盖层同落点)
                             }
-                            @Override public void onViewPanelReady(          // P3: 设置 VD 就绪
-                                    com.vrglass.glasstheater.desk.ViewPanel vp,
-                                    android.view.Display d, int w, int h) {
-                                showSettingsPanel(vp, d);
-                            }
                             @Override public void onWallTap() {   // DES-06 N1 §5-1: 海报墙点击=播当前片
                                 // P3 迭代五: 媒体库空不再静默(镜下「墙点不动」实证=空库 no-op)
                                 if (mDeskMedia == null || !mDeskMedia.hasMedia()) {
@@ -2505,7 +2500,7 @@ public class GlassService extends Service {
         // 首次进入自动回正: IMU 流稳定后把"正前"定为当前视线(手柄 Home 长按/双击触摸板仍可手动)
         mHandler.postDelayed(new Runnable() { @Override public void run() {
             if (mIdle != null) {
-                com.vrglass.glasstheater.desk.SettingsUi.recenterAll(mImu, mPhoneGaze);
+                com.vrglass.glasstheater.desk.DeskScene.recenterAll(mImu, mPhoneGaze);
                 mEuroX.reset(); mEuroY.reset(); mEuroGX.reset(); mEuroGY.reset();
                 android.util.Log.i("GlassService", "桌面: 自动回正(正前=当前视线)");
             }
@@ -2513,9 +2508,8 @@ public class GlassService extends Service {
         android.util.Log.i("GlassService", "3D 桌面上屏 display=" + glass.getDisplayId());
     }
 
-    /* ---- P3: 应用网格数据 + 设置 ViewPanel + 电量 HUD ---- */
+    /* ---- P3: 应用网格数据 + 电量 HUD ---- */
 
-    private android.app.Presentation mVpPres;      // 设置面板 Presentation(VD 上)
     private int mLastHandleBatt = -2, mLastPhoneBatt = -2;
 
     /** 启动器应用(按名排序, 跳过自己, 前 24 个) → 场景网格(C8/VER-02: 公共抽取见 LauncherApps) */
@@ -2526,45 +2520,6 @@ public class GlassService extends Service {
         } catch (Throwable t) {
             android.util.Log.w("GlassService", "应用扫描失败 " + t);
         }
-    }
-
-    /** P3: 设置 ViewPanel — Presentation 承载普通 View(亮度/音量滑条 + 控制源 + 回正) */
-    private void showSettingsPanel(final com.vrglass.glasstheater.desk.ViewPanel vp,
-            android.view.Display d) {
-        try {
-            if (mVpPres != null) { try { mVpPres.dismiss(); } catch (Throwable ignored) { } }
-            mVpPres = new Presentation(this, d) {
-                @Override protected void onCreate(android.os.Bundle b) {
-                    super.onCreate(b);
-                    setContentView(buildSettingsUi(this));
-                }
-            };
-            mVpPres.show();
-            vp.setDecor(mVpPres.getWindow().getDecorView());
-            android.util.Log.i("GlassService", "设置 ViewPanel 上屏 display=" + d.getDisplayId());
-        } catch (Throwable t) {
-            android.util.Log.w("GlassService", "设置 ViewPanel 失败 " + t);
-        }
-    }
-
-    /** 设置 UI:委托 desk/SettingsUi 共享件(service 与无眼镜预览共用) */
-    private android.view.View buildSettingsUi(final Presentation pres) {
-        return com.vrglass.glasstheater.desk.SettingsUi.build(this,
-                new com.vrglass.glasstheater.desk.SettingsUi.Hooks() {
-                    @Override public Window brightnessWindow() {
-                        return mIdle != null ? mIdle.getWindow() : null;
-                    }
-                    @Override public void onPointerSrc(int idx) {
-                        // ARCH-1②: 写与手机源启停已收进 setPointerSrc/SrcListener;此处只刷桌面面板
-                        if (mDeskScene != null) mDeskScene.invalidateSettings();
-                    }
-                    @Override public void onRecenterAll() {
-                        com.vrglass.glasstheater.desk.SettingsUi.recenterAll(mImu, mPhoneGaze);
-                        mEuroX.reset(); mEuroY.reset(); mEuroGX.reset(); mEuroGY.reset();
-                    }
-                    @Override public void onRefreshHud() { updateBatteryHud(true); }
-                    @Override public void toast(String s) { GlassService.this.toast(s); }
-                });
     }
 
     /** P3: 电量 HUD 文本(手柄+手机;值变化才重建纹理) */
@@ -2666,10 +2621,6 @@ public class GlassService extends Service {
             if (mDeskMedia != null) mDeskMedia.detach();
             stopDeskImu();
             syncPhoneGaze();   // C2: 下屏后手机源一并停
-            if (mVpPres != null) {
-                try { mVpPres.dismiss(); } catch (Throwable ignored) { }
-                mVpPres = null;
-            }
             if (mDeskScene != null) {
                 try { mDeskScene.releaseGl(); } catch (Throwable ignored) { }
                 mDeskScene = null;

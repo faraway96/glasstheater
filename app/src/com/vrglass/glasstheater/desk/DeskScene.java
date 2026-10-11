@@ -33,7 +33,7 @@ public class DeskScene {
      * Dock 五格(DES-06 §2.2 重排定案: 媒体库/应用/巨幕/投屏/设置;「返回」格删除——
      * bit5 返回键现成回 HOME, 格位浪费)。索引即点击路由序(dockCellAction)。
      */
-    public static final String[] DOCK_ITEMS = {"媒体库", "应用", "巨幕", "投屏", "设置"};
+    public static final String[] DOCK_ITEMS = {"媒体库", "应用", "巨幕", "投屏"};   // DES-08: 四格(设置退役迁手机 App)
 
     /** 面板组 */
     public static final int G_HOME = 0, G_LIBRARY = 1, G_SETTINGS = 2, G_CAST = 3;
@@ -60,7 +60,6 @@ public class DeskScene {
         void onPointerSrcCycle();            // 设置「控制源」行点击
         void onPhoneRecenter();              // C2: 「回正」行点击(手机源记参考)
         void onLaunchApp(String pkg);        // P3: 应用网格点击
-        void onViewPanelReady(ViewPanel vp, android.view.Display d, int w, int h);  // P3: 设置 VD 就绪
         /* ---- DES-06 N1 §5-1/§5-2: 海报墙点击=播当前片 / 左右轻扫=切海报 ---- */
         void onWallTap();                    // 海报墙命中确认
         void onWallSwipe(int dir);           // +1 下一张 / -1 上一张
@@ -74,7 +73,6 @@ public class DeskScene {
     private volatile boolean mLoaded;
 
     private Panel mDock, mLeft;
-    private ViewPanel mViewPanel;                      // P3: 右面板=设置 ViewPanel
     private Panel mHud;                                // P3: 电量 HUD(无深度小面板)
     /**
      * DES-06 N1 §5-1: 视频墙命中代理(纹理=0 → Panel.draw 早退, 零 draw)。
@@ -106,7 +104,7 @@ public class DeskScene {
      *   注意: volatile 只解决可见性, 不做复合操作互斥——动画态的 RMW 竞窗与既有行为同级, 见 DEV-T1 报告。 ---- */
     private volatile long mActiveUntil;                // 主线程写(onButton 闪亮窗)/GL 读写(updateRayAndHover)
 
-    /* ---- 组纹理(预构建;P3 起右面板为 ViewPanel, 组纹理仅左面板) ---- */
+    /* ---- 组纹理(预构建;DES-08 后仅左面板) ---- */
     private final int[] mTexL = new int[4];
     private volatile boolean mRelibPending;            // 媒体库到位重建
     private volatile boolean mResetPending;            // 设置面板重绘(控制源轮换)
@@ -121,8 +119,6 @@ public class DeskScene {
     private volatile boolean mAppsPending;             // 图标线程装载完成 → 重建 HOME 左
     private volatile String mHudText = "…";
     private volatile boolean mHudPending;
-    private volatile boolean mVpPressed;               // DEV-T1(A1): 主线程写(onButton)/GL 读(maybeVpMove)
-    private long mLastVpMoveMs;
     /* ---- P4: 开机动画 + 组切换渐变 + 应用翻页 ---- */
     private volatile BootAnimPlayer mBoot;             // DEV-T1(A4/N2): GL 线程建(ensureLoaded)/主线程读(onButton)
     private volatile int mBootRoll;                    // 本眼 boot roll(渲染器按 rL/rR 注入)
@@ -133,11 +129,7 @@ public class DeskScene {
     private volatile int mAppPage;                     // DEV-T1(A1): 主线程写(onTouch/setApps)/GL 读(drawAppsGrid)
     private int mLastTouchX = -1;
     private long mLastFlipMs;
-    /* ---- DES-06 §5-3: 设置 ViewPanel 显隐 + Dock 激活格重绘(事件频度, 非每帧) ---- */
-    private volatile boolean mVpShown = true;          // 显隐意图(GL 淡出完成后才真正跳过绘制)
-    private volatile float mVpAlpha = 1f;              // 面板渐变乘子(GL 读写)
-    private volatile int mVpAnim;                      // 0 无 1 淡出 2 淡入(GL 读写)
-    private volatile boolean mDockPending;             // Dock 位图重绘请求(激活格变化)
+    private volatile boolean mDockPending;             // Dock 位图重绘请求(激活格变化;DES-08 保留)
 
     /* ---- 光标/射线资源 ---- */
     private int mGazeTex, mLineTex;
@@ -173,15 +165,7 @@ public class DeskScene {
             if (down) boot.skip();
             return;
         }
-        if (!down) {                                 // 释放:ViewPanel 拖动收尾(滑条)
-            if ((bit == 0 || bit == 1) && mVpPressed && mViewPanel != null) {
-                mVpPressed = false;
-                float u, v;
-                synchronized (mInputLock) { u = mLastHitU; v = mLastHitV; }
-                mViewPanel.dispatchTouch(u, v, android.view.MotionEvent.ACTION_UP);
-            }
-            return;
-        }
+        if (!down) return;                           // 释放:无 ViewPanel 注入链(DES-08 退役)
         Panel p;
         float u, v;
         synchronized (mInputLock) {
@@ -189,9 +173,8 @@ public class DeskScene {
             u = mLastHitU;
             v = mLastHitV;
         }
-        if (bit == 5) {                              // 返回 → 收设置面板(DES-06 §5-3), 否则回 HOME 组
-            if (mVpShown) toggleViewPanel();
-            else if (mGroup != G_HOME) switchGroup(G_HOME);
+        if (bit == 5) {                              // 返回 → 回 HOME 组(DES-08: 设置面板退役)
+            if (mGroup != G_HOME) switchGroup(G_HOME);
             return;
         }
         if (bit != 0 && bit != 1) return;
@@ -209,13 +192,7 @@ public class DeskScene {
                 case ACT_THEATER:
                     if (mHost != null) mHost.onLaunchTheater();
                     break;
-                default: toggleViewPanel(); break;   // DES-06 §5-3: 「设置」=ViewPanel 显隐
-            }
-        } else if (p == mViewPanel) {
-            // P3: 设置 ViewPanel 射线确认 → MotionEvent 注入(滑条拖动沿途 MOVE)
-            if (mViewPanel != null) {
-                mVpPressed = true;
-                mViewPanel.dispatchTouch(u, v, android.view.MotionEvent.ACTION_DOWN);
+                default: break;   // DES-08: 四格路由, default 不可达(调用侧已钳位)
             }
         } else if (p == mWall) {
             // DES-06 §5-1: 海报墙点击=播当前海报片(命中区=整墙, 无需 UV 细分)
@@ -245,35 +222,38 @@ public class DeskScene {
         mAnimPhase = 1;
     }
 
-    /* ---- DES-06 §5-3: Dock「设置」=ViewPanel 显隐(alpha 渐变复用 150/200ms 节奏)
-     *  动作常量包私有(单测 DeskDesk3dTest 断言路由映射;static final 不可变) ---- */
-    static final int ACT_LIBRARY = 0, ACT_HOME = 1, ACT_THEATER = 2, ACT_CAST = 3, ACT_PANEL = 4;
+    /* ---- DES-08: Dock 四格(设置退役迁手机 App)。动作常量包私有(单测 DeskDesk3dTest 断言) ---- */
+    static final int ACT_LIBRARY = 0, ACT_HOME = 1, ACT_THEATER = 2, ACT_CAST = 3;
 
-    /** Dock 格→动作映射(纯函数, 单测钉住重排后的路由序) */
+    /** Dock 格→动作映射(纯函数, 单测钉住路由序;调用侧 idx 已钳位 0..3) */
     static int dockCellAction(int cell) {
         switch (cell) {
             case 0: return ACT_LIBRARY;   // 媒体库
             case 1: return ACT_HOME;      // 应用(主页网格)
             case 2: return ACT_THEATER;   // 巨幕
-            case 3: return ACT_CAST;      // 投屏
-            default: return ACT_PANEL;    // 设置=面板显隐
+            default: return ACT_CAST;     // 投屏
         }
     }
 
-    /** 当前 Dock 激活格(琥珀描边+图标;-1=无)。组切换/面板显隐后重绘 Dock 位图。 */
+    /** 当前 Dock 激活格(琥珀描边+图标;-1=无)。组切换后重绘 Dock 位图。 */
     private int dockActiveCell() {
         if (mGroup == G_LIBRARY) return 0;
         if (mGroup == G_HOME) return 1;
         if (mGroup == G_CAST) return 3;
-        if (mVpShown) return 4;
         return -1;
     }
 
-    private void toggleViewPanel() {
-        mVpShown = !mVpShown;
-        mVpAnim = mVpShown ? 2 : 1;   // 2=淡入(先显后渐) 1=淡出(渐完再隐)
-        if (mVpShown) mVpAlpha = 0f;
-        mDockPending = true;          // Dock 激活格随显隐重绘
+    /** 全源回正(自 SettingsUi 迁移, DES-08;手柄姿态 + 眼镜头动 + 手机源参考) */
+    public static void recenterAll(com.vrglass.glasstheater.ImuReader imu,
+            com.vrglass.glasstheater.PhoneGazeSource gaze) {
+        VrController.recenter();
+        if (imu != null) imu.recenter();
+        if (gaze != null) gaze.recenter();
+    }
+
+    /** 静默 toast(自 SettingsUi 迁移, DES-08;异常吞掉防 GL 交互线程炸) */
+    public static void toast(android.content.Context c, String s) {
+        try { android.widget.Toast.makeText(c, s, android.widget.Toast.LENGTH_SHORT).show(); } catch (Throwable ignored) { }
     }
 
     /** P4: 触摸板滑动 → 应用网格翻页 / 海报墙轻扫切海报(dx<0 左滑=下一张;docs/07 §4.4 管线) */
@@ -382,10 +362,8 @@ public class DeskScene {
         }
     }
 
-    /** P3: 桌面下屏释放 GL 资源(ViewPanel VD/纹理) */
-    public void releaseGl() {
-        if (mViewPanel != null) mViewPanel.releaseGl();
-    }
+    /** 桌面下屏释放 GL 资源(DES-08: ViewPanel VD 退役后无 OES 面板, 保留钩子) */
+    public void releaseGl() { }
 
     /** 设置面板重绘请求(控制源轮换后调) */
     public void invalidateSettings() { mResetPending = true; }
@@ -402,7 +380,7 @@ public class DeskScene {
 
     /* ================= 场景构建(GL 线程) ================= */
 
-    /** GL 线程首帧装载(幂等):环境图 + 面板 + ViewPanel + 光标/射线贴图 */
+    /** GL 线程首帧装载(幂等):环境图 + 面板 + 光标/射线贴图 */
     private void ensureLoaded() {
         if (mLoaded) return;
         mLoaded = true;
@@ -436,20 +414,6 @@ public class DeskScene {
     private void buildPanels() {
         mDock = new Panel(0f, -1.28f, -2.16f, 1.62f, 0.46f, 0f, -30f);
         mLeft = new Panel(-1.18f, 0.05f, -2.22f, 0.92f, 1.30f, 28f);   // yaw 28deg: inside 78deg FOV (40deg fell off-screen)
-        // P3: 右面板 = 设置 ViewPanel(16:9 实际绘制 1.46×0.82m, docs/06 §3 偏航 +40° 对侧)
-        mViewPanel = new ViewPanel(1.18f, 0.10f, -2.22f, 1.46f, 0.90f, -28f, 
-                new ViewPanel.ViewHost() {
-                    @Override public void onViewDisplayReady(android.view.Display d,
-                            int w, int h) {
-                        if (mHost != null) mHost.onViewPanelReady(mViewPanel, d, w, h);
-                    }
-                });
-        if (mCtx != null) {
-            Object svc = mCtx.getSystemService(Context.DISPLAY_SERVICE);
-            if (svc instanceof android.hardware.display.DisplayManager) {
-                mViewPanel.initGl((android.hardware.display.DisplayManager) svc);
-            }
-        }
         // P3: 电量 HUD(顶部小面板)
         mHud = new Panel(0f, 1.05f, -2.2f, 0.86f, 0.13f, 0f);
         mHud.setTexture(texOf(drawHudBitmap()), HudW, HudH);
@@ -462,7 +426,6 @@ public class DeskScene {
         rebuildGroupTex();
         mPanels.add(mDock);
         mPanels.add(mLeft);
-        mPanels.add(mViewPanel);
         mPanels.add(mHud);
         mPanels.add(mWall);
     }
@@ -511,7 +474,6 @@ public class DeskScene {
             mLeft.setTexture(mTexL[g], SideW, SideH);
         }
         mDockPending = true;   // DES-06 §4.2: 激活格随当前组切换(琥珀描边+图标两态)
-        // P3: 右面板为 ViewPanel(常驻设置), 组切换只换左面板
     }
 
     /** 预构建组位图纹理(仅左面板)并应用当前组 */
@@ -667,7 +629,6 @@ public class DeskScene {
             }
         }
         stepGroupAnim();
-        stepVpAnim();
         if (mRelibPending) { mRelibPending = false; rebuildGroupTex(); }
         if (mResetPending) { mResetPending = false; rebuildGroupTex(); }
         if (mAppsPending) { mAppsPending = false; rebuildGroupTex(); }
@@ -695,11 +656,6 @@ public class DeskScene {
             mLeft.setAlphaMul(mGroupAlpha);                    // P4: 组渐变
             mLeft.draw(vpX, vpY, vpW, vpH, proj, view);
         }
-        if (mViewPanel != null && mVpAlpha > 0.02f) {
-            maybeVpMove();                                     // 按压中沿途 MOVE(~30Hz)
-            mViewPanel.setAlphaMul(mVpAlpha);                  // DES-06 §5-3: 显隐渐变
-            mViewPanel.draw(vpX, vpY, vpW, vpH, proj, view);   // OES 自绘
-        }
         if (mDock != null) mDock.draw(vpX, vpY, vpW, vpH, proj, view);
         if (mHud != null) mHud.draw(vpX, vpY, vpW, vpH, proj, view);
         Matrix.multiplyMM(mVP, 0, proj, 0, view, 0);           // 4) 射线+光标(最后)
@@ -709,18 +665,6 @@ public class DeskScene {
 
     /** 渲染器每眼注入 boot roll(左 rL/右 rR, 与视频墙同规则) */
     public void setBootRoll(int r) { mBootRoll = r; }
-
-    /** DES-06 §5-3: ViewPanel 显隐渐变步进(与组渐变同节奏:150ms 出 / 200ms 入)。
-     *  帧间隔由 stepGroupAnim 统一测得写入 mFrameDt(其先更新 mLastFrameNs, 本方法须后跑)。 */
-    private void stepVpAnim() {
-        if (mVpAnim == 1) {
-            mVpAlpha -= mFrameDt / 150f;
-            if (mVpAlpha <= 0f) { mVpAlpha = 0f; mVpAnim = 0; }
-        } else if (mVpAnim == 2) {
-            mVpAlpha += mFrameDt / 200f;
-            if (mVpAlpha >= 1f) { mVpAlpha = 1f; mVpAnim = 0; }
-        }
-    }
 
     private float mFrameDt = 16f;
 
@@ -750,16 +694,6 @@ public class DeskScene {
         }
     }
 
-    /** ViewPanel 按压拖动:射线在面板上持续 MOVE(滑条跟手), ~30Hz 节流 */
-    private void maybeVpMove() {
-        if (!mVpPressed || mViewPanel == null) return;
-        if (mHit.panel != mViewPanel) return;
-        long now = android.os.SystemClock.uptimeMillis();
-        if (now - mLastVpMoveMs < 33) return;
-        mLastVpMoveMs = now;
-        mViewPanel.dispatchTouch(mHit.u, mHit.v, android.view.MotionEvent.ACTION_MOVE);
-    }
-
     private void updateRayAndHover() {
         // DES-VR01 K2(P3 B2): WALL_Z 广播改距离后, 命中代理在 GL 线程本帧原位重建
         // (Panel z final;仅替换代理 Panel 自身, 渲染投影侧 mDist 逐帧同源读, 零时序触碰)
@@ -777,7 +711,6 @@ public class DeskScene {
         mHit.panel = null;
         for (int i = 0; i < mPanels.size(); i++) {
             Panel p = mPanels.get(i);
-            if (p == mViewPanel && mVpAlpha <= 0.05f) continue;   // DES-06 §5-3: 面板隐藏期不参与命中(数学零改动)
             if (p.rayHit(mRayO, mRayD, mBest)
                     && (!mHasHit || mBest.t < mHit.t)) {
                 mHasHit = true;

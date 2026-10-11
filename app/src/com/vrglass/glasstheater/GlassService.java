@@ -2031,8 +2031,9 @@ public class GlassService extends Service {
                 xrKickWatchdog();
                 android.util.Log.i("XrSession", "XR_READY: runtime 就绪(mXrActive=true, 心跳看门狗 12s 起)");
             }
-            else if ("xrheartbeat".equals(cmd)) {       // 心跳: 看门狗喂狗(12s 重排)+ 桥 down 时 1Hz 重 arm
-                if (mXrActive) xrKickWatchdog();
+            else if ("xrheartbeat".equals(cmd)) {       // 心跳: 无条件喂 12s 看门狗(P3 迭代三:
+                //   插镜实证 READY+12s 整点被拆——喂狗不得有 mXrActive 条件门槛)+ 桥 down 重 arm
+                xrKickWatchdog();
                 if (mXrActive && mXrBridge != null && mXrBridge.downAtMs() != 0) {
                     mHandler.removeCallbacks(mXrRearm);
                     mHandler.post(mXrRearm);

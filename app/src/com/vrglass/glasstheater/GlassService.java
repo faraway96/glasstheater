@@ -2677,8 +2677,15 @@ public class GlassService extends Service {
         stopDeskImu();
     }
 
+    /** 件2 单测钉(P3.2): IMU 停止允许性(纯函数)。XR 会话期桥喂帧是活跃消费者,
+     *  供给不得随桌面呈现撤除而切断(实锤: sentHead 停在 147=hello 拉起→hideIdle→
+     *  mIdle dismiss→stopDeskImu→IMU 停; 推送循环与呈现生命周期错误耦合)。 */
+    static boolean imuStopAllowed(boolean theaterSinkActive, boolean xrActive) {
+        return !theaterSinkActive && !xrActive;
+    }
+
     private void stopDeskImu() {
-        if (sTheaterSink != null) return;   // ARCH-1④: 巨幕会话正消费共享 IMU,不随桌面隐藏而停
+        if (!imuStopAllowed(sTheaterSink != null, mXrActive)) return;   // ARCH-1④ + P3.2 件2(XR 消费者门控)
         if (mImu != null) {
             try { mImu.stop(); } catch (Throwable ignored) { }
             mImu = null;

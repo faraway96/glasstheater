@@ -207,6 +207,11 @@ public final class ConfigStore {
         if (journalReady()) putInt(sApp, K_POINTER_SRC, src);
     }
 
+    /** 待机页内容缩放留痕(P3.1 调优滑块/VdDiag GT_CONTENT_SCALE 调;读回链 warmup 现成) */
+    public static void journalContentScale(float v) {
+        if (journalReady()) putFloat(sApp, K_CONTENT_SCALE, v);
+    }
+
     /** OneEuro 档位留痕(GlassService.setEuroParams 调;未 warmup 时静默跳过) */
     public static void journalEuro(float minCutoff, float beta, float dCutoff) {
         if (!journalReady()) return;

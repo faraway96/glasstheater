@@ -245,6 +245,18 @@
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:layout_marginTop="2dp" android:text="2.0–6.0m · 0.5 步进 · 松手下发"/>
             <TextView style="@style/GT.Body"
+                android:id="@+id/tune_cs_state"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="2D 桌面内容大小: 0.72(默认)"/>
+            <SeekBar
+                android:id="@+id/tune_cs"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:max="25" android:progress="11"/>
+            <TextView style="@style/GT.Caption"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="2dp" android:text="0.50–1.00 · 0.02 步进 · 拖动即时生效"/>
+            <TextView style="@style/GT.Body"
                 android:id="@+id/tune_reset"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:layout_marginTop="10dp" android:paddingTop="8dp" android:paddingBottom="8dp"

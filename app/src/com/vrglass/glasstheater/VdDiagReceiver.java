@@ -94,6 +94,18 @@ public class VdDiagReceiver extends BroadcastReceiver {
             } catch (Exception e) {
                 android.util.Log.w("VdDiag", "VR_FOV extras 非法, 忽略");
             }
+        } else if ("com.vrglass.glasstheater.GT_CONTENT_SCALE".equals(a)) {
+            // P3.1: 2D 桌面内容大小旋钮(StandbyView.CONTENT_SCALE, 默认 0.72;钳位 0.5-1.0;
+            // 0=恢复默认;ConfigStore 留痕持久化, 重启经 warmup 读回链生效)
+            try {
+                float v = clamp(i.getFloatExtra("v", 0f), 0f, 1.0f);
+                if (v < 0.5f) v = 0.72f;
+                StandbyView.CONTENT_SCALE = v;
+                ConfigStore.journalContentScale(v);
+                android.util.Log.i("VdDiag", "broadcast: CONTENT_SCALE=" + v);
+            } catch (Exception e) {
+                android.util.Log.w("VdDiag", "GT_CONTENT_SCALE extras 非法, 忽略");
+            }
         } else if ("com.vrglass.glasstheater.WALL_Z".equals(a)) {
             try {
                 float z = clamp(i.getFloatExtra("m", 4.5f), 2.0f, 6.0f);   // 缺省=出厂默认 4.5(迭代五定档)

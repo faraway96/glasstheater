@@ -210,6 +210,48 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- DES-VR01(P3 迭代五): 眼镜画面调优滑块(用户定档 4.5m/78°;拖动即下发, 复用旋钮单源) -->
+        <TextView style="@style/GT.SectionHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="眼镜画面调优"/>
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="@drawable/bg_card"
+            android:paddingTop="8dp" android:paddingBottom="8dp">
+            <TextView style="@style/GT.Body"
+                android:id="@+id/tune_fov_state"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:text="视场角 FOV: 78°(默认)"/>
+            <SeekBar
+                android:id="@+id/tune_fov"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:max="23" android:progress="23"/>
+            <TextView style="@style/GT.Caption"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="2dp" android:text="55°–78° · 拖动即时生效"/>
+            <TextView style="@style/GT.Body"
+                android:id="@+id/tune_wall_state"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="巨幕距离: 4.5m(默认)"/>
+            <SeekBar
+                android:id="@+id/tune_wall"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:max="8" android:progress="5"/>
+            <TextView style="@style/GT.Caption"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="2dp" android:text="2.0–6.0m · 0.5 步进 · 松手下发"/>
+            <TextView style="@style/GT.Body"
+                android:id="@+id/tune_reset"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginTop="10dp" android:paddingTop="8dp" android:paddingBottom="8dp"
+                android:text="恢复默认(FOV 78° · 4.5m)"/>
+            <View style="@style/GT.Hairline"/>
+        </LinearLayout>
+
         <!-- DEV-DISTORT: 镜片畸变预校正开关与镜上对照网格(cmd 总线/broadcast 同源 LensWarp) -->
         <TextView style="@style/GT.SectionHeader"
             android:layout_width="match_parent"

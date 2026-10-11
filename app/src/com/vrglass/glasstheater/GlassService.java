@@ -2155,7 +2155,8 @@ public class GlassService extends Service {
         StringBuilder sb = new StringBuilder("xrstate enabled=" + xrEnabled(this)
                 + " installed=" + xrRuntimeInstalled(this)
                 + " stopped=" + (xrRuntimeInstalled(this) ? xrRuntimeStopped(this) : "-")
-                + " active=" + mXrActive);
+                + " active=" + mXrActive
+                + " overlay=" + xrOverlayState());   // P3.1: SAW 授权取证(comp 自建窗口路径前置)
         if (mXrBridge != null) {
             sb.append(" bridge[");
             mXrBridge.dumpDiag(sb);
@@ -2163,6 +2164,21 @@ public class GlassService extends Service {
         }
         android.util.Log.i("XrSession", sb.toString());
         toast("XR 状态已 dump: logcat 过滤 XrSession");
+    }
+
+    /** runtime SAW(SYSTEM_ALERT_WINDOW)授权态取证(P3.1 B: comp 自建窗口路径前置;
+     *  P1B 已授权、system_server 重启后可能回 default——xrstate 一眼可判)。 */
+    private String xrOverlayState() {
+        try {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(XR_RUNTIME_PKG, 0);
+            android.app.AppOpsManager ao = (android.app.AppOpsManager) getSystemService(APP_OPS_SERVICE);
+            int mode = ao.checkOpNoThrow(android.app.AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+                    ai.uid, XR_RUNTIME_PKG);
+            return mode == android.app.AppOpsManager.MODE_ALLOWED ? "granted" : "mode=" + mode;
+        } catch (Throwable t) {
+            return "unknown";
+        }
     }
 
     /** 壳→runtime 显式广播(setPackage 限定 runtime 包; runtime 侧 receiver=P3 面本批不要求)。

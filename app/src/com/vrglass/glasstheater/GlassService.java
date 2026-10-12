@@ -2044,6 +2044,11 @@ public class GlassService extends Service {
                     mXrRearmTries = 0;
                     toast("XR 会话: runtime 就绪-桌面让位");
                 }
+                // DEV-P3.3 C1: XR 是独立入口,冷启动时不依赖用户先开 3D 桌面。
+                // 之前此处只 arm 桥+起看门狗,全程无 IMU 启动 → mImu==null → 共享 sink 从不
+                // 回调 → sentHead 恒 0 → 12s 看门狗收线(验证组 XR-VERIFY2 §四实锤)。
+                // 收口为幂等的「确保共享 IMU 已启动」,与 imuStopAllowed 的 XR 消费者语义对称。
+                ensureSharedImu();
                 xrKickWatchdog();
                 android.util.Log.i("XrSession", "XR_READY: runtime 就绪(mXrActive=true, 心跳看门狗 12s 起)");
             }
@@ -2199,12 +2204,29 @@ public class GlassService extends Service {
         android.util.Log.i("XrSession", log);
     }
 
+    /** DEV-P3.3 C1: XR 会话确保共享 IMU 已启动(幂等收口)。
+     *  语义: XR 会话期桥需要持续头帧供给(imuStopAllowed 已把 XR 列为活跃消费者),
+     *  但进入路径此前没有「启动」动作(只堵了「误停」,未堵「未启动」=件2 的镜像缺口)。
+     *  实现: 直接复用 startDeskImu() 的成熟逻辑(GlasUsbGranter.ensure USB 授权引导 +
+     *  notifyImuPermissionNeeded 通知 + scheduleImuHeal 自愈),仅日志文案改为 XR/共享语义,
+     *  避免「桌面」字样误导归因。幂等性由 startDeskImu 的 mImu!=null 早退保证。
+     *  无镜替身模式: 无 USB 设备(d==null)时静默返回——XR 仍在 display0 回退模式下建立会话,
+     *  不得因 IMU 缺失而拒绝 XR 进入(与 xrEnter 的 findGlass()==null 仅记录不拒绝一致)。 */
+    private void ensureSharedImu() {
+        int before = mImu == null ? 0 : 1;
+        startDeskImu();
+        android.util.Log.i("XrSession", "确保共享 IMU: "
+                + (mImu != null ? "XR/共享 IMU 已启动" : "未启动(无镜/未授权, XR 走视角固定兜底)")
+                + (before == 1 ? " [幂等命中原实例]" : ""));
+    }
+
     /** §7.3 取证: xrstate 一行到 logcat(tag XrSession)+toast 摘要。 */
     private void xrDumpState() {
         StringBuilder sb = new StringBuilder("xrstate enabled=" + xrEnabled(this)
                 + " installed=" + xrRuntimeInstalled(this)
                 + " stopped=" + (xrRuntimeInstalled(this) ? xrRuntimeStopped(this) : "-")
                 + " active=" + mXrActive
+                + " imu=" + (mImu != null ? "on" : "off")   // DEV-P3.3 C1: 免 logcat 归因(冷启动 XR 是否已拉起 IMU)
                 + " overlay=" + xrOverlayState());   // P3.1: SAW 授权取证(comp 自建窗口路径前置)
         if (mXrBridge != null) {
             sb.append(" bridge[");

@@ -29,6 +29,21 @@ public class XrEnumGateTest {
         T.ok("G2 巨幕消费中不可停(ARCH-1④)", !GlassService.imuStopAllowed(true, false));
         T.ok("G3 XR 会话不可停(件2 主张)", !GlassService.imuStopAllowed(false, true));
         T.ok("G4 双消费者不可停", !GlassService.imuStopAllowed(true, true));
+
+        // ---- DEV-P3.3 C1: XR 消费者语义自洽(进入须确保启动; 停止须放行) ----
+        // 语义钉: XR 活跃 ⇒ 停止放行=false(C1 的 ensureSharedImu 正是为此消费链补「启动」)。
+        // 二者必须互斥成立, 否则 XR 冷启动会「刚启动即被 stopDeskImu 误停」。
+        for (boolean theater : new boolean[] {false, true}) {
+            for (boolean xr : new boolean[] {false, true}) {
+                boolean allowed = GlassService.imuStopAllowed(theater, xr);
+                boolean xrConsuming = xr;               // C1 语义: XR 活跃即消费者
+                T.ok("C1-G 停止放行与 XR 消费者互斥 theater=" + theater + " xr=" + xr,
+                        xrConsuming ? !allowed : true);
+            }
+        }
+        T.ok("C1-G5 XR 活跃时确保-停止互斥(消费期不可停)", !GlassService.imuStopAllowed(false, true));
+        T.ok("C1-G6 XR 退出且无其它消费者时可停(谁用谁管放行)",
+                GlassService.imuStopAllowed(false, false));
         System.exit(T.summary("XrEnumGateTest"));
     }
 }

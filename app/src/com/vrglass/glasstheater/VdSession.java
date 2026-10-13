@@ -79,8 +79,8 @@ final class VdSession {
     /* ---- VD 与收帧 ---- */
     private volatile IShellService mShell;
     private volatile int mDisplayId = -1;
-    private ImageReader mReader;                     // 仅帧线程触碰(建/毁均在 begin/destroyInner 串行)
-    private Bitmap mFrame;                           // 最近一帧缓存(光标重绘复用)
+    private ImageReader mReader;                     // 建=主线程 begin / 毁=主线程 destroyInner, 与帧线程互斥且 happen-before 帧线程任务(REV-01a P0-2 注释订正: 原注释把「串行」误当「同线程」)
+    private volatile Bitmap mFrame;                  // 最近一帧缓存(光标重绘复用)。REV-01a P0-2: 写读均在帧线程, 但 destroyInner(主线程)也置 null——须 volatile; 回收(recycle)已收编进帧线程(destroyInner 内 mFrameHandler.post), 见同方法注释
     private int[] mRowPix;                           // 行距非紧排时的逐行拷贝缓冲
     private volatile long mBlackSince = -1;          // 连续全黑起点(>0=当前黑帧中)
     private volatile long mLastTs = -1;              // 上一帧时间戳(同帧重复回调去重,§8.2)
@@ -217,9 +217,25 @@ final class VdSession {
             try { mReader.close(); } catch (Throwable ignored) { }
             mReader = null;
         }
-        if (mFrame != null) { mFrame.recycle(); mFrame = null; }
+        // REV-01a P0-2: mFrame 的 recycle 从主线程收编进帧线程。旧实现在此直接
+        // recycle()——与帧线程在途的 copyPixelsFromBuffer/drawBitmap 并发, 撞出
+        // "Canvas: trying to use a recycled bitmap" ISE 或 native abort(:559 的 catch
+        // 只兜 compose 的 lockCanvas 段, 兜不住本行; :220 自身无 try)。现在经
+        // mFrameHandler.post 入队, 与已入队的 mComposeTick/takeFrame 残余任务在帧线程
+        // **串行**: 见本方法尾部"先 post 后 quit"的顺序论证。
+        mFrameHandler.post(new Runnable() { @Override public void run() {
+            Bitmap f = mFrame;
+            if (f != null) { f.recycle(); mFrame = null; }
+        }});
         mGlass = null;
         mPlaceholder = null;
+        // REV-01a P0-2 执行顺序论证(为何 post 的 runnable 不会被 quit 丢弃):
+        // quitSafely 也 post 在同一 mFrameHandler 的队列**尾部**——MessageQueue 处理按
+        // 时间戳+入队序 FIFO, 因此"帧缓存回收"先于"quitSafely"出队执行, 不可能丢失
+        // (HandlerThread 的 MessageQueue 在 quit() 后丢弃的是**之后**再入队的消息, 不动
+        // 已入队的; quitSafely 更只拦异步/延迟消息, 同步消息照常跑完)。即便极端情况下
+        // 两步之间有观察者读到 mFrame 仍未 null, recycle 本身在帧线程串行段内, 与任何
+        // 一帧的使用仍互斥——竞态窗口归零。
         mFrameHandler.post(new Runnable() { @Override public void run() { mFrameThread.quitSafely(); } });
     }
 

@@ -48,7 +48,7 @@ public class GlassService extends Service {
     public static volatile boolean sDeskMode = false;   // 2026-10-08 实测插入即上 GL 桌面崩显示栈(system_server 重启), 回退 2D 待机; desk3d 手动开
 
     private DisplayManager mDm;
-    private Presentation mIdle;
+    private volatile Presentation mIdle;   // REV-01a P0-1: IMU 线程读者(mSharedImuSink.onPose), 须 volatile + 局部快照
     private volatile int mGlassId = -1;
     /** DEV-POLISH(任务2): 眼镜在场边沿检测(本服务会话内是否已发现过眼镜屏)。
      *  实例字段随服务会话重建——拔线 stopSelf → 重插新实例=false,天然标记「新插入会话」。 */
@@ -60,7 +60,7 @@ public class GlassService extends Service {
      * mXrBridge: UDP 桥发送端(xr 包新文件);mSharedImuSink 第二消费者, ImuReader 一行不动。
      * mXrActive: XR 会话标志(P3 B1 §3.1 时序: 唯一写点=cmd xrready(让位点)/xrTeardown 回滚;
      * reconcile 仅加两处条件项(§3.3: mTheaterActive 同形态读法 + mVdPres==null 空判先例))。 */
-    private XrBridgeSender mXrBridge;
+    private volatile XrBridgeSender mXrBridge;   // REV-01a P0-1: IMU 线程读者(mSharedImuSink.onPose), 须 volatile + 局部快照
     /* P3.1 案A 方案B: 显式 bind runtime MonadoService(binder 控制面, 免疫本机广播丢弃);
      * onServiceConnected≈XR_READY / onDisconnected≈EXITED; 探活双信号=bind 存活+sentHead 增长。 */
     private com.vrglass.glasstheater.xr.XrServiceBinder mXrBinder;
@@ -331,13 +331,19 @@ public class GlassService extends Service {
             mLastSinkPoseMs = android.os.SystemClock.uptimeMillis();   // P3.2 件3
             // DES-07 §5.3: XR 桥第二消费者分支(匿名回调内增分支, DEV-VD :82 允许项;
             // ARCH-1 报告预留的「二期 PoseHub 挂点即此路由器」兑现)。不 return, 不影响下游。
-            if (mXrBridge != null) mXrBridge.onHeadPose(x, y, z, w);
+            // REV-01a P0-1: 本回调跑在 ImuUsb 线程(ImuReader readStream 直调), 以下三字段
+            // 均主线程写——先快照到局部变量再判空, 消除读-判-用间的 stale/null 竞态
+            // (对齐 :335 sTheaterSink 的既有样板)。快照语义保守: 分支逻辑与旧码逐位等价。
+            XrBridgeSender xb = mXrBridge;
+            if (xb != null) xb.onHeadPose(x, y, z, w);
             ImuReader.PoseSink t = sTheaterSink;
             if (t != null) { t.onPose(x, y, z, w); return; }
             // FIX-01②: handoff 期间 mIdle 还是 2D 待机(非 GlassPresentation),
             // 位姿直投 mDeskPres,首帧后视角无断档;常规路径 mIdle 即桌面(原 startDeskImu sink 体)
-            GlassPresentation gp = mDeskPres != null ? mDeskPres
-                    : (mIdle instanceof GlassPresentation ? (GlassPresentation) mIdle : null);
+            Presentation idle = mIdle;
+            GlassPresentation desk = mDeskPres;
+            GlassPresentation gp = desk != null ? desk
+                    : (idle instanceof GlassPresentation ? (GlassPresentation) idle : null);
             if (gp != null) gp.setPose(x, y, z, w);
         }
     };
@@ -391,11 +397,12 @@ public class GlassService extends Service {
      * mDeskPres 非 null = 桌面 Presentation 已叠上但首帧未就绪,2D 待机保持上屏;
      * 首帧就绪(FIX-01② VrGlRenderer 标志)才 dismiss 待机——任意时刻眼镜屏都有我方画面。
      * §9.7 红线: 4s 稳定窗时序未动(仍经 postDeskSettle 原样 4000ms),只推迟撤旧时机。 */
-    private GlassPresentation mDeskPres;   // handoff 在途的桌面 Presentation(完成/取消即 null)
+    private volatile GlassPresentation mDeskPres;   // REV-01a P0-1: IMU 线程读者(mSharedImuSink.onPose), 须 volatile + 局部快照(handoff 在途的桌面 Presentation)
     private boolean mHandoffWatchOn;              // 首帧观察器在途(200ms 轮询,上限 8s 兜底)
     /* (ARCH-1③ 死旋钮清理)DESK_ROLL 已删: 注释称「VrGlRenderer.drawSceneEye 消费」实为
-     *  注释漂移——VrGlRenderer.mDeskRoll 是实例字段且 setDeskRoll 全仓无调用(VER-02 C4/C5
-     *  grep 实证);cmd deskcw 保留同款 toast 回显(私有计数, 渲染从未受其影响)。 */
+     *  注释漂移——原 VrGlRenderer.mDeskRoll/setDeskRoll 已于 REV-01a P1-9 一并删除
+     *  (全仓 grep 零调用, 渲染从未消费);cmd deskcw 保留同款 toast 回显(私有计数,
+     *  渲染从未受其影响)。 */
     private int mDeskRollEcho = 0;   // deskcw 回显计数(原公开死旋钮退役后的私有残影, 不再外泄)
     private boolean mWantTest;   /* 粘性: showIdle 重建视图时保留测试模式 */
     /** 待机页是否为 VrController 的启动者(hideIdle 时只停自己启的,防误杀播放页连接) */
@@ -2235,6 +2242,11 @@ public class GlassService extends Service {
             mXrBridge.dumpDiag(sb);
             sb.append("]");
         }
+        // REV-01a P1-4: XrServiceBinder.connected() 此前零调用(死代码), 收编为 xrstate
+        // 取证字段——binder 链路一眼可判: connected=false+active=true = 断链(归因价值);
+        // 双 false = 从未 bind 成功。null=未走 P3.1 binder 路径(老广播路径)。
+        sb.append(" binder=").append(mXrBinder == null ? "none"
+                : (mXrBinder.connected() ? "connected" : "disconnected"));
         android.util.Log.i("XrSession", sb.toString());
         toast("XR 状态已 dump: logcat 过滤 XrSession");
     }
@@ -2394,7 +2406,9 @@ public class GlassService extends Service {
             if (mIdleRetryCount < 15) {
                 mIdleRetryCount++;
                 final Display fd = glass;
-                mHandler.postDelayed(new Runnable() { @Override public void run() { showIdle(fd); } }, 200);
+                mHandler.postDelayed(new Runnable() { @Override public void run() {
+                    if (!sUp) return;   // REV-01a P0-3 顺手收口: 服务已销毁不得复活待机页(同 postDeskSettle 守卫)
+                    showIdle(fd); } }, 200);
             } else {
                 mIdleRetryCount = 0;
                 android.util.Log.w("GlassService", "showIdle: display 3s 未就绪, 放弃本轮(reconcile 下轮重试)");
@@ -2458,6 +2472,7 @@ public class GlassService extends Service {
     private void postDeskSettle() {
         mDeskSettlePosted = true;
         mHandler.postDelayed(new Runnable() { @Override public void run() {
+            if (!sUp) return;   // REV-01a P0-3 顺手收口: 服务已销毁(如划掉 FGS 卡片)不得复活桌面
             mDeskSettlePosted = false;
             Display g = findGlass();
             if (g != null && !mTheaterActive && sDeskMode && mDeskPres == null
@@ -2831,6 +2846,16 @@ public class GlassService extends Service {
         sUp = false;   // DEV-V1UX(P0-2)
         sLive = null;   // ARCH-1④
         mHandler.removeCallbacks(mReconcile);
+        // REV-01a P0-3: 清理清单补齐新增会话资源——否则 sTheaterSink 悬挂持有已死
+        // Activity 的匿名 sink 实例(泄漏), 且 stopTheaterImu 的 `if (sTheaterSink
+        // != null) return;` 恒真 → 共享 IMU 永不停。对称性: 巨幕页正常退出走的注销
+        // 就是 setTheaterPoseSink(null)/setTheaterImuListener(null,null)(纯置静态,
+        // 无独立 remove/unregister), 此处同形态置 null 等价。
+        sTheaterSink = null;
+        sTheaterListener = null;
+        sTheaterListenerUi = null;
+        mHandler.removeCallbacks(mImuHeal);      // REV-01a P0-3: 排队自愈 Runnable 一并撤
+        mHandler.removeCallbacks(mRecenterRun);  // REV-01a P0-3: postDelayed 600ms 的回正 Runnable 一并撤
         unregisterReceiver(mDetach);
         if (mXrBridge != null) mXrBridge.disarm();   // DES-07 §5.3: onDestroy 增 disarm 一行
         hideIdle();

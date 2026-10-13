@@ -40,10 +40,9 @@ public class VrGlRenderer {
     private float fovY() { return FOV_Y_OVERRIDE > 0f ? FOV_Y_OVERRIDE : (mFovY > 0f ? mFovY : FOV_Y); }
     public void setFovY(float deg) { mFovY = deg; kick(); }
 
-    /* 桌面全局 roll(镜下实测: SBS-B 两半视口同向旋转, 桌面所有元素双眼同 roll;
-     * 纯巨幕不受影响仍走 rL/rR) */
-    private volatile int mDeskRoll;
-    public void setDeskRoll(int deg) { mDeskRoll = deg; kick(); }
+    /* REV-01a P1-9: 死旋钮已删(VER-02 C4/C5 判定 + 本批全仓 grep 复核: setDeskRoll
+     *  零调用, 渲染从未消费 mDeskRoll)——原「桌面全局 roll」注释与实现均为遗留残骸,
+     *  一并不留;桌面滚转语义从未依赖此字段(GlassService deskcw 仅 toast 回显)。 */
 
     /** 当前视图矩阵 R(G)ᵀ(渲染线程快照;drawEye3d 与桌面场景共用同一相机) */
     private float[] snapshotView() {

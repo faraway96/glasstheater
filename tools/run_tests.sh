@@ -5,6 +5,7 @@
 #       DEV-T2: + Ffb4FrameParser(手柄帧解析) / ImuReader.plausible / DeskScene.rowOf
 #       DEV-CMDPAD: + GyroProject(指针投影) / GyroIntegration(陀螺积分+外推) / CmdPadSource(命令手柄)
 #       DEV-AXIS: + GyroAxisRot(屏幕旋转四态换轴) / GazeShaper(阿西西整形链)
+#       DEV-XRSHELL: + XrEnumGateTest(C1 冷启动 XR 语义对称; 补回归缺口)
 #       DEV-ASSET-CLEAN: + AssetCleanTest(逆向素材泄漏通路过滤 / 程序化深空环境生成)
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,6 +41,7 @@ for T in com.vrglass.glasstheater.AttitudeSolverTest \
          com.vrglass.glasstheater.GyroProjectTest \
          com.vrglass.glasstheater.GyroIntegrationTest \
          com.vrglass.glasstheater.CmdPadSourceTest \
+         com.vrglass.glasstheater.XrEnumGateTest \
          com.vrglass.glasstheater.desk.AssetCleanTest; do
     if java -cp "$WORK/classes:$SDK" "$T"; then :; else FAIL=1; fi
 done

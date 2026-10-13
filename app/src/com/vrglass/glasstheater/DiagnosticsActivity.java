@@ -10,6 +10,7 @@ public class DiagnosticsActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         setContentView(R.layout.activity_diagnostics);
+        bindXrEnv();   // DES-09 批次 A: XR 运行环境只读自检(进页即查)
         bind(R.id.diag_testcard, TestCardActivity.class);
         bind(R.id.diag_imu,      ImuTestActivity.class);
         bind(R.id.diag_standby,  StandbyPreviewActivity.class);
@@ -106,6 +107,168 @@ public class DiagnosticsActivity extends Activity {
     }
 
     private android.widget.TextView mStPred, mStSink, mStDistort;
+
+    /* ==================== DES-09 批次 A: XR 运行环境只读自检 ====================
+     * 本批**零写入**(写面属批次 B, 未获批准): 只发 `cmd appops get` 等纯读命令。
+     * 刷新时机(设计稿 §2.4): 进页 onCreate 一次 + 点状态行手动重查 + 离开超 30s 返回补查;
+     * **不**照抄 PermActivity 的 3s 轮询(本检查要 spawn shell 进程, 轮询是浪费)。
+     * 全链 try/catch(Throwable) 兜底, 失败只改文案, 不影响本页其它卡片。
+     * ========================================================================= */
+    private static final long XRENV_RECHECK_AFTER_MS = 30000L;
+
+    private android.widget.TextView mXrsL1, mXrsL2, mXrsDetail, mXrsGuide, mXrsFixCap;
+    private android.view.View mXrsConfirm, mXrsGuideBtns, mXrsNote;
+    private boolean mXrsBusy;            // 幂等: 防并发重入
+    private boolean mXrsExpanded;        // 展开区状态
+    private long mXrsLeftAt;             // 上次离开时刻(0=未离开)
+
+    private void bindXrEnv() {
+        mXrsL1 = (android.widget.TextView) findViewById(R.id.diag_xrenv_l1);
+        mXrsL2 = (android.widget.TextView) findViewById(R.id.diag_xrenv_l2);
+        mXrsDetail = (android.widget.TextView) findViewById(R.id.diag_xrenv_detail);
+        mXrsGuide = (android.widget.TextView) findViewById(R.id.diag_xrenv_guide);
+        mXrsFixCap = (android.widget.TextView) findViewById(R.id.diag_xrenv_fix_cap);
+        mXrsConfirm = findViewById(R.id.diag_xrenv_confirm);
+        mXrsGuideBtns = findViewById(R.id.diag_xrenv_guide_btns);
+        mXrsNote = findViewById(R.id.diag_xrenv_note);
+        // 批次 A 诚实标注: 本批不执行写入(批次 B 开放后此两行删除即可)
+        if (mXrsFixCap != null) mXrsFixCap.setText("只读自检 · 本批不执行改动 · 点按看技术明细");
+        if (mXrsNote != null) {
+            ((android.widget.TextView) mXrsNote).setText(
+                    "补齐执行将在后续批次开放；本页当前只读取状态，不改动任何设置。");
+        }
+
+        // 状态行: 点按 = 手动重新自检
+        findViewById(R.id.diag_xrenv_state).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { xrEnvCheck(false); }
+        });
+        // 补齐行: 批次 A 只展开/收起技术明细(不发任何写命令)
+        findViewById(R.id.diag_xrenv_fix).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                mXrsExpanded = !mXrsExpanded;
+                if (mXrsConfirm != null) {
+                    mXrsConfirm.setVisibility(mXrsExpanded ? View.VISIBLE : View.GONE);
+                }
+            }
+        });
+        // 白话引导动作(仅页面跳转, 零写入)
+        findViewById(R.id.diag_xrenv_goto_shizuku).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { xrEnvOpenShizuku(); }
+        });
+        findViewById(R.id.diag_xrenv_goto_perm).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try { startActivity(new Intent(DiagnosticsActivity.this, PermActivity.class)); }
+                catch (Throwable t) { toast("打开授权管理页失败"); }
+            }
+        });
+        xrEnvCheck(false);
+    }
+
+    /**
+     * 后台线程跑只读自检 → 回主线程刷 L1/L2/L3。
+     * @param silent true=静默刷新(不显示「检查中…」, 用于 >30s 返回补查)
+     */
+    private void xrEnvCheck(final boolean silent) {
+        if (mXrsBusy) return;                     // 幂等: 已在检查中
+        mXrsBusy = true;
+        if (!silent && mXrsL1 != null) xrEnvPaintL1("检查中…", R.color.gt_text_secondary);
+        new Thread(new Runnable() { @Override public void run() {
+            final XrEnvFix.Result r;
+            try {
+                r = XrEnvFix.check(DiagnosticsActivity.this);
+            } catch (Throwable t) {
+                // 任意异常: 不崩溃、不阻塞, 只回一个失败态
+                XrEnvFix.log("check 异常: " + t);
+                runOnUiThread(new Runnable() { @Override public void run() {
+                    mXrsBusy = false;
+                    xrEnvPaintL1("无法检查", R.color.gt_text_tertiary);
+                }});
+                return;
+            }
+            runOnUiThread(new Runnable() { @Override public void run() {
+                mXrsBusy = false;
+                if (isFinishing()) return;
+                xrEnvPaint(r);
+            }});
+        }}, "xrenv-check").start();
+    }
+
+    private void xrEnvPaint(XrEnvFix.Result r) {
+        try {
+            boolean ready = r.channelState == XrEnvFix.CH_READY;
+            if (!ready) {
+                // 通道未就绪: fail-closed, L1=无法检查 + 白话引导(零术语)
+                xrEnvPaintL1("无法检查", R.color.gt_text_tertiary);
+                if (mXrsL2 != null) mXrsL2.setText(r.channelState == XrEnvFix.CH_NOT_RUNNING
+                        ? "需要先开启免操作通道" : "请在授权页允许 GlassTheater");
+                if (mXrsGuide != null) {
+                    mXrsGuide.setText(r.guide);
+                    mXrsGuide.setVisibility(View.VISIBLE);
+                }
+                if (mXrsGuideBtns != null) {
+                    mXrsGuideBtns.setVisibility(View.VISIBLE);
+                    // 只露与该态匹配的那一个动作钮
+                    findViewById(R.id.diag_xrenv_goto_shizuku).setVisibility(
+                            r.channelState == XrEnvFix.CH_NOT_RUNNING ? View.VISIBLE : View.GONE);
+                    findViewById(R.id.diag_xrenv_goto_perm).setVisibility(
+                            r.channelState == XrEnvFix.CH_NOT_GRANTED ? View.VISIBLE : View.GONE);
+                }
+                if (mXrsDetail != null) mXrsDetail.setText("（通道未就绪，未读取运行环境）");
+                return;
+            }
+            XrEnvParse.Summary s = r.summary;
+            if (s == null) {
+                xrEnvPaintL1("无法检查", R.color.gt_text_tertiary);
+                return;
+            }
+            xrEnvPaintL1(s.l1, s.allOk ? R.color.gt_success : R.color.gt_warning);
+            if (mXrsL2 != null) mXrsL2.setText(s.l2);
+            if (mXrsGuide != null) mXrsGuide.setVisibility(View.GONE);
+            if (mXrsGuideBtns != null) mXrsGuideBtns.setVisibility(View.GONE);
+            if (mXrsDetail != null) mXrsDetail.setText(s.l3);
+        } catch (Throwable t) {
+            XrEnvFix.log("paint 异常: " + t);
+            xrEnvPaintL1("无法检查", R.color.gt_text_tertiary);
+        }
+    }
+
+    private void xrEnvPaintL1(String text, int colorRes) {
+        if (mXrsL1 == null) return;
+        try {
+            mXrsL1.setText(text);
+            mXrsL1.setTextColor(getResources().getColor(colorRes));
+        } catch (Throwable t) {
+            mXrsL1.setText(text);
+        }
+    }
+
+    /** 跳 Shizuku 应用(PermActivity.openShizukuApp 同款形态); 仅跳转, 零写入 */
+    private void xrEnvOpenShizuku() {
+        try {
+            Intent li = getPackageManager()
+                    .getLaunchIntentForPackage("moe.shizuku.privileged.api");
+            if (li != null) startActivity(li);
+            else toast("跳转失败,请手动打开免操作通道应用一次");
+        } catch (Throwable t) {
+            toast("跳转失败,请手动打开免操作通道应用一次");
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        // 设计稿 §2.4: 不自动重查; 仅当曾离开超过 30s 时补查一次
+        if (mXrsLeftAt > 0
+                && System.currentTimeMillis() - mXrsLeftAt > XRENV_RECHECK_AFTER_MS) {
+            mXrsLeftAt = 0;
+            xrEnvCheck(true);
+        }
+    }
+
+    @Override protected void onPause() {
+        mXrsLeftAt = System.currentTimeMillis();
+        super.onPause();
+    }
+
 
     /** DEV-DISTORT: 畸变状态行回显(进页/每次点按刷新)。 */
     private void refreshDistortCaption() {

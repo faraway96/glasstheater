@@ -17,6 +17,123 @@
             android:layout_marginTop="8dp"
             android:text="诊断与工具"/>
 
+        <!-- ================= DES-09 批次 A: XR 运行环境(只读可见性) =================
+             落点: 分组最顶部(设计稿 §1.2 裁决: 全链最上游前置条件置顶)。
+             批次 A **零写入**: 本组只做「看不到状态」→「看得到状态」;
+             「补齐运行环境」行点击仅展开技术明细(L3), 不发任何写命令(写面属批次 B)。
+             复用既有 style, 零新增 style/drawable(设计稿 §6.2)。 -->
+        <TextView style="@style/GT.SectionHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/space_section"
+            android:layout_marginBottom="@dimen/space_item_gap"
+            android:text="XR 运行环境"/>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="@drawable/bg_card">
+
+            <!-- 状态行: 点按 = 手动重新自检(设计稿 §2.4 手动刷新口) -->
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_xrenv_state"
+                android:layout_height="wrap_content"
+                android:minHeight="@dimen/height_list_row"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="运行环境自检"/>
+                    <!-- L1 结论(零术语; 语义色由代码按态设置) -->
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:id="@+id/diag_xrenv_l1"
+                        android:textColor="@color/gt_text_tertiary"
+                        android:text="检查中…"/>
+                    <!-- L2 分项计数(仅计数, 不出现 appops/bucket/deviceidle) -->
+                    <TextView style="@style/GT.Footnote"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:id="@+id/diag_xrenv_l2"
+                        android:text=""/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
+
+            <View style="@style/GT.Hairline"/>
+
+            <!-- 补齐行(批次 A: 点击仅展开/收起技术明细; 不执行写入) -->
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_xrenv_fix"
+                android:layout_height="wrap_content"
+                android:minHeight="@dimen/height_list_row"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="补齐运行环境"/>
+                    <TextView style="@style/GT.Caption"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:id="@+id/diag_xrenv_fix_cap"
+                        android:text="手动执行 · 幂等 · 仅本应用两个包"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
+
+            <!-- 展开区(默认 GONE): 批次 A 只放 L3 技术明细 + 白话引导;
+                 批次 B 将在此容器内追加「当前值→目标值」确认清单与 [确认执行]/[取消] 两钮。 -->
+            <LinearLayout android:id="@+id/diag_xrenv_confirm"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="@dimen/space_card_pad"
+                android:visibility="gone">
+
+                <!-- 通道未就绪时的白话引导(零术语) -->
+                <TextView style="@style/GT.Body"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:id="@+id/diag_xrenv_guide"
+                    android:textColor="@color/gt_warning"
+                    android:visibility="gone"/>
+
+                <!-- 引导动作钮(批次 A 即可用: 仅跳转, 无写入) -->
+                <LinearLayout android:id="@+id/diag_xrenv_guide_btns"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:layout_marginTop="4dp"
+                    android:visibility="gone">
+                    <Button style="@style/GT.Button.Ghost"
+                        android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:id="@+id/diag_xrenv_goto_shizuku"
+                        android:text="去开启"/>
+                    <Button style="@style/GT.Button.Ghost"
+                        android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:id="@+id/diag_xrenv_goto_perm"
+                        android:text="去授权"/>
+                </LinearLayout>
+
+                <!-- L3 技术明细(排障区可给术语; 设计稿 §2.3 唯一豁免) -->
+                <TextView style="@style/GT.Mono"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:id="@+id/diag_xrenv_detail"
+                    android:layout_marginTop="8dp"
+                    android:text=""/>
+
+                <TextView style="@style/GT.Caption"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:id="@+id/diag_xrenv_note"
+                    android:text="本页只读取状态, 不改动任何设置。"/>
+            </LinearLayout>
+        </LinearLayout>
+
         <TextView style="@style/GT.SectionHeader"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

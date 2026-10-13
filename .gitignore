@@ -1,6 +1,11 @@
 # 海量分析产物(可重建)
 .search_tmp/
-apk_work/
+# REV-CLEAN P1-2(2026-10-13): 由 `apk_work/` 改为 `apk_work/*` + 否定规则。
+# 目录级规则(`apk_work/`)无法对其中单个文件开例外 → `apk_work/.nomedia`
+# 曾被一并忽略、不入版本库, 使「阻断 MediaStore 索引」这道治本防线只在本机存在。
+# 现: 目录内容仍全部忽略, 仅 .nomedia 例外入库(`git check-ignore` 已双向实测)。
+apk_work/*
+!apk_work/.nomedia
 
 # 构建产物(build.sh 可重建)
 app/build/
@@ -22,6 +27,9 @@ tools/adb_real
 app/keystore/
 *.keystore
 *.jks
+# adbcli.js 首次运行会生成 ADB 私钥（调试工具产物，私钥不入仓）
+tools/adbkey.pem
+tools/adbkey.pub
 
 # 工具构建产物
 tools/deskunlock/build/

@@ -14,6 +14,8 @@ import android.provider.MediaStore;
 import android.util.Log;
 import android.view.Surface;
 
+import com.vrglass.glasstheater.MediaFilters;
+
 /**
  * 桌面视频墙媒体源(docs/06 §1 第 3 层, 走 VrGlRenderer 现有 OES 管线)。
  * DES-06 N1 海报轮播(P0):墙面默认=海报卡(封面帧+下缘片名条烘焙进同一张位图),
@@ -341,6 +343,36 @@ public class DeskMedia {
 
     /* ================= 扫库与播放(原管线, 语义微调见注释) ================= */
 
+    /**
+     * 逆向素材**主动防御**(DEV-ASSET-CLEAN 2026-10-13)。
+     * 背景: 3D 桌面媒体墙走 MediaStore 全盘扫(无过滤), 而逆向分析产物
+     * `apk_work/rev/apk_extract/res/*.mp4`(来自 com.huawei.vrhandle 解包)本身位于
+     * /sdcard 下可被索引 —— 2026-10-13 实测这 8 个文件确实在 MediaStore 里
+     * (`content query content://media/external/video/media` Row 4-11),
+     * 即**会作为海报/墙候选出现在产品界面上**。
+     * 处置两道: ①`apk_work/.nomedia` 阻断 MediaStore 索引(治本); ②路径过滤(防御同类:
+     * 即使别的逆向/开发产物目录被扫进库也不上墙)。两道互不依赖, 取「或」语义。
+     * 只排除**分析/构建/逆向产物目录**, 不碰用户媒体目录(DCIM/Download/Movies/Pictures 等)。
+     *
+     * REV-CLEAN P1-1(2026-10-13): 判据已收敛到**单一实现** {@link MediaFilters}
+     * ——同一张 MediaStore 表另有两处消费点(`MainActivity` App 主界面、
+     * `GlassService` 2D 待机页媒体卡)此前无路径过滤, 三处现共用同一判据源。
+     * 下方两个常量保留为**派生视图**(委托 MediaFilters 推导), 仅供既有单测读取,
+     * 不再是独立判据(避免三处各自漂移)。
+     */
+    static final String EXCLUDE_SELECTION = MediaFilters.SELECTION;
+
+    /** 与 {@link #EXCLUDE_SELECTION} 一一对应的通配(顺序一致)。 */
+    static final String[] EXCLUDE_ARGS = MediaFilters.selectionArgs();
+
+    /**
+     * 与 {@link #EXCLUDE_SELECTION} 等价的纯 Java 判定(供单测与硬过滤双保险;
+     * 路径为 null 视为不排除)。实现已迁至 {@link MediaFilters}(单一判据源)。
+     */
+    static boolean isExcludedPath(String path) {
+        return MediaFilters.isExcludedPath(path);
+    }
+
     private void scanAndOpen() {
         mCount = 0;
         mIndex = 0;
@@ -349,12 +381,12 @@ public class DeskMedia {
             c = mCtx.getContentResolver().query(
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
                     new String[]{MediaStore.Video.Media.DATA, MediaStore.Video.Media.DURATION},
-                    null, null,
+                    EXCLUDE_SELECTION, EXCLUDE_ARGS,
                     MediaStore.Video.Media.DATE_ADDED + " DESC");
             if (c != null) {
                 while (c.moveToNext() && mCount < MAX_ITEMS) {
                     String p = c.getString(0);
-                    if (p != null && p.length() > 0) {
+                    if (p != null && p.length() > 0 && !isExcludedPath(p)) {
                         mPaths[mCount] = p;
                         mDurs[mCount] = c.isNull(1) ? 0 : c.getLong(1);
                         mCount++;

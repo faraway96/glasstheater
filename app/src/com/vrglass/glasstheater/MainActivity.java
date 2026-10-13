@@ -683,11 +683,14 @@ public class MainActivity extends Activity {
                             MediaStore.Video.Media.DISPLAY_NAME,
                             MediaStore.Video.Media.DATA,
                             MediaStore.Video.Media.DURATION},
-                    null, null,
+                    MediaFilters.SELECTION, MediaFilters.selectionArgs(),
                     MediaStore.Video.Media.DATE_ADDED + " DESC");
             while (c != null && c.moveToNext()) {
                 String p = c.getString(2);
                 if (!isVideoPath(p)) continue;   // DEV-POLISH(任务1): 扩展名白名单二次过滤
+                // REV-CLEAN P1-1: 逆向/分析产物路径硬过滤(Java 侧双保险, 与 SQL 同判据源)。
+                // 扩展名白名单挡不住 apk_work/rev/*.mp4(它们就是 .mp4) → 必须有这一道。
+                if (MediaFilters.isExcludedPath(p)) continue;
                 mNames.add(c.getString(1));
                 mPaths.add(p);
                 mDurs.add((int) c.getLong(3));

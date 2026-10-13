@@ -1325,12 +1325,14 @@ public class GlassService extends Service {
                     new String[]{android.provider.MediaStore.Video.Media.DATA,
                             android.provider.MediaStore.Video.Media.DISPLAY_NAME,
                             android.provider.MediaStore.Video.Media.DURATION},
-                    null, null,
+                    MediaFilters.SELECTION, MediaFilters.selectionArgs(),
                     android.provider.MediaStore.Video.Media.DATE_ADDED + " DESC");
             while (c != null && c.moveToNext() && ps.size() < 20) {
                 String p = c.getString(0);
                 if (p == null || p.length() == 0) continue;
                 if (!isVideoPath(p)) continue;   // DEV-POLISH(任务1): 扩展名白名单二次过滤
+                // REV-CLEAN P1-1: 逆向/分析产物路径硬过滤(Java 侧双保险, 与 SQL 同判据源)。
+                if (MediaFilters.isExcludedPath(p)) continue;
                 ps.add(p);
                 String nm2 = c.getString(1);
                 if (nm2 == null || nm2.length() == 0) {

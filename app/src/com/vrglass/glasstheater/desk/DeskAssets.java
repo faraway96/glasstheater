@@ -4,26 +4,20 @@ import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.List;
-
 /**
- * assets_vr 资产通路(P0)。文件名带华为版本后缀, 以 assets_vr/ 实际清单为准,
- * 常量在此固化一处;缺图一律降级(返回 null, 调用方落纯色纹理), 不抛异常。
- * 打包: build.sh aapt 已加 -A $PROJ/assets_vr。
- * ⚠️实测(2026-10-08): aapt -A 把 assets_vr 的**内容**落到 APK assets/ 根,
- * AssetManager 实际路径不含 "assets_vr/" 前缀(即 "ui/background_1.png"), 本类已按实际固化。
+ * assets 位图读取工具(P0)。**DEV-ASSET-CLEAN(2026-10-13): 第三方逆向素材已全量清除**,
+ * 本类不再持有任何资产路径常量——原 5 个华为常量(ENV_SPHERE/PANEL_BG/GAZE/SET_CURSOR/
+ * RECENTER)全部删除, 3D 桌面改为**全程序化自绘**:
+ *   环境球 = {@link EnvSphere#loadProgrammatic()}  (深空渐变+程序化星点, 零素材)
+ *   凝视环 = {@link DeskScene#loadGaze()}           (白圆环 Canvas 自绘)
+ *   面板底 = {@link DeskScene#panelBase()}          (已自绘, DEV-DESK3D)
+ *   开机动画 = 已整体退役(用户指令「开机动画也换掉」)
+ * 本类保留为**通用降级缝**: 将来要接自有位图素材时仍从这里进(缺图一律返回 null, 调用方降级)。
+ * 打包: build.sh aapt -A $PROJ/assets_vr(assets_vr/ 已清空 → 解压产物零资产条目)。
+ * ⚠️历史实测(2026-10-08): aapt -A 把 assets_vr 的**内容**落到 APK assets/ 根,
+ * AssetManager 实际路径不含 "assets_vr/" 前缀(即 "ui/xxx.png")。
  */
 public final class DeskAssets {
-    // 实测清单固化的关键资产(docs/06 §8 的文件名与实际略有出入, 此处为准)
-    public static final String ENV_SPHERE = "env/cam20_R_144.png";
-    public static final String PANEL_BG   = "ui/background_1.png";
-    public static final String GAZE       = "ui/Gaze_1.png";
-    public static final String SET_CURSOR = "ui/HVRSetCursor_1.png";
-    public static final String RECENTER   = "ui/res_new_recenter_1.png";
-
     private DeskAssets() { }
 
     /** 读 Bitmap;失败返回 null(调用方降级)。 */
@@ -80,38 +74,5 @@ public final class DeskAssets {
         } catch (Throwable t) {
             return false;
         }
-    }
-
-    /**
-     * boot_anim 帧序列:目录内文件名形如 VRbootinganimation_000_370.png,
-     * 中段数字非顺序索引 → 列目录后按 3 位序号自然排序, 返回完整路径数组。
-     */
-    public static String[] listBootAnim(AssetManager am) {
-        final String dir = "boot_anim";
-        List<String> out = new ArrayList<String>();
-        try {
-            String[] names = am.list(dir);
-            if (names != null) {
-                for (String n : names) if (n.endsWith(".png")) out.add(n);
-            }
-        } catch (Throwable t) {
-            android.util.Log.w("DeskAssets", "listBootAnim fail " + t);
-        }
-        Collections.sort(out, new Comparator<String>() {
-            @Override public int compare(String a, String b) {
-                return seqOf(a) - seqOf(b);
-            }
-            private int seqOf(String n) {
-                // VRbootinganimation_%03d_%d.png → 取下划线分段的第一段数字
-                int i = n.indexOf('_'), j = n.indexOf('_', i + 1);
-                if (i < 0 || j < 0) return 0;
-                try {
-                    return Integer.parseInt(n.substring(i + 1, j));
-                } catch (Throwable t) { return 0; }
-            }
-        });
-        String[] r = new String[out.size()];
-        for (int i = 0; i < out.size(); i++) r[i] = dir + "/" + out.get(i);
-        return r;
     }
 }

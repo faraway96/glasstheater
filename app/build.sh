@@ -30,8 +30,23 @@ d8 --release --lib "$SDK" --min-api 33 \
 test -f "$WORK/classes.dex"
 
 echo "[4/7] 打包资源"
+# DEV-ASSET-CLEAN(2026-10-13): assets_vr/ 逆向素材已全量清除(224 文件 → 0), -A 目录现已为空。
+# 实测 aapt v2 行为(本批亲测, 三种输入):
+#   ① -A 指向**不存在**的目录 → "ERROR: asset directory ... does not exist", **exit=1**
+#      (set -e 下会直接中断构建) ← 故下面的存在性判断是**必需**的, 不是防御性冗余;
+#   ② -A 指向**存在但空**的目录 → exit=0, 产物正常, 0 条 assets 条目;
+#   ③ 完全不传 -A           → exit=0, 产物正常。
+# 因此本次保留 assets_vr/ 目录本体(清空内容), 走 ② 路径;同时保留存在性判断以兼容
+# 「目录被整体删除」的情形(走 ③), 并让将来接入自有素材时零改动。
+AOPT=()
+if [ -d "$PROJ/assets_vr" ]; then
+    AOPT=(-A "$PROJ/assets_vr")
+    echo "      assets_vr/ 存在, 条目数=$(find "$PROJ/assets_vr" -type f | wc -l) (0=无资产, 预期)"
+else
+    echo "      assets_vr/ 不存在 → 跳过 -A(aapt 对不存在目录会 exit=1)"
+fi
 aapt package -f -M "$ROOT/AndroidManifest.xml" -S "$ROOT/res" \
-    -A "$PROJ/assets_vr" \
+    "${AOPT[@]}" \
     -I "$SDK" -F "$WORK/unsigned.apk" \
     --min-sdk-version 33 --target-sdk-version 33
 (cd "$WORK" && aapt add unsigned.apk classes.dex) >/dev/null

@@ -28,7 +28,8 @@ import java.util.List;
  */
 public class DeskScene {
     private static final String TAG = "DeskScene";
-    private static volatile boolean sBootPlayed;   // P4: 开机动画进程级只播一次
+    /* DEV-ASSET-CLEAN(2026-10-13): 开机动画(华为 boot_anim 168 帧)整体退役,
+     * 原 sBootPlayed「进程级只播一次」门控删除。进桌面即直接显示场景(面板不再被压到透明)。 */
     /**
      * Dock 五格(DES-06 §2.2 重排定案: 媒体库/应用/巨幕/投屏/设置;「返回」格删除——
      * bit5 返回键现成回 HOME, 格位浪费)。索引即点击路由序(dockCellAction)。
@@ -119,9 +120,9 @@ public class DeskScene {
     private volatile boolean mAppsPending;             // 图标线程装载完成 → 重建 HOME 左
     private volatile String mHudText = "…";
     private volatile boolean mHudPending;
-    /* ---- P4: 开机动画 + 组切换渐变 + 应用翻页 ---- */
-    private volatile BootAnimPlayer mBoot;             // DEV-T1(A4/N2): GL 线程建(ensureLoaded)/主线程读(onButton)
-    private volatile int mBootRoll;                    // 本眼 boot roll(渲染器按 rL/rR 注入)
+    /* ---- P4: 组切换渐变 + 应用翻页 ---- */
+    /* DEV-ASSET-CLEAN(2026-10-13): 原 BootAnimPlayer mBoot 字段随开机动画一并删除。 */
+    private volatile int mBootRoll;                    // 本眼 roll(渲染器按 rL/rR 注入;退役后保留为无害接口)
     private volatile int mAnimPhase;                   // DEV-T1(A1): 0 无 1 淡出 2 淡入; 主线程写(switchGroup/onTouch)/GL 读写(stepGroupAnim)
     private volatile float mGroupAlpha = 1f;           // DEV-T1(A1): 主线程写(onTouch)/GL 读写(stepGroupAnim/drawEye)
     private volatile int mPendingGroup = -1;           // DEV-T1(A1): 主线程写(switchGroup)/GL 读写(stepGroupAnim)
@@ -160,11 +161,8 @@ public class DeskScene {
 
     /** 手柄按键(docs/07 §4:bit0 触摸板/bit1 扳机=确认, bit5 返回) */
     public void onButton(int bit, boolean down) {
-        BootAnimPlayer boot = mBoot;                 // DEV-T1(A4): volatile 读快照 + 空判守卫, 读处不再二次解引用
-        if (boot != null && boot.isActive()) {       // P4: 开机动画任意键跳过
-            if (down) boot.skip();
-            return;
-        }
+        /* DEV-ASSET-CLEAN(2026-10-13): 开机动画已退役, 原「任意键跳过 boot」前置分支删除
+         * (原先它在动画期吞掉所有按键并 return;现按键直达面板命中)。 */
         if (!down) return;                           // 释放:无 ViewPanel 注入链(DES-08 退役)
         Panel p;
         float u, v;
@@ -391,15 +389,14 @@ public class DeskScene {
         }
         mLineTex = buildLineTex();
         rebuildGroupTex();
-        // P4: 开机动画(每次进程开机播一遍;任意手柄键跳过;巨幕退出回桌面不重播)
-        if (mBoot == null && mAm != null && !sBootPlayed) {
-            sBootPlayed = true;
-            mBoot = new BootAnimPlayer(mAm);
-            mBoot.prepare();
-            mBoot.start();
-            mGroupAlpha = 0f;                          // 播完 → 面板渐入
-            mAnimPhase = 0;
-        }
+        /* DEV-ASSET-CLEAN(2026-10-13): 原 P4 开机动画创建段在此(mBoot = new BootAnimPlayer,
+         * prepare/start + mGroupAlpha=0f「播完→面板渐入」)整体删除。两个理由:
+         *   ① 素材面: 168 帧华为 boot_anim 已清除, 该段已无素材可播;
+         *   ② 正确性: mGroupAlpha=0f 是为片头预留的「透明等片头」初值, 而 stepGroupAnim()
+         *      的淡入相位 2 只在动画结束(:624 旧码)或组切换时设置——片头退役后一旦保留该初值,
+         *      mAnimPhase 停在 0 且无人恢复到 1 → 面板将永久 alpha=0(直到首次按键触发组切换)。
+         *      故此处必须同时删掉该赋值: 退役后 mGroupAlpha 保持默认 1f, 场景直达可见。
+         * 副作用(用户可见): 进程冷启动不再有片头, 进桌面即见面板(原为黑底+片头再渐入)。 */
     }
 
     /** DES-VR01 K2(P3 迭代四): 巨幕世界尺寸不变语义——幕布恒 3.606×2.028m(半宽 1.803m,
@@ -573,17 +570,20 @@ public class DeskScene {
         }
     }
 
+    /**
+     * 凝视点圆环: **全自绘**(DEV-ASSET-CLEAN 2026-10-13)。
+     * 原路径=读华为 ui/Gaze_1.png、失败才落本兜底;华为素材(DeskAssets.GAZE)清除后,
+     * 直接把兜底提升为唯一路径(几何/线宽/颜色与原兜底逐位一致: 64² 白描边圆环, 半径 22, 线宽 6)。
+     * 调用方 drawRayAndCursor 仍按 mGazeAspect 做等比贴图, 琥珀 hover tint 逻辑不变。
+     */
     private void loadGaze() {
-        Bitmap b = DeskAssets.readBitmap(mAm, DeskAssets.GAZE);
-        if (b == null) {                                  // 兜底:白圆环
-            b = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
-            Canvas c = new Canvas(b);
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(6f);
-            p.setColor(Color.WHITE);
-            c.drawCircle(32f, 32f, 22f, p);
-        }
+        Bitmap b = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(6f);
+        p.setColor(Color.WHITE);
+        c.drawCircle(32f, 32f, 22f, p);
         mGazeAspect = b.getWidth() / (float) b.getHeight();
         mGazeTex = DeskGL.bitmapToTexture(b);
         b.recycle();
@@ -617,17 +617,9 @@ public class DeskScene {
     public void drawEye(int vpX, int vpY, int vpW, int vpH, float[] proj, float[] view) {
         ensureLoaded();
         DeskGL.consumeDeletes();
-        // P4: 开机动画期只画动画(update 每帧一次, 左眼视口先到)
-        if (mBoot != null && mBoot.isActive()) {
-            if (vpX == 0 && !mBoot.update()) {
-                mBoot.releaseTex();
-                mGroupAlpha = 0f;                  // 播完 → 面板渐入
-                mAnimPhase = 2;
-            } else if (mBoot.isActive()) {
-                mBoot.draw(vpX, vpY, vpW, vpH, mBootRoll);
-                return;                            // 动画期跳过整场景渲染(功耗)
-            }
-        }
+        /* DEV-ASSET-CLEAN(2026-10-13): 原「开机动画期只画动画 + 每帧 update + 结束切淡入相位」
+         * 分支(旧 :621-629, 内含 mGroupAlpha=0f / mAnimPhase=2)随动画退役删除。
+         * 场景自本帧起直接渲染, 不再有「动画期跳过整场景渲染」的短路。 */
         stepGroupAnim();
         if (mRelibPending) { mRelibPending = false; rebuildGroupTex(); }
         if (mResetPending) { mResetPending = false; rebuildGroupTex(); }
@@ -663,7 +655,8 @@ public class DeskScene {
         GLES20.glDisable(GLES20.GL_BLEND);
     }
 
-    /** 渲染器每眼注入 boot roll(左 rL/右 rR, 与视频墙同规则) */
+    /** 渲染器每眼注入本眼 roll(左 rL/右 rR, 与视频墙同规则)。
+     *  DEV-ASSET-CLEAN: 原为 boot 片头定标, 片头退役后暂无消费者;保留为无害公开接口(避免动 VrGlRenderer 调用点)。 */
     public void setBootRoll(int r) { mBootRoll = r; }
 
     private float mFrameDt = 16f;
@@ -830,7 +823,8 @@ public class DeskScene {
      * 浮岛底样式(DES-06 §3.1/§4.2):底 gt_bg_card #1C1C1E@88% 半透明透出环境 + gt_divider
      * 描边(线宽按画布宽归一:640 画布 2px / 1024 画布 3px, 镜内 ≈1 物理像素的发丝线)。
      * 描边 alpha=255、面 alpha=224 —— 255 带即 hover 琥珀 uniform 的着色器掩码(DeskGL), 零重烘焙。
-     * 原华为 background_1.png(白面板)退役:DES-06 §3.2「继续自绘深化」路线, 常量保留仅作接口。
+     * 原华为 background_1.png(白面板)退役:DES-06 §3.2「继续自绘深化」路线。
+     * DEV-ASSET-CLEAN(2026-10-13): 常量 PANEL_BG 与素材文件均已清除, 本方法为唯一路径(无回退读图)。
      */
     private Bitmap panelBase(int w, int h) {
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);

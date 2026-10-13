@@ -24,7 +24,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * V3: 华为 VR 手柄(3DoF)接入。BLE 名/MAC 过滤 → GATT 直连(免配对)→ 订阅 ffb4a651
  * → 20 字节帧 @100Hz(2026-10 活体滑动实验全解):
  *   [0]=按键掩码 0xc0|bit0扳机 bit1触摸接触 bit2音量− bit3音量+ bit4Home bit5返回
- *   [1]=帧序号  [2..7]=accel xyz int16 LE(1g≈32650)  [8..13]=gyro xyz int16 LE
+ *   [1]=帧序号(磁力计辅助轴)  [2..7]=accel xyz int16 LE(1g≈32650)
+ *   [8..13]=mag xyz int16 LE(三轴磁力计, 直出未标定; docs/优化清单 §0 定案)
  *   [14]=未知噪声  [15]=触Y  [16]=触X(0..255,抬手=(0,0)哨兵)
  *   [17]=电量%  [18..19]=BE16 帧计数
  * IMU 喂现有 AttitudeSolver(Mahony 6 轴)→ 四元数回调;触点 → onTouch 回调。
@@ -39,7 +40,8 @@ public class VrController {
     private static final UUID UUID_CCCD =
             UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
 
-    /** gyro 原始值→rad/s:量程未活体钉死,按同系列 ±2000dps 满量程 int16 取 2000/32768
+    /** gyro 原始值→rad/s(名字遗留: [8..13] 定案=磁力计, 此系数现仅作计数→诊断快照换算):
+     *  量程未活体钉死,按同系列 ±2000dps 满量程 int16 取 2000/32768
      *  (挥动 ±1300 ≈ 79dps,与抓包观感吻合);可经 90° 校准向导实测修正(SharedPreferences 持久化)。 */
     public static volatile float GYRO_DPS_PER_LSB = 2000f / 32768f;
     /** accel 原始值→g:抓包实测 1g≈32650 */
@@ -105,11 +107,14 @@ public class VrController {
 
     /* 原始传感器诊断快照(体轴, post AXIS_PRESET; 供测试页自检)。
      * 包私有(DEV-T2): Ffb4FrameParser 同包直写, 免拷贝零行为变化。 */
-    static final float[] sGyroDps = new float[3];           // [8..13] 原始计数(实测行为=磁力计, 非角速度)
-    static final float[] sBiasDps = new float[3];           // (遗留)自动零偏 dps
+    static final float[] sGyroDps = new float[3];           // [8..13] 计数×量程(名字遗留, 语义=磁力计原始计数换算, 非角速度)
+    /** (DEV-HANDLE-1 T3 已退役)原「自动零偏」诊断通道: [8..13] 实为磁力计, 零偏语义不成立
+     *  (优化清单 §1.1), 写点已删, 恒为零。为不动 getImuSnapshot 3 参签名/ControllerTestActivity
+     *  与 mB3 显示位而保留壳(名字遗留), 后续批次可整删。 */
+    static final float[] sBiasDps = new float[3];           // 恒零(退役, 无写点)
     static final float[] sAccelG = new float[3];            // 加计 g
 
-    /** 诊断快照: gyroDps3(未扣零偏)/biasDps3(自动零偏)/accelG3(比力) */
+    /** 诊断快照: gyroDps3([8..13] 原始计数×量程, 实为磁力计)/biasDps3(恒零退役通道)/accelG3(比力) */
     public static void getImuSnapshot(float[] gyroDps3, float[] biasDps3, float[] accelG3) {
         System.arraycopy(sGyroDps, 0, gyroDps3, 0, 3);
         System.arraycopy(sBiasDps, 0, biasDps3, 0, 3);
@@ -154,7 +159,8 @@ public class VrController {
     private boolean mConnecting;          // 已发起 connectGatt(防重复连接)
     private final float[] mQuat = new float[4];   // (保留占位: 原帧路径缓冲, 不参与解析)
 
-    /* DEV-T2: 触摸追踪/按键沿/启动零偏等可变解析态见 ParserState(mPs), 此处不再重复持有。 */
+    /* DEV-T2: 触摸追踪/按键沿等可变解析态见 ParserState(mPs), 此处不再重复持有。
+     * (DEV-HANDLE-1 T3: 原「启动零偏」解析态已退役, 见 Ffb4FrameParser T3 注。) */
 
     /** 断线自动重连:2s 后重启扫描 */
     private final Runnable mRescan = new Runnable() {
@@ -321,8 +327,9 @@ public class VrController {
         mConnected = false;
         mPs.mPrevKeys = -1;
         mPs.mPrevTs = 0;
+        mPs.mPrevCnt = -1;   // DEV-HANDLE-1 T2: 帧计数基准一并重置(新会话首帧只立基准不出 dt)
         resetTouch();
-        resetBias();
+        /* (DEV-HANDLE-1 T3 退役)原 resetBias() 调用点已删——[8..13]=磁力计, 无零偏可重置。 */
     }
 
     private void resetTouch() {
@@ -332,12 +339,8 @@ public class VrController {
         mPs.mYawInit = false;   // 重连后磁航向重新初始化
     }
 
-    private void resetBias() {
-        mPs.mBiasGx = 0; mPs.mBiasGy = 0; mPs.mBiasGz = 0;
-        mPs.mBiasSx = 0; mPs.mBiasSy = 0; mPs.mBiasSz = 0;
-        mPs.mBiasN = 0;
-        mPs.mBiasDone = false;
-    }
+    /* (DEV-HANDLE-1 T3 退役)原 resetBias()(清 mBias* 七字段)已删: [8..13] 实为三轴磁力计
+     *  (优化清单 §0/§1.1), 零偏语义不成立;ParserState 中 mBias* 字段已一并移除。 */
 
 
     /* ---------------- 回调 ---------------- */
@@ -383,6 +386,7 @@ public class VrController {
                 if (mGatt == g) mGatt = null;
                 mPs.mPrevKeys = -1;
                 mPs.mPrevTs = 0;
+                mPs.mPrevCnt = -1;   // DEV-HANDLE-1 T2: 帧计数基准一并重置(同 shutdown)
                 if (mStarted) {
                     state(was ? "手柄已断开,自动重连…" : "连接断开(st=" + st + "),重试中…");
                     mMain.removeCallbacks(mRescan);
@@ -417,8 +421,9 @@ public class VrController {
                 mConnected = true;
                 mPs.mPrevKeys = -1;
                 mPs.mPrevTs = 0;
+                mPs.mPrevCnt = -1;   // DEV-HANDLE-1 T2: 帧计数基准一并重置(同 shutdown)
                 resetTouch();
-                resetBias();
+                /* (DEV-HANDLE-1 T3 退役)原 resetBias() 调用点已删——[8..13]=磁力计, 无零偏可重置。 */
                 mMain.removeCallbacks(mIdleStop);   // P1-11: 已连接,撤销停扫
                 state("手柄已连接 ✓");
                 log("ffb4 订阅成功,数据流开始");
@@ -463,7 +468,7 @@ public class VrController {
         long nowMs = android.os.SystemClock.uptimeMillis();
         Ffb4FrameParser.parse(b, mPs, nowMs, mOut);
 
-        // ---- 分发(时序对齐原 onFrame: touch → battery → 按键沿 → CalLog → 零偏日志 → pose) ----
+        // ---- 分发(时序对齐原 onFrame: touch → battery → 按键沿 → CalLog → pose) ----
         if (mOut.hasTouch) notifyTouch(mOut.touchX, mOut.touchY, mOut.touchContact);
         if (mOut.hasBattery && mOut.batteryPct != sBattery) {   // 电量%:变化才记
             sBattery = mOut.batteryPct;
@@ -477,9 +482,8 @@ public class VrController {
             }
         }
         if (mOut.calLog != null) android.util.Log.i("CalLog", mOut.calLog);
-        if (mOut.biasJustDone) {
-            log("静态零偏自动扣除: (" + mPs.mBiasGx + "," + mPs.mBiasGy + "," + mPs.mBiasGz + ") rad/s");
-        }
+        /* (DEV-HANDLE-1 T3 退役)原「静态零偏自动扣除完成」日志分支(旧 :480-482,
+         *  消费 out.biasJustDone)已随零偏家族一并删除, 分发时序其余项不动。 */
         if (mOut.poseReady) {
             /* DEV-POINT(3D): 真·手柄四元数(原恒 identity 推送 → 3D 桌面射线恒正前,
              * 3D 手柄指向从未实现, EXP-05 §A2.2 证伪点)。值源=getTilt 快照(accel 倾斜

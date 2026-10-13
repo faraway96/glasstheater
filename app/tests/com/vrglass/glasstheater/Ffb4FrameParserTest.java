@@ -22,7 +22,9 @@ public class Ffb4FrameParserTest {
         diagnosticSnapshot();
         axisPresets();
         poseThrottle();
-        biasSampling();
+        frameCountDt();
+        tiltCompensatedYaw();
+        biasRetired();
         calLogOffOn();
 
         System.exit(T.summary("Ffb4FrameParserTest"));
@@ -58,7 +60,7 @@ public class Ffb4FrameParserTest {
         Ffb4FrameParser.Out out = new Ffb4FrameParser.Out();
         parse(null, st, 1000, out);
         T.ok("F1 null 帧不崩且无输出", !out.hasTouch && !out.hasBattery && !out.poseReady
-                && out.keysChanged == 0 && out.calLog == null && !out.biasJustDone);
+                && out.keysChanged == 0 && out.calLog == null);   // T3: biasJustDone 已随零偏退役
         parse(new byte[0], st, 1001, out);
         T.ok("F1 空帧不崩且无输出", !out.hasTouch && !out.hasBattery && !out.poseReady);
         parse(new byte[13], st, 1002, out);
@@ -133,7 +135,7 @@ public class Ffb4FrameParserTest {
         T.ok("F5 16B 无触摸无电量且姿态照走", !out.hasTouch && !out.hasBattery && out.poseReady);
     }
 
-    /** F6 诊断快照: [8..13] 计数×量程 → dps, 加计 → g(零偏未就绪时 sBiasDps 不写) */
+    /** F6 诊断快照: [8..13] 计数×量程 → dps, 加计 → g(T3: bias 通道已退役恒零) */
     private static void diagnosticSnapshot() {
         Ffb4FrameParser.ParserState st = new Ffb4FrameParser.ParserState();
         Ffb4FrameParser.Out out = new Ffb4FrameParser.Out();
@@ -171,42 +173,206 @@ public class Ffb4FrameParserTest {
         T.ok("F7 AXIS_PRESET 已恢复 0", VrController.AXIS_PRESET == 0);
     }
 
-    /** F9 pose 节流: 首帧必发 / dt<8ms 抑制 / dt>=8ms 放行 */
+    /** F9 pose 节流(计数 dt 域, T2 对齐): 首帧恒发 / 计数小间隔(<8ms)抑制 / 计数间隔 ≥8ms 放行 */
     private static void poseThrottle() {
         Ffb4FrameParser.ParserState st = new Ffb4FrameParser.ParserState();
         Ffb4FrameParser.Out out = new Ffb4FrameParser.Out();
         parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 1), st, 1000, out);
         T.ok("F9 首帧 poseReady", out.poseReady);
         parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 2), st, 1004, out);
-        T.ok("F9 dt=4ms <8 抑制", !out.poseReady);
-        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 3), st, 1012, out);
-        T.ok("F9 dt=8ms 放行", out.poseReady);
+        T.ok("F9 计数域 diff=1 tick(≈0.01ms)<8 抑制(uptime 4ms 不再进 dt)", !out.poseReady);
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 900), st, 1012, out);
+        T.ok("F9 计数域 diff=898 tick(≈9.02ms)≥8 放行", out.poseReady);
     }
 
-    /** F10 启动零偏: 被移动帧重置采样 / 150 帧静止完成 / 完成后 gyro 诊断≈0 / 完成沿仅一帧 */
-    private static void biasSampling() {
+    /**
+     * T2(DEV-HANDLE-1)帧计数 dt 四联:
+     * ①连续帧 dt 精确= tick 差(100Hz=996 / 50Hz=2002);②回绕序列(65530→2)unwrap 正确;
+     * ③大间隔帧对(>16384 tick)丢帧对(无 pose)且次帧恢复;④uptime 注入 ±5ms 抖动不影响 dt 输出。
+     * 附⑤: 8ms 门语义对齐(796 tick=7.99ms 拦 / 797 tick=8.00ms 放)。
+     * dt 值经包内可见 mDtTicks 直接断言(与旧 F10 断 mBiasGx 同风格)。
+     */
+    private static void frameCountDt() {
+        // ① 100Hz: 首帧只立基准 → 次帧 diff=996 tick(dt=10.000ms)且 poseReady
         Ffb4FrameParser.ParserState st = new Ffb4FrameParser.ParserState();
         Ffb4FrameParser.Out out = new Ffb4FrameParser.Out();
-        float k = VrController.GYRO_DPS_PER_LSB * (float) Math.PI / 180f;   // 与 parser 同式
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 1000), st, 5000, out);
+        T.ok("T2① 首帧只立基准(mPrevCnt=1000, 无 dt)",
+                st.mPrevCnt == 1000 && st.mDtTicks == 0 && out.poseReady);
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 1996), st, 5010, out);
+        T.ok("T2① 100Hz: diff=996 tick 且 poseReady(dt=10.0ms)", st.mDtTicks == 996 && out.poseReady);
+        // ① 50Hz 序列: diff=2002 tick(dt=20.1ms)
+        Ffb4FrameParser.ParserState s5 = new Ffb4FrameParser.ParserState();
+        Ffb4FrameParser.Out o5 = new Ffb4FrameParser.Out();
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 3000), s5, 6000, o5);
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 5002), s5, 6020, o5);
+        T.ok("T2① 50Hz: diff=2002 tick(dt=20.1ms)且 poseReady",
+                s5.mDtTicks == 2002 && o5.poseReady);
+        // ② 回绕: 65530 → 2 → 圆环差 8(≈0.08ms…<8ms 被窄门拦, 但 unwrap 值必为 8)
+        Ffb4FrameParser.ParserState sw = new Ffb4FrameParser.ParserState();
+        Ffb4FrameParser.Out ow = new Ffb4FrameParser.Out();
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 65530), sw, 7000, ow);
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 2), sw, 7010, ow);
+        T.ok("T2② 回绕 65530→2 unwrap=8 tick", sw.mDtTicks == 8);
+        // ③ 丢帧保护: |diff|=16385>16384 → 本帧对无 pose 且只立基准;次帧恢复
+        Ffb4FrameParser.ParserState sd = new Ffb4FrameParser.ParserState();
+        Ffb4FrameParser.Out od = new Ffb4FrameParser.Out();
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 100), sd, 8000, od);
+        T.ok("T2③ 基准帧 poseReady", od.poseReady);
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 100 + 16385), sd, 8165, od);
+        T.ok("T2③ |diff|=16385>16384 → 丢帧对(无 pose, mDtTicks=0)",
+                !od.poseReady && sd.mDtTicks == 0);
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 100 + 16385 + 996), sd, 8175, od);
+        T.ok("T2③ 次帧恢复(996 tick → poseReady)", sd.mDtTicks == 996 && od.poseReady);
+        // ④ uptime 抖动: 同计数差(996), nowMs ±5ms → mDtTicks 与 pose 行为完全一致
+        Ffb4FrameParser.ParserState sj = new Ffb4FrameParser.ParserState();
+        Ffb4FrameParser.Out oj = new Ffb4FrameParser.Out();
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 8000), sj, 9000, oj);
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 8000 + 996), sj, 9005, oj);   // +5ms 抖动
+        Ffb4FrameParser.ParserState sj2 = new Ffb4FrameParser.ParserState();
+        Ffb4FrameParser.Out oj2 = new Ffb4FrameParser.Out();
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 8000), sj2, 9000, oj2);
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 8000 + 996), sj2, 8995, oj2); // −5ms 抖动
+        T.ok("T2④ uptime ±5ms 抖动: mDtTicks 均=996 且 pose 行为一致",
+                sj.mDtTicks == 996 && sj2.mDtTicks == 996 && oj.poseReady && oj2.poseReady);
+        // ⑤ 8ms 门语义对齐(计数域换算): 796 tick=7.9918ms 拦 / 797 tick=8.0018ms 放
+        Ffb4FrameParser.ParserState sg = new Ffb4FrameParser.ParserState();
+        Ffb4FrameParser.Out og = new Ffb4FrameParser.Out();
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 1), sg, 9500, og);
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 1 + 796), sg, 9508, og);
+        T.ok("T2⑤ 796 tick=7.99ms <8 抑制", !og.poseReady);
+        parse(frame(0xC0, 0, 32650, 0, 0, 0, 0, 0, 0, 50, 1 + 796 + 797), sg, 9524, og);
+        T.ok("T2⑤ 797 tick=8.00ms 放行", sg.mDtTicks == 797 && og.poseReady);
+    }
+
+    /**
+     * T1(DEV-HANDLE-1)磁航向倾斜补偿改用平滑倾斜 — 黄金钉(期望值公式独立复算):
+     * ① 静止 45° 倾斜帧流(ax=+23082, ay=-23082, az=0, 磁 m=(1000,0,0)) → yaw 解析解:
+     *    up=(sin45,-cos45,0) → e=up×(0,0,-1)=(cos45,sin45) → mh=+707.1;
+     *    azn=0 ⇒ north 竖直(0,0,-1), 磁无竖直分量 ⇒ mn=0 → yaw=atan2(+,0)=+90°。
+     *    60 帧后 |mYawAbs-90|≤1e-3;另含「平放(ay=+1g)起步→45°」收敛相(非平凡路径同锚)。
+     * ② 运动加速度污染(az 叠加 ∓0.25g 抖动 3 帧, 后回静止):
+     *    旧实现(瞬时 axn/ayn/azn 重建)期望在测试内按旧式复算 + 同款 yaw 低通 0.25;
+     *    新实现(平滑倾斜重建)峰偏移由 parser 实测。断言: 新峰偏移 < 30%·旧峰偏移(任务书阈值),
+     *    且旧峰偏移>3°(扰动有效性)。偏移=扰动帧期间 max|yaw-90°|(恢复段不计)。
+     */
+    private static void tiltCompensatedYaw() {
+        // ①a 静止 45° 帧流(100Hz 计数)
+        Ffb4FrameParser.ParserState st = new Ffb4FrameParser.ParserState();
+        Ffb4FrameParser.Out out = new Ffb4FrameParser.Out();
+        long now = 10000;
+        for (int i = 0; i < 60; i++) {
+            parse(frame(0xC0, 23082, -23082, 0, 1000, 0, 0, 0, 0, 50, 4000 + 996 * i), st, now, out);
+            now += 10;
+        }
+        T.close("T1① 静止 45°: 60 帧 yaw 收敛解析解 90°(±1e-3)", st.mYawAbs, 90f, 1e-3f);
+        // ①b 平放起步(ay=+1g → yaw=-90)再 45°: 验证低通收敛(0.75^60·180≈5e-6)
+        Ffb4FrameParser.ParserState s2 = new Ffb4FrameParser.ParserState();
+        Ffb4FrameParser.Out o2 = new Ffb4FrameParser.Out();
+        now = 20000;
+        for (int i = 0; i < 5; i++) {
+            parse(frame(0xC0, 0, 32650, 0, 1000, 0, 0, 0, 0, 50, 4000 + 996 * i), s2, now, o2);
+            now += 10;
+        }
+        for (int i = 0; i < 60; i++) {
+            parse(frame(0xC0, 23082, -23082, 0, 1000, 0, 0, 0, 0, 50, 4000 + 996 * (5 + i)), s2, now, o2);
+            now += 10;
+        }
+        T.close("T1① 平放起步 60 帧 yaw 收敛 90°(±1e-3)", s2.mYawAbs, 90f, 1e-3f);
+
+        // ② 污染对比: 10 帧静止 45° 基准 → 3 污染帧(az=-8162,+8162,+8162) → 10 恢复帧
+        int[] azDist = {-8162, 8162, 8162};
+        Ffb4FrameParser.ParserState sn = new Ffb4FrameParser.ParserState();
+        Ffb4FrameParser.Out on = new Ffb4FrameParser.Out();
+        now = 30000;
+        for (int i = 0; i < 10; i++) {
+            parse(frame(0xC0, 23082, -23082, 0, 1000, 0, 0, 0, 0, 50, 4000 + 996 * i), sn, now, on);
+            now += 10;
+        }
+        float baseN = sn.mYawAbs;
+        float peakN = 0f;
+        for (int i = 0; i < 3; i++) {
+            parse(frame(0xC0, 23082, -23082, azDist[i], 1000, 0, 0, 0, 0, 50, 4000 + 996 * (10 + i)),
+                    sn, now, on);
+            float dev = Math.abs(sn.mYawAbs - baseN);
+            if (dev > peakN) peakN = dev;
+            now += 10;
+        }
+        // 旧实现复算(已删代码的旧式: e/n 由瞬时 axn/ayn/azn 直建; yaw 低通 0.25/回绕同款)
+        float axG = 23082f / VrController.ACCEL_LSB_PER_G;
+        float ayG = -23082f / VrController.ACCEL_LSB_PER_G;
+        float yawLp = 90f;   // 静止 45° 解析解基准
+        float peakO = 0f;
+        for (int i = 0; i < 3; i++) {
+            float azG = azDist[i] / VrController.ACCEL_LSB_PER_G;
+            float an = (float) Math.sqrt(axG * axG + ayG * ayG + azG * azG);
+            float axn = axG / an, ayn = ayG / an, azn = azG / an;
+            float ex = -ayn, ey = axn;
+            float en = (float) Math.sqrt(ex * ex + ey * ey);
+            ex /= en; ey /= en;
+            float nx = ey * azn;   // mn 只吃 nx(m=(1000,0,0))
+            float target = (float) Math.toDegrees(Math.atan2(1000f * ex, 1000f * nx));
+            float d = target - yawLp;
+            if (d > 180f) d -= 360f;
+            if (d < -180f) d += 360f;
+            yawLp += 0.25f * d;
+            float dev = Math.abs(yawLp - 90f);
+            if (dev > peakO) peakO = dev;
+        }
+        T.ok("T1② 旧实现污染峰偏移>3°(扰动有效性, 实测=" + peakO + "°)", peakO > 3f);
+        T.ok("T1② 新实现峰偏移<30%·旧(" + peakN + "° vs " + peakO + "°)", peakN < 0.30f * peakO);
+    }
+
+    /**
+     * F10(DEV-HANDLE-1 T3 改写)「静止零偏」退役回归钉:
+     * [8..13] 实为三轴磁力计(docs/优化清单 §0 定案), 「陀螺零偏」语义不成立且扣减值无任何
+     * 消费者——mBias* 七字段/BIAS_FRAMES/BIAS_MOVE_LSB/out.biasJustDone/sBiasDps 写点已于本批删除。
+     * 用原 F10 输入序列钉住退役事实: ①姿态输出与删除前逐位一致(死代码实证, IEEE754 位型对照,
+     * 基线采集自删除前 HEAD d06eafc, md5 092f919b9aca804153355ac134bd709b);
+     * ②退役诊断通道 sBiasDps 恒零(getImuSnapshot 3 参签名保守保留, bias 位填零)。
+     * (不再有零偏完成沿可断言——out.biasJustDone/mBiasDone 字段已删, 引用即编译失败。)
+     */
+    private static void biasRetired() {
+        Ffb4FrameParser.ParserState st = new Ffb4FrameParser.ParserState();
+        Ffb4FrameParser.Out out = new Ffb4FrameParser.Out();
+        // 序列A: 大幅移动帧 + 150 静止帧 + 收尾帧(旧实现会在第 150 帧完成采样并扣减)
         parse(frame(0xC0, 0, 32650, 0, 1000, 0, 0, 0, 0, 50, 0), st, 900, out);
-        T.ok("F10 大幅移动帧不完成采样且不崩", !out.biasJustDone && !st.mBiasDone);
-        boolean doneSeen = false;
+        T.ok("F10 移动帧位型=删除前基准(pitch:-0.0 roll:180 yaw:-90)",
+                Float.floatToIntBits(st.mTiltPitch) == 0x80000000
+                        && Float.floatToIntBits(st.mTiltRoll) == 0x43340000
+                        && Float.floatToIntBits(st.mYawAbs) == 0xc2b40000);
         long now = 1000;
         for (int i = 0; i < 150; i++) {
             parse(frame(0xC0, 0, 32650, 0, 10, 0, 0, 0, 0, 50, i), st, now, out);
-            if (out.biasJustDone) doneSeen = true;
             now += 10;
         }
-        T.ok("F10 第 150 帧完成采样(恰一次)", doneSeen && st.mBiasDone && st.mBiasN == 150);
-        T.close("F10 零偏=10 计数均值(rad/s)", st.mBiasGx, 10 * k, 1e-6f);
-        // 诊断快照写入点在零偏采样判定之前(原版同序): 完成帧当帧不写 sBiasDps, 次帧起同步
+        T.ok("F10 150 静止帧后位型=删除前基准(退役无行为变化)",
+                Float.floatToIntBits(st.mTiltPitch) == 0x00000000
+                        && Float.floatToIntBits(st.mTiltRoll) == 0x43340000
+                        && Float.floatToIntBits(st.mYawAbs) == 0xc2b40000);
         parse(frame(0xC0, 0, 32650, 0, 10, 0, 0, 0, 0, 50, 151), st, now, out);
-        T.ok("F10 完成后无重复完成沿", !out.biasJustDone);
-        T.close("F10 次帧起 sBiasDps 同步(dps)", VrController.sBiasDps[0],
-                st.mBiasGx * RAD2DEG, 1e-3f);
-        // 诊断快照语义=未扣零偏原始 dps(gyro 区实测为磁力计), 零偏扣除只作用于姿态链路:
-        T.close("F10 快照仍为未扣零偏原始值", VrController.sGyroDps[0],
-                10 * VrController.GYRO_DPS_PER_LSB, 0.01f);
+        T.ok("F10 收尾帧位型仍=删除前基准",
+                Float.floatToIntBits(st.mTiltPitch) == 0x00000000
+                        && Float.floatToIntBits(st.mTiltRoll) == 0x43340000
+                        && Float.floatToIntBits(st.mYawAbs) == 0xc2b40000);
+        // 序列B(30 帧 60° 仰姿态): 对照删除前 pitch=0xc1efff84 roll=0x43340000
+        Ffb4FrameParser.ParserState s2 = new Ffb4FrameParser.ParserState();
+        Ffb4FrameParser.Out o2 = new Ffb4FrameParser.Out();
+        long now2 = 5000;
+        for (int i = 0; i < 30; i++) {
+            parse(frame(0xC0, 0, 28276, 16325, 0, 1000, 0, 0, 0, 50, i), s2, now2, o2);
+            now2 += 10;
+        }
+        T.ok("F10 60° 仰姿态序列位型=删除前基准",
+                Float.floatToIntBits(s2.mTiltPitch) == 0xc1efff84
+                        && Float.floatToIntBits(s2.mTiltRoll) == 0x43340000);
+        // 退役诊断通道: 写点已删, 恒零(壳保留为不动 getImuSnapshot 3 参签名/测试页显示位)
+        T.ok("F10 sBiasDps 退役通道恒零",
+                VrController.sBiasDps[0] == 0f && VrController.sBiasDps[1] == 0f
+                        && VrController.sBiasDps[2] == 0f);
+        float[] g3 = new float[3], b3 = new float[3], a3 = new float[3];
+        VrController.getImuSnapshot(g3, b3, a3);
+        T.ok("F10 getImuSnapshot bias 位恒零(3 参签名保留)", b3[0] == 0f && b3[1] == 0f && b3[2] == 0f);
     }
 
     /** F11 CAL_LOG: 默认关不出串; 开时拼好标定串由调用方直发(测毕恢复) */

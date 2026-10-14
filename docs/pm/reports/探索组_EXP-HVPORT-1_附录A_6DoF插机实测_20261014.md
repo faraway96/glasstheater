@@ -121,6 +121,19 @@ interface 0/1 或 VideoStreaming 的多路格式），**不是两个独立 USB �
 4. `video2/video3` 与新增摄像头的**映射关系未确认**
 5. **未验证** `libVR6Dof` 是否接受"标准摄像头帧"（它可能期望华为特有格式/时间戳）
 
+### 1.5 拔除后（收尾核对）
+
+```bash
+$ dumpsys usb   → IsDeviceConnected: false, IsHostConnected: false   （眼镜与 kit 均已拔出）
+$ /sys/class/video4linux/video2/name   → (已移除)
+$ /sys/class/video4linux/video3/name   → (已移除)
+```
+
+**✅ 节点随拔除正确消失** —— 反向印证 §1.2.1「video2/3 确属 6DoF kit」。
+
+> 注：`dumpsys media.camera` 的 `Number of camera devices` 拔除后短暂仍显 4
+> （MediaServer 侧缓存，会自然刷新）；**以 V4L2 节点消失为准**。
+
 ---
 
 ## 4. 建议的下一步（第③层）

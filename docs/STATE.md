@@ -107,12 +107,30 @@ DES-07 定案的"零空档序"（overlay 首帧→XR_READY→壳才让位）**�
 
 ### 🟡 P1
 
-**F4 — 62fps 上限（真因已查明，非我方代码）**
-- 真因：**SurfaceFlinger 节拍源（pacesetter）= 外屏（唯一 60Hz 屏）**，CV10 与内屏都是 follower，每秒只 60 次 vsync。
-- **触发者：FoldSwitcher（`com.eiyooooo.foldswitcher`）展开时自动开双屏**，使外屏常 ON 并被选为节拍源。
-- monado pacer 干净（11.11ms）、面板真 90Hz，全被拖到 60fps。
-- 影响面：**XR 路与产品自渲染路都受此限**。
-- ⚠️ 已推翻旧结论：「面板停在 boot 模式」（DEV-XRCOMP-1 §3.2）**不成立**。
+**F4 — XR 出帧 ~62fps（**尚未定性**，见下方"测量可信度"警告）**
+
+⚠️ **本条不是已确认事实，是待验证假设。** 2026-10-14 的实测全程处于**人为扰动**状态
+（反复 `disable-display`/`enable-display` 外屏、强制 `cmd device_state`、电源循环、Doze），
+且**从未观测到反例**——两次观测的节拍源虽然不同（外屏 / 内屏），但**内屏当时也是 60Hz**，
+两次都得到 62fps。**因此"节拍源 60Hz → 62fps"这条因果链从未被验证，只观测到相关性。**
+用户已指出：手机显示状态不稳定，该批数字**不可作为事实源**。
+
+**已知（可信的观测）**：
+- monado 自身 pacer = `estimated_frame_period: 11.111111ms`（90Hz，logcat 直读，单点可信）
+- CV10 面板 `activeMode vsyncRate=90.00 Hz`（`dumpsys SurfaceFlinger`，单点可信）
+- `--timestats` 报 Monado 层 averageFPS ≈62 且 present2present 主桶落在 16ms
+
+**假设（待验证，勿引用为事实）**：
+- H1：SurfaceFlinger 节拍源（pacesetter）被非 90Hz 屏占用 → 限制 present 次数
+- H2：每帧真实成本（Vulkan comp 渲染开销）导致跟不上
+- H3：客户端自身节奏（hello_xr 的 frame loop）
+
+**验证前提（必须先满足，否则数字无效）**：设备状态受控且可复现——
+外屏电源态固定、`refresh_rate_mode` 固定、`device_state` 固定、无热插拔扰动、机温记录。
+**见 §6 与 §7 的 `DEV-PERF-1`。**
+
+**旧结论状态**：「面板停在 boot 模式」（DEV-XRCOMP-1 §3.2）已被实测证伪（面板确在 mode 37），
+此项**可以确定排除**。
 
 **F5 — 手柄「连不上」**
 症状：`VrCtrl: 手柄未启用` / VrController 零日志（scan 未启动）/ `ctrltype=t1 src=0 bleConn=false`。
@@ -130,27 +148,92 @@ DEV-HANDLE-1 回归嫌疑未排除。**需手柄在场才能查。**
 
 ---
 
-## 6. ⭐ 镜下验收前置自检（2026-10-14 起强制）
+## 6. ⭐ 镜下测量纪律（2026-10-14 起强制）
 
-**验 XR 帧率/流畅度前，先跑这三条。三项齐了再谈性能问题：**
+### 6.1 测量与结论必须分离
+
+**教训（2026-10-14）**：本轮 62fps 的测量全程处于**人为扰动**状态——反复 `disable-display`/`enable-display`
+外屏、强制 `cmd device_state`、电源循环、Doze。**在这种条件下取的数不可作为事实。**
+用户判定："手机状态不稳定，不要写入事实源。"——**该判定正确，本节即为纠正。**
+
+**纪律**：
+1. **任何性能数字必须附带"测量条件"**，至少含：外屏电源态、`refresh_rate_mode`、`device_state`、
+   机温、pacesetter、内屏/CV10 activeMode。**条件缺失的数字，一律视为无效。**
+2. **不得在扰动中取数**。测前先把设备置于受控且**可复现**的状态；测中不改变该状态。
+3. **区分"观测"与"因果"**。只改变一个变量、且**验证该变量真的变了**，才可声称因果。
+4. **必须追求反例**：若一个假说无法被设计出"能证伪它"的实验，则该假说不可采信。
+   （本轮失误：两次观测的 pacesetter 虽不同，但**内屏当时也是 60Hz**，
+   从未制造出"节拍源 ≥90Hz"的条件 → 因果链从未被验证，只观测到相关性。）
+
+### 6.2 单点可信的观测（不依赖受控条件）
+
+以下两条是**单点直读**，与设备扰动无关，可采信：
 
 ```bash
-dumpsys SurfaceFlinger | grep -A3 "Pacesetter Display"   # ① 节拍源 renderRate ≥90Hz？
-cmd display get-active-mode 0                            # ② 内屏 mode ≥90Hz？
-logcat -d | grep "estimated_frame_period"                # ③ monado pacer = 11.11ms？
+logcat -d | grep "estimated_frame_period"     # monado 自身 pacer 周期（无需受控条件）
+cmd display get-active-mode <id>              # 面板当前 mode（瞬时真值）
 ```
 
-**背景**：62fps 悬案耗了两轮实测，根因在**设备系统层**（折叠模块 + SF 节拍源选择），
-与我方代码无关。此自检把这一课固化为流程。
+### 6.3 三项自检（测性能前先做，但**只作条件记录，不作结论**）
 
-**另有两条设备侧注意**：
-- FoldSwitcher 展开时自动开双屏 → 外屏（60Hz）常 ON → **节拍源被占**。要 90fps 需让外屏关。
-- Samsung `refresh_rate_mode`（标准=1/高=2）会全局压内屏刷新率；`ContentDetection` 判"无高刷需求"时即使设为高也不升频。
-- 写 `settings put secure` **无需 root**（shell uid 2000 有 `WRITE_SECURE_SETTINGS`）；DSH 通道会拦 `settings put` 字面 → **包进脚本文件执行即通**。
+```bash
+dumpsys SurfaceFlinger | grep -A3 "Pacesetter Display"   # pacesetter 是谁、renderRate 多少
+cmd display get-active-mode 0                            # 内屏 mode
+cmd display get-active-mode 22                           # CV10 mode（⚠️ displayId 会漂移，先枚举）
+```
+
+**注意**：这三项只回答"当时环境是什么"，**不回答"所以帧率被谁限制"**。
+
+### 6.4 设备侧已知干扰源（测前须排除或固定）
+
+| 干扰源 | 影响 |
+|---|---|
+| **FoldSwitcher**（`com.eiyooooo.foldswitcher`） | 展开时自动开双屏 → 外屏（唯一 60Hz 屏）常 ON |
+| Samsung `refresh_rate_mode` | 1=标准(60Hz) / 2=高；`ContentDetection` 会在"无高刷需求"时压回 60 |
+| `device_state` 强制切换 | 改变 SF 的 pacesetter 选择 |
+| USB/显示热插拔广播 | 会**自动拉起壳**并重建 Presentation（见 F2） |
+| Doze / 电源循环 | 屏态抖动，帧率不可比 |
+| 机温 | comp 渲染耗时漂移 |
+
+### 6.5 写系统设置的正确姿势
+
+写 `settings put secure` **无需 root**（shell uid 2000 有 `WRITE_SECURE_SETTINGS`）。
+DSH 特权通道会拦 `settings put` **字面**（字符串级检查）→ **包进脚本文件执行即通**。
+参考脚本：`tools/xr5_set_hfr.sh` / `tools/xr5_restore.sh`（**用后必须还原原值**）。
 
 ---
 
-## 7. 架构定案（不要再重复讨论）
+## 7. 架构级发现：显示知识有两个来源且不一致 🔴
+
+**2026-10-14 查证（源码级）**：monado 上游 Android 代码里，**三处显示查询全部问的是「默认屏」**
+（`wm.getDefaultDisplay()` = Display 0 = 手机主屏），**不是 CV10**：
+
+```java
+// src/xrt/auxiliary/android/src/main/java/.../MonadoView.java
+:140  getRealMetrics(getDefaultDisplay())    → 面板宽/高/dpi 上报
+:156  getRefreshRate(getDefaultDisplay())    → xrGetDisplayRefreshRate 上报给客户端
+:211  getSupportedModes(getDefaultDisplay()) → 支持的刷新率列表上报
+```
+
+**上游这样写是合理的**（它本是"手机屏预览模式"）。但我们的 CV10 patch 只改了**渲染目标**：
+
+| 面 | 问的是谁 | 状态 |
+|---|---|---|
+| 渲染目标（`_create_android_window` 挂 CV10） | CV10 | ✅ 已改 |
+| 窗口模式偏好（p3e `findPreferredDisplayModeId`，用 `dm.getDisplay(displayId)`） | CV10 | ✅ 已改 |
+| **面板尺寸/dpi 上报** | **手机主屏** | ❌ 仍默认屏 |
+| **刷新率上报给 XR 客户端** | **手机主屏** | ❌ 仍默认屏 |
+
+**后果**：`xrGetDisplayRefreshRate` 会把**手机屏**的刷新率告诉 XR 客户端
+（`refresh_rate_mode=1` 时=60Hz），而不是眼镜的 90Hz。这是**显示知识被分散在多个来源**的典型症状：
+同一份"显示器是什么"的事实，渲染路问 CV10，上报路问手机屏。
+
+**这修正了 PM 先前对抽象提案的判断**：`Cv10Profile` 的真正价值不是"两条路重复实现"，
+而是 **"同一份显示知识存在多个不一致来源"**。收敛点应含**上报路径**，不只渲染路径。
+
+---
+
+## 8. 架构定案（不要再重复讨论）
 
 | 议题 | 定案 | 日期 |
 |---|---|---|
@@ -165,17 +248,23 @@ logcat -d | grep "estimated_frame_period"                # ③ monado pacer = 11
 
 ---
 
-## 8. 当前计划（详见看板 §4 计划总表）
+## 9. 当前计划（详见看板 §4 计划总表）
 
-**A 档（现在做）**：A1 `DEV-XRSTAB-1`（修 F1/F2/F3，P0）· A2 `DEV-LAT-1`（LatencyBudget 延迟建模）· A3 `DEV-PRED-1`（DES-PRED 实装 ~55行）· A4 `DEV-FPS-1`（统计口径，任务书已就绪）
+**A 档（现在做）**：
+- A1 `DEV-XRSTAB-1` — 修 F1/F2/F3（P0，第三方 OpenXR 应用不可达）
+- A2 `DEV-LAT-1` — LatencyBudget 延迟建模
+- A3 `DEV-PRED-1` — DES-PRED 实装（~55 行）
+- A4 `DEV-PERF-1`（新立）— **XR 帧率归因受控实验**（用户裁定"帧率数字不可信"后的正解）
+- A5 `DEV-FPS-1` — 统计口径批次②（任务书已就绪，降为 A4 的观测基建）
 
-**B 档（前置满足后）**：B1 旋转符号定案（需先接旋钮写入通路）· B2 手柄排查（需柄在场）· B3 `Cv10Profile` 壳侧单点 · B4 `GlassService` 分批拆 · B5 DES-09 施工
+**B 档（前置满足后）**：B1 旋转符号定案（需先接旋钮写入通路）· B2 手柄排查（需柄在场）·
+B3 `Cv10Profile` 壳侧单点（**范围应含"上报路径"**，见 §7）· B4 `GlassService` 分批拆 · B5 DES-09 施工
 
 **C/D 档**：见看板 §4
 
 ---
 
-## 9. 关键约束（红线）
+## 10. 关键约束（红线）
 
 1. **单写者**：看板/日志只有 PM 写；其他组只写自己的报告。
 2. **开发组串行**：同时只有 1 个 dev agent（防构建互踩）；只读组（设计/验证/探索）可并行。
@@ -187,11 +276,11 @@ logcat -d | grep "estimated_frame_period"                # ③ monado pacer = 11
 
 ---
 
-## 10. 证据链索引（要看细节去这些文件）
+## 11. 证据链索引（要看细节去这些文件）
 
 | 主题 | 文件 |
 |---|---|
-| 62fps 真根因（pacesetter） | `docs/pm/reports/验证组_XR-VERIFY5_62fps真根因pacesetter_20261014.md` |
+| 62fps 归因调查（假设未证；含测量方法论教训） | `docs/pm/reports/验证组_XR-VERIFY5_62fps归因调查_假设未证_20261014.md` |
 | 双包/显示移交/桥设计 | `docs/pm/design/DES-07_OpenXR集成设计.md` |
 | XR 环境豁免入口设计 | `docs/pm/design/DES-09_XR环境自愈入口设计.md` |
 | 预测对齐设计 | `docs/pm/reports/设计组_DES-PRED_20261013.md` |

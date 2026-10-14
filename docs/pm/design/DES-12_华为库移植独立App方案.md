@@ -78,12 +78,26 @@ hvrController*  × 28                    ← 手柄全套
 ```
 ⇒ **可用它的渲染能力，不改 OpenXR 路线**。
 
-### 1.5 ⚠️ 唯一硬缺口：6DoF 双目取帧（**未验证**）
+### 1.5 ✅ 6DoF 双目取帧：**已实测成立**（2026-10-14 插机）
 
-- 探索组发现：双目帧经华为 Binder 服务 `android.hardware.hivrar`（AIDL 在 `hvrframework.dex`）
-- PM 实测：**本机 `service list` 无该服务**
-- **但用户指出「6dof 可以从 usb 发现」** → **若成立，可绕开（自己取帧喂 SLAM）**
-- **状态：未实测**（6DoF kit 当前未插入）。**本方案据此设计"可降级"路线。**
+**原疑虑**：探索组发现双目帧经华为 Binder 服务 `android.hardware.hivrar`，
+而 PM 实测本机**无该服务** ⇒ 曾判"输入层断链"。
+
+**实测结论（`EXP-HVPORT-1 附录A`）**：**该疑虑的前提被推翻** ——
+6DoF kit 是**标准 UVC 摄像头 + HID 复合设备**，**Android 系统已自动识别为标准摄像头**：
+
+```
+USB: 0x12D1:0x3A09 "6DoF Gaming Kit Par-CG012" (Omnivision)
+接口: class=14 subclass=1 (UVC VideoControl)
+      class=14 subclass=2 (UVC VideoStreaming) ← 端点 type=2(BULK) 非 isochronous ✅
+      class=3  (HID)
+摄像头: Number of camera devices: 3 → 4          ← ★ 系统已注册
+video节点: video2/video3 = "6DoF Gaming Kit Par-CG012: 6DoF"
+         两者 index=0 ⇒ 同一 UVC 设备的双路（双目）
+```
+
+⇒ **可自己取帧（Camera2/UVC），不必经华为 Binder 服务。第③层取帧前提成立。**
+**真正的硬骨头仍在下游**：`libVR6Dof::GetVR6DofInterface` 的接口对象布局。
 
 ---
 
@@ -224,15 +238,15 @@ Usb6DofSource.capability = {
 
 | 阶段 | 内容 | 风险 | 前置 |
 |---|---|---|---|
-| **P0** | **USB 实测**：6DoF kit 插入 → 枚举/端点/UVC 能力 | 低 | **需用户插设备** |
+| **P0** | ~~USB 实测~~ | ~~低~~ | ✅ **已完成**（`EXP-HVPORT-1 附录A`：UVC+HID，系统识别为摄像头，双目双节点） |
 | **P1** | 新 app 骨架 + 4 库打包 + `System.load` 按序 + JNI 桥 | 中 | 无 |
 | **P2** | **`IMUData`/`VrPosture` 结构体逆向**（第①层核心） | **高** | P1 |
 | **P3** | 眼镜 IMU → `putImuData` 适配 → 拿到 3DoF 位姿 | 中 | P2 |
 | **P4** | 渲染：`hvrInit` + 交换链 → CV10 出画面 | 高 | P0 |
 | **P5** | **21 个畸变参数标定** | 高 | P4 |
-| **P6** | 6DoF：USB 取帧 → `GetVR6DofInterface` → SLAM | **未验证** | P0 |
+| **P6** | 6DoF：USB 取帧 → `GetVR6DofInterface` → SLAM | 高 | ✅P0 已过（取帧成立）；**卡点=接口对象布局** |
 
-**建议**：**P0 → P1 → P2 → P3** 先走通"位姿"这条最干净的路。
+**建议**：~~P0~~（✅已完成）→ **P1 → P2 → P3** 先走通"位姿"这条最干净的路。
 **P4/P5（渲染）与 P6（6DoF）分别独立评估**——渲染的价值是"色差"，6DoF 的价值是"空间定位"。
 
 ---
@@ -241,7 +255,7 @@ Usb6DofSource.capability = {
 
 | # | 风险 | 级别 | 状态 |
 |---|---|---|---|
-| R1 | **"6DoF 可从 USB 发现"未实测** | **决定性** | 待用户插设备 |
+| R1 | ~~"6DoF 可从 USB 发现"未实测~~ | ~~决定性~~ | ✅ **已排除**（附录A 实测：标准 UVC，系统注册为摄像头） |
 | R2 | `IMUData`/`VrPosture` 结构体布局未知 | 高 | 待逆向 |
 | R3 | **21 个畸变参数需为 CV10 重标** | 高 | 未开始 |
 | R4 | `hvrInit` 是否强依赖 `libHVRSDKServerApp`/系统属性 | 高 | 未验证 |

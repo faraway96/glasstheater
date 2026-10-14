@@ -257,8 +257,18 @@ DSH 特权通道会拦 `settings put` **字面**（字符串级检查）→ **�
 - A4 `DEV-PERF-1`（新立）— **XR 帧率归因受控实验**（用户裁定"帧率数字不可信"后的正解）
 - A5 `DEV-FPS-1` — 统计口径批次②（任务书已就绪，降为 A4 的观测基建）
 
+> **⚡A1 的正解形态已于 2026-10-14 查明（见 `docs/pm/design/DES-11` §4）**：
+> Khronos 标准 `IMonado.passAppSurface(Surface)` 通路**今天就是活的**
+> （壳侧 `XrServiceBinder.java:27` 已 bind `MonadoService`），
+> 是 **p3d patch 主动 ignore 了它**才改为抢屏。
+> ⇒ 反转该通路为**首选**即可一次性消除 F1/F2/F3，**不新增任何机制**。
+> **A1 应按此形态下达，而非三个独立补丁。**
+
 **B 档（前置满足后）**：B1 旋转符号定案（需先接旋钮写入通路）· B2 手柄排查（需柄在场）·
-B3 `Cv10Profile` 壳侧单点（**范围应含"上报路径"**，见 §7）· B4 `GlassService` 分批拆 · B5 DES-09 施工
+B3 `Cv10Profile` 壳侧单点（**范围应含"上报路径"**，见 §7）· B4 `GlassService` 分批拆 · B5 DES-09 施工 ·
+**B7 `DES-11` 统一架构主稿**（✅ 已交付 `docs/pm/design/DES-11_统一架构_设备总线与显示总线.md`，
+**合并取代 DES-10 + 显示总线构想 + DES-05 互斥模型**；含 9 契约 + 6 硬约束 + 问题定界表 + 11 阶段落地；
+5 项待决策）
 
 **C/D 档**：见看板 §4
 
@@ -281,6 +291,8 @@ B3 `Cv10Profile` 壳侧单点（**范围应含"上报路径"**，见 §7）· B4
 | 主题 | 文件 |
 |---|---|
 | 62fps 归因调查（假设未证；含测量方法论教训） | `docs/pm/reports/验证组_XR-VERIFY5_62fps归因调查_假设未证_20261014.md` |
+| **统一架构主稿（设备总线+显示总线）** | `docs/pm/design/DES-11_统一架构_设备总线与显示总线.md` |
+| 控制源与融合（已被 DES-11 吸收） | `docs/pm/design/DES-10_控制源与融合架构.md` |
 | 双包/显示移交/桥设计 | `docs/pm/design/DES-07_OpenXR集成设计.md` |
 | XR 环境豁免入口设计 | `docs/pm/design/DES-09_XR环境自愈入口设计.md` |
 | 预测对齐设计 | `docs/pm/reports/设计组_DES-PRED_20261013.md` |

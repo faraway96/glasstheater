@@ -49,6 +49,7 @@ for T in com.vrglass.glasstheater.AttitudeSolverTest \
          com.vrglass.glasstheater.XrEnvParseTest \
          com.vrglass.glasstheater.MediaFiltersTest \
          com.vrglass.glasstheater.distort.Cv10DistortionTest \
+         com.vrglass.glasstheater.distort.Cv10GridUvTest \
          com.vrglass.glasstheater.distort.Cv10PipelineTest; do
     if java -cp "$WORK/classes:$SDK" "$T"; then :; else FAIL=1; fi
 done

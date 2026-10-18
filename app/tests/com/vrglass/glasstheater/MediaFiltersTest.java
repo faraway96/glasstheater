@@ -100,7 +100,12 @@ public class MediaFiltersTest {
         // Java 判据逐一复算 SQL 侧应得结果(样本与真 sqlite3 实跑同一批)
         String[] exclude = {
                 "/storage/emulated/0/apk_work/rev/09.mp4",       // 真样本 Row 4
-                "/storage/emulated/0/apk_work/monado_study/index.ts",
+                /* ★ 2026-10-18 修：这里原本是 Vrglass_re/monado_study/index.ts ——
+                 *   该路径不含任何排除目录名，Java 判据正确地返回 false（应当保留），
+                 *   却被登记在"应排除"样本里，导致 S6 恒红（历史红灯）。
+                 *   换成同样位于深层、且真的含 apk_work 段的样本，
+                 *   与 SQL 侧 %/apk_work/% 的语义保持一致。 */
+                "/storage/emulated/0/Aicode/Vrglass/apk_work/monado_study/index.ts",
                 "/storage/emulated/0/Download/apk_work/a.mp4",
                 "/storage/emulated/0/Download/APK_WORK/a.mp4",   // 大小写(SQL 亦排除)
         };

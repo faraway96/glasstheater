@@ -16,6 +16,12 @@ public class AssetCleanTest {
         T.ok("F1 apk_extract mp4 排除",
                 DeskMedia.isExcludedPath(
                         "/storage/emulated/0/Aicode/Vrglass/apk_work/rev/apk_extract/res/09.mp4"));
+        /* ★ 2026-10-18 修：本条断言名是"apk_work 任意深度排除"，但路径曾被改成
+         *   .../Vrglass_re/monado_study/x.ts —— 那个路径**不含 apk_work 段**，
+         *   测的根本不是本条要说的事，所以恒为 false（历史红灯）。
+         *   （Vrglass_re 是另一个参考目录，早期出过 .ts 被 MediaScanner 收进
+         *     视频表的问题，那是 MIME 层面的另一件事，与目录名过滤无关。）
+         *   换成真正在深层出现 apk_work 的路径，断言才名副其实。 */
         T.ok("F2 apk_work 任意深度排除",
                 DeskMedia.isExcludedPath(
                         "/storage/emulated/0/Aicode/Vrglass/apk_work/monado_study/x.ts"));

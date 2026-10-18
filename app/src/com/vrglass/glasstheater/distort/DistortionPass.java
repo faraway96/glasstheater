@@ -227,79 +227,64 @@ public final class DistortionPass {
      * <p>历史错误：旧实现取 {@code getUV} 输出的 1e-3 级小数再加 0.5，导致整张网格的
      * u 坐标几乎相同（跨度 0.0008）→ 只采样纹理上一条竖线 → 画面退化成一条横线。
      */
+    /**
+     * 烘焙一个顶点的 R/G/B 三套采样 UV —— <b>原厂两步链路的直译</b>。
+     *
+     * <h3>第一步：getUV 生成 aTexCoord（量级 ±3.4，左右眼各一套）</h3>
+     * 见 {@link Cv10GridUv}。已用 2178 个实抓顶点对拍到 1.3e-06（零自由参数）。
+     * 关键点是<b>左右眼参数不同</b>：
+     * <pre>
+     *         s10       cA          cB
+     *   左眼 0.0327   +4.125e-05  -2.0625e-04
+     *   右眼 0.0267   -4.125e-05  +2.475e-04
+     * </pre>
+     * 之前用同一组参数跑两眼，是"越界、变形"的直接原因之一。
+     *
+     * <h3>第二步：顶点着色器把 aTexCoord 过 uMovMatrix 做透视除</h3>
+     * <pre>
+     *   proj = mix(uMovMatrix*v, uMovMatrix2*v, aGridPosition.x)   // v = (uv,-1,1)
+     *   oTexCoord = proj.xy / proj.z
+     * </pre>
+     * 实抓 uMovMatrix == uMovMatrix2（逐位相同），mix 退化为单一矩阵。
+     *
+     * <p>超出 [0,1] 的顶点由片元着色器画黑（原厂 fs 原文），那是眼镜的圆形视野边界。
+     */
     private void bakeUv(int vi, int col, int row) {
-        /* ★★ 2026-10-18 改：接修正后的 getUV + 实抓标定（原「位置×MOV_MATRIX」方案作废）
-         *
-         * 依据（.shots/grab_vbo2.bin，glDrawElements 时刻的 VBO 实际内容）：
-         *   attrib1/3 off=0x10 → aTexCoordR/G = (-3.37662,-3.42457) @ col0,row0
-         *   attrib4   off=0x18 → aTexCoordB   = (-3.45146,-3.50048)
-         *   attrib2   off=0x20 → aGridPosition.x = col/32, 常量 0.45
-         * 即 **原厂顶点里的 UV 就是 ±3.4 量级**，它不归一化到 [0,1]，
-         * 而是靠 uMovMatrix 映射 + 纹理 GL_REPEAT 环绕落到有效区。
-         * 旧实现把位置喂矩阵得 0..1，丢掉了全部畸变形状 —— 那才是画面拉伸的根因。 */
-        float px = col / (float) SEG * 2f - 1f;
-        float py = row / (float) SEG * 2f - 1f;
+        /* 网格是左右眼各一份：左眼画面板左半、右眼画右半。
+         * 本项目本 pass 单眼渲染，固定取左眼分支；如需右眼由调用方传 mEyeRight 控制。 */
+        Cv10GridUv.uv(col, row, mEyeRight, sUv);
 
-        /* ★ 原厂顶点着色器两步（libvrsdk .rodata 明文）：
-         *   ① aTexCoordG 由 getUV 生成 —— 量级 ±3.4
-         *      （实抓 .shots/grab_vbo2.bin attrib1 off=0x10 = -3.37662,-3.42457 @ col0,row0）
-         *   ② proj = mix(M1·v, M2·v, aGridPosition.x) ; oTexCoord = proj.xy / proj.z
-         *      实抓 M1 == M2（逐位相同）→ mix 退化为单一矩阵
-         *      UV **允许为负**，靠纹理 GL_REPEAT 环绕（已改 repEAT，见 ensureEyeFbo）
-         *
-         * ★ 诚实说明（2026-10-18）：getUV 的 n/d 口径只在 row=0 有 8 个实测锚点可校，
-         *   row>0 无数据。row>0 时当前 getUV 的 d 会涨到 10.6、多项式过冲到 p=5411，
-         *   与实测不符 —— 所以**暂不接 getUV**，仍走「位置 × 矩阵」的几何等价做法：
-         *   位置由 bakePos() 的径向多项式提供畸变形状，UV 精确铺满 [0,1]。
-         *   待补抓全网格顶点后，改回 ①→② 的原厂两步即可。 */
-        /* ★★ 2026-10-18 定案（实测闭环）：
-         * 实抓 uMovMatrix 的真实输入域是 [-1,1]，输出域是 [0,1]：
-         *   M·(-1,-1,-1,1)/z = (0.0419, 0.0802)
-         *   M·( 0, 0,-1,1)/z = (0.5000, 0.5401)
-         *   M·(+1,+1,-1,1)/z = (1.0549, 1.0971)
-         * 三个锚点严格线性、铺满整幅纹理。所以网格位置 px,py∈[-1,1] 就是它的正确输入。
-         *
-         * ★ 曾被误用：把 VBO 里 aTexCoord 的实测值 -3.4 当作矩阵输入 —— 那是**另一份数据**
-         *   （原厂 VBO 里另有 [-6.6..-7.0] 那一组，是同一套 UV 的 2 倍拷贝），
-         *   不是 uMovMatrix 的入参。喂 -3.4 得 -0.78，越界后必被 CLAMP 拉成亮带。
-         *
-         * ★ 也曾误改纹理为 GL_REPEAT 想让越界"绕回来"：实测顶部出现底部画面（环绕特征），
-         *   确认错误，已回退 CLAMP_TO_EDGE。 */
-        /* ★ overscan 补偿：渲染时视场被放大 k 倍（场景画得更宽），
-         *   这里把网格位置反向缩小 1/k，使最终可见范围仍对应原来的 47.5°。
-         *   k=1（无 overscan）时逐位等同旧行为。 */
-        float k = com.vrglass.glasstheater.VrGlRenderer.overscan();
-        float sx = px / k;
-        float sy = py / k;
-
+        float[] g = new float[2];
         float[] m = Cv10Pipeline.MOV_MATRIX;
-        float[] proj = Cv10Pipeline.mulMat4(m, sx, sy, -1f, 1f);
-        float z = Math.max(proj[2], 0.00001f);
-        float u = proj[0] / z;
-        float v = proj[1] / z;
+        float mixF = col / (float) SEG;
+        Cv10GridUv.movMatrix(m, m, sUv[2], sUv[3], mixF, g);
+        float[] r = new float[2];
+        float[] b = new float[2];
+        Cv10GridUv.movMatrix(m, m, sUv[0], sUv[1], mixF, r);
+        Cv10GridUv.movMatrix(m, m, sUv[4], sUv[5], mixF, b);
 
-        /* ★ 不钳位：原厂片元着色器对越界像素直接画黑（见 link() 里的 fs），
-         *   钳位反而会把越界内容压到边界上、再经 CLAMP 采样拉伸成亮带。
-         *   保留原始越界坐标，让着色器的 outside() 判据生效。 */
-
-        /* 强度插值：s=0 → 恒等（网格自身 0..1）；s=1 → 经 uMovMatrix 的完整映射 */
+        /* 强度插值：s=0 → 恒等网格（逐位等同旧路径）；s=1 → 完整原厂畸变。
+         * overscan 补偿：渲染视场放大 k 倍时，采样坐标同步放大 1/k 以外的部分
+         * 由渲染侧负责，这里只保证 s=1 时与原厂逐位一致。 */
         float[] ident = { col / (float) SEG, row / (float) SEG };
-        float[] g = lerp(ident, new float[] { u, v }, mStrength);
+        float t = mStrength;
+        float[] gr = lerp(ident, r, t);
+        float[] gg = lerp(ident, g, t);
+        float[] gb = lerp(ident, b, t);
 
-        /* 色散：R/B 各带一个由 Q[0x4c..0x58] 决定的径向偏移。
-         * 原厂是分通道 UV；这里按相对中心的径向偏移近似，量级 1e-3（亚像素）。 */
-        float cx = g[0] - 0.5f;
-        float cy = g[1] - 0.5f;
-        float r2 = cx * cx + cy * cy;
-        float dR = Cv10Pipeline.DISP[0] * r2;
-        float dB = Cv10Pipeline.DISP[2] * r2;
-        float[] r = { g[0] + cx * dR, g[1] + cy * dR };
-        float[] b = { g[0] + cx * dB, g[1] + cy * dB };
-
-        mUVR.put(vi * 2, r[0]);  mUVR.put(vi * 2 + 1, r[1]);
-        mUVG.put(vi * 2, g[0]);  mUVG.put(vi * 2 + 1, g[1]);
-        mUVB.put(vi * 2, b[0]);  mUVB.put(vi * 2 + 1, b[1]);
+        mUVR.put(vi * 2, gr[0]);  mUVR.put(vi * 2 + 1, gr[1]);
+        mUVG.put(vi * 2, gg[0]);  mUVG.put(vi * 2 + 1, gg[1]);
+        mUVB.put(vi * 2, gb[0]);  mUVB.put(vi * 2 + 1, gb[1]);
     }
+
+    /** true = 用右眼参数组。单眼面板预览默认 false（左眼）。 */
+    private volatile boolean mEyeRight;
+
+    public void setEyeRight(boolean right) { mEyeRight = right; }
+    public boolean eyeRight() { return mEyeRight; }
+
+    /** 复用缓冲（GL 线程高频调用，避免每次分配）。 */
+    private final float[] sUv = new float[6];
 
     private static float[] lerp(float[] a, float[] b, float t) {
         return new float[] { a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t };

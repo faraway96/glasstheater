@@ -74,6 +74,8 @@ extern int unlink(const char *path);
 #define GOT_GLBUFFERDATA       0x0011cf74u
 #define GOT_GLBUFFERSUBDATA    0x0011d2c8u
 #define GOT_GLVERTEXATTRIBP    0x0011ce3cu
+#define GOT_GLVIEWPORT         0x0011d01cu
+#define GOT_GLTEXIMAGE2D       0x0011ccd0u
 #define GOT_HELMET             0x0011d118u
 #define GOT_SETDIST            0x0011cf50u
 #define GOT_GLASSPARAMS        0x0011cf44u
@@ -719,6 +721,7 @@ static void my_u1fv(int loc, int count, const float *v) {
  *   就等于拿到了「原厂真实使用的 UV」——不必再靠公式反推。 */
 static void (*g_real_bufdata)(int target, int size, const void *data, int usage);
 static volatile int g_buf_calls = 0;
+static volatile int g_buf_total = 0;
 static volatile int g_buf_dumped = 0;
 /* 每条记录只能放 11 个 float（56B 载荷 - 12B 头 = 44B）。
  * 顶点 stride=64B=16 float，所以拆成 2 条：
@@ -756,8 +759,11 @@ static void my_bufdata(int target, int size, const void *data, int usage) {
         }
         /* ★ 全网格导出（type=14）：33×33=1089 顶点，每顶点一条记录。
          *   vtxCount = total / 16；col/row 由 vtx 反推（row-major，33 列）。 */
+        /* 2026-10-18 修：原以为缓冲区是 1089 顶点，实测 size=139392/64=2178
+         *   = 2 x 33 x 33 —— 左右眼各一份网格被放在同一个 VBO 里。
+         *   旧代码在这里截到 1089，等于只看了一半（左眼）。去掉截断。 */
         int vtxCount = total / BUF_VERT_FLOATS;
-        if (vtxCount > 1089) vtxCount = 1089;      /* 33*33 上限 */
+        g_buf_total = vtxCount;
         for (int vtx = 0; vtx < vtxCount; vtx++) {
             const float *b = fv + vtx * BUF_VERT_FLOATS;
             unsigned char pay[56];
@@ -783,6 +789,42 @@ static void my_bufdata(int target, int size, const void *data, int usage) {
     if (g_real_bufdata) {
         g_real_bufdata(target, size, data, usage);
     }
+}
+
+/* ---- 10. 视口：UV 要铺到多大的靶子 ----
+ * 畸变 pass 的 UV 是否"铺满"，取决于它画进多大的视口。
+ * 把每次 glViewport 记下来（type=15），就能知道原厂每眼的实际像素尺寸。 */
+static void (*g_real_viewport)(int x, int y, int w, int h);
+
+static void my_viewport(int x, int y, int w, int h) {
+    unsigned char pay[56];
+    int i;
+    for (i = 0; i < 56; i++) pay[i] = 0;
+    copyu(pay + 0, (unsigned) x);
+    copyu(pay + 4, (unsigned) y);
+    copyu(pay + 8, (unsigned) w);
+    copyu(pay + 12, (unsigned) h);
+    put_rec(15, pay);
+    if (g_real_viewport) g_real_viewport(x, y, w, h);
+}
+
+/* ---- 11. 纹理分配：眼睛缓冲到底多大（决定 UV 的靶子尺寸） ---- */
+static void (*g_real_teximage)(unsigned target, int level, int ifmt,
+                               int w, int h, int border, unsigned fmt,
+                               unsigned type, const void *pixels);
+
+static void my_teximage(unsigned target, int level, int ifmt, int w, int h,
+                        int border, unsigned fmt, unsigned type, const void *pixels) {
+    unsigned char pay[56];
+    int i;
+    for (i = 0; i < 56; i++) pay[i] = 0;
+    copyu(pay + 0, (unsigned) target);
+    copyu(pay + 4, (unsigned) level);
+    copyu(pay + 8, (unsigned) w);
+    copyu(pay + 12, (unsigned) h);
+    copyu(pay + 16, (unsigned) ifmt);
+    put_rec(16, pay);
+    if (g_real_teximage) g_real_teximage(target, level, ifmt, w, h, border, fmt, type, pixels);
 }
 
 static void (*g_real_vap)(unsigned index, int size, unsigned type,
@@ -928,6 +970,20 @@ static int phdr_cb(struct dl_phdr_info *info, unsigned long size, void *data) {
     if (s) {
         g_real_vap = (void (*)(unsigned, int, unsigned, unsigned char, int, const void *)) *s;
         *s = (void *) my_vap;
+        g_found++;
+    }
+    /* 视口: 畸变 pass 的 UV 要铺到多大的靶子 */
+    s = slot_at(base, GOT_GLVIEWPORT);
+    if (s) {
+        g_real_viewport = (void (*)(int, int, int, int)) *s;
+        *s = (void *) my_viewport;
+        g_found++;
+    }
+    /* 纹理分配: 眼睛缓冲尺寸 */
+    s = slot_at(base, GOT_GLTEXIMAGE2D);
+    if (s) {
+        g_real_teximage = (void (*)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *)) *s;
+        *s = (void *) my_teximage;
         g_found++;
     }
     return 1;

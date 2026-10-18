@@ -22,6 +22,7 @@ public class ConvergenceTest {
         lensWarpIsGone();
         atwIsGone();
         testCardIsGone();
+        noCrossDeviceQuatMixing();
         cv10ConstantsIntact();
         eyeAsymmetryPreserved();
         polyScaleSelfConsistent();
@@ -68,13 +69,43 @@ public class ConvergenceTest {
         T.ok("C1c SbsTestView 已删除", !classExists("com.vrglass.glasstheater.SbsTestView"));
     }
 
+    /* ---------------- C7 手机源不再混用两套坐标系 ---------------- */
+
+    private static void noCrossDeviceQuatMixing() {
+        /* "模拟·指针"(T4/SRC=2)是**纯手机测试**功能：不戴眼镜、拿手机当指针。
+         * 旧 GlassService.mGazeSink 做的是：w = conj(眼镜头Q) · R(手机qDelta)·(0,0,-1)
+         * —— 两个不同刚体、两套不同轴向的四元数直接相乘，数学上不成立。
+         * 实测症状：低头30° 时指针被顶到 pitch=+25.7°。
+         *
+         * 修复=直接使用 PhoneGazeSource 给的 yaw/pitch（它已是 qDelta 的回正系前向欧拉），
+         * 与 ControllerTestActivity「模拟·指针」测试页完全同源。
+         *
+         * 断言：conjRotate 这个"头系变换"原语必须已不存在 —— 它存在的唯一用途
+         * 就是那次错误的跨设备混用。 */
+        T.ok("C7 PointerProjector.conjRotate 已删除", !hasMethod(
+                "com.vrglass.glasstheater.PointerProjector", "conjRotate",
+                float[].class, float[].class));
+        /* fwdOfQuat / eulerOfDir 仍在用（手柄 tiltToQuat 的往返验证），不能误删 */
+        T.ok("C7 fwdOfQuat 仍在", hasMethod(
+                "com.vrglass.glasstheater.PointerProjector", "fwdOfQuat",
+                float[].class, float[].class));
+        T.ok("C7 eulerOfDir 仍在", hasMethod(
+                "com.vrglass.glasstheater.PointerProjector", "eulerOfDir",
+                float[].class, float[].class));
+        /* 传感器顺序重排也必须还在（上一轮修的另一个 bug） */
+        T.ok("C7 sensorQuatToXYZW 仍在", hasMethod(
+                "com.vrglass.glasstheater.PhoneGazeSource", "sensorQuatToXYZW",
+                float[].class, float[].class));
+    }
+
     private static boolean classExists(String n) {
         try { Class.forName(n); return true; } catch (Throwable t) { return false; }
     }
 
+    /** 方法是否存在（含包私有 —— 用 getDeclaredMethod，getMethod 只找 public）。 */
     private static boolean hasMethod(String cls, String name, Class<?>... params) {
         try {
-            Class.forName(cls).getMethod(name, params);
+            Class.forName(cls).getDeclaredMethod(name, params);
             return true;
         } catch (NoSuchMethodException e) {
             return false;

@@ -104,19 +104,6 @@ public final class PointerProjector {
         out3[2] = -(1f - 2f * (x * x + y * y));
     }
 
-    /** 头系变换: v3 ← R(conj(q))·v3(原地改写)。q = 头系→世界系旋转({x,y,z,w});
-     *  conj 取逆 ⟹ R(q)ᵀ·v = 世界方向在头框架的坐标。展开式结构与 desk.Ray.qRotVec 同源。 */
-    public static void conjRotate(float[] q, float[] v3) {
-        float x = -q[0], y = -q[1], z = -q[2], w = q[3];   // conj(q)
-        float vx = v3[0], vy = v3[1], vz = v3[2];
-        float tx = 2f * (y * vz - z * vy);
-        float ty = 2f * (z * vx - x * vz);
-        float tz = 2f * (x * vy - y * vx);
-        v3[0] = vx + w * tx + (y * tz - z * ty);
-        v3[1] = vy + w * ty + (z * tx - x * tz);
-        v3[2] = vz + w * tz + (x * ty - y * tx);
-    }
-
     /** 方向 → 欧拉(out2[0]=yaw° 右+, out2[1]=pitch° 抬头+; 与 PhoneGazeSource 前向欧拉同约定:
      *  yaw=atan2(dx,−dz), pitch=asin(dy)(钳 ±1))。 */
     public static void eulerOfDir(float[] d3, float[] out2) {

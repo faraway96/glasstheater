@@ -5,7 +5,6 @@ package com.vrglass.glasstheater;
  * DEV-CMDPAD(A) 钉抽取行为;DEV-POINT 按 EXP-05 §A1.3 换切线透视模型:
  *  - G1..G6: project(倾斜源线性, 本批未动)+clampCoord——原样保留全绿;
  *  - G7(重写): projectGaze 切线透视新期望(旧线性期望见本文件历史, G10 逐字保留为 legacy 钉);
- *  - G8(新): 头系参考纯函数(fwdOfQuat/conjRotate/eulerOfDir);
  *  - G9(新): tiltToQuat(3D 手柄四元数, R(q)·(0,0,-1)=(sinψcosθ,sinθ,−cosψcosθ) 恒等式);
  *  - G10(新): projectGazeLinear 旧路径黄金值(=DEV-CMDPAD 批 G7 原期望, A/B projlin 档钉)。
  * 数值容差 ±2%(黄金值)或文中标注;中心/钳位边界为精确断言。纯 JVM 零 android 依赖。
@@ -26,7 +25,6 @@ public class GyroProjectTest {
         invertMirroring();
         clampBoundary();
         gazeProjectionTan();
-        headFrameHelpers();
         tiltToQuatGolden();
         gazeLinearLegacy();
         System.exit(T.summary("GyroProjectTest"));
@@ -175,51 +173,10 @@ public class GyroProjectTest {
         T.close("G7.7 pitch=+95°(抬头) 钳 120", PointerProjector.clampCoord(g1[1], S), 120f, 1e-3f);
     }
 
-    /**
-     * G8 头系参考纯函数(DEV-POINT, EXP-05 §A1.3): w = conj(头Q)·u。
-     * 语义: 头右转 30°(h=qy(−30)) 手机不动(u=−Z) → w=conj(h)·u 指向头框架左 30°
-     * (屏随头动, 指针在屏上左移);「指哪跟哪」联合旋转 u=R(h)·fwd → w=fwd(居中钉住)。
-     */
-    private static void headFrameHelpers() {
-        float[] d = new float[3], e = new float[2];
-        // G8.1 fwdOfQuat identity → (0,0,−1);conjRotate identity 不动向量
-        PointerProjector.fwdOfQuat(new float[]{0, 0, 0, 1}, d);
-        T.closeVec("G8.1 fwd(identity)=(0,0,-1)", d, new float[]{0, 0, -1}, 1e-6f);
-        float[] v = new float[]{0.3f, -0.5f, 0.8f};
-        PointerProjector.conjRotate(new float[]{0, 0, 0, 1}, v);
-        T.closeVec("G8.1 conjRotate(identity) 不动", v, new float[]{0.3f, -0.5f, 0.8f}, 1e-6f);
-        // G8.2 头右转 30°: h=qy(−30)=(0,−sin15,0,cos15) → w=(−sin30,0,−cos30), euler=(−30,0)
-        float s15 = (float) Math.sin(Math.toRadians(15));
-        float c15 = (float) Math.cos(Math.toRadians(15));
-        PointerProjector.fwdOfQuat(new float[]{0, 0, 0, 1}, d);      // u=(0,0,−1)
-        PointerProjector.conjRotate(new float[]{0, -s15, 0, c15}, d);
-        T.closeVec("G8.2 头右30·手机不动 → w=(−sin30,0,−cos30)", d,
-                new float[]{-(float) Math.sin(Math.toRadians(30)), 0,
-                            -(float) Math.cos(Math.toRadians(30))}, 1e-5f);
-        PointerProjector.eulerOfDir(d, e);
-        T.close("G8.2 euler yaw=−30", e[0], -30f, 1e-3f);
-        T.close("G8.2 euler pitch=0", e[1], 0f, 1e-3f);
-        // G8.3 头抬头 20°: h=qx(20) → pitch(w)=−20(抬头后, 固定方向在头框架里偏下)
-        PointerProjector.fwdOfQuat(new float[]{0, 0, 0, 1}, d);
-        PointerProjector.conjRotate(new float[]{(float) Math.sin(Math.toRadians(10)), 0, 0,
-                (float) Math.cos(Math.toRadians(10))}, d);
-        PointerProjector.eulerOfDir(d, e);
-        T.close("G8.3 头抬20·手机不动 → pitch=−20", e[1], -20f, 1e-3f);
-        // G8.4 联合瞄准(指哪跟哪): u=R(h)·fwd → w=fwd → euler=(0,0) 居中
-        float[] h = new float[]{0, -s15, 0, c15};
-        PointerProjector.fwdOfQuat(h, d);                            // u=R(h)·fwd=(sin30,0,−cos30)
-        PointerProjector.conjRotate(h, d);                           // w=conj(h)·u
-        PointerProjector.eulerOfDir(d, e);
-        T.close("G8.4 联合旋转回正 yaw=0", e[0], 0f, 1e-3f);
-        T.close("G8.4 联合旋转回正 pitch=0", e[1], 0f, 1e-3f);
-        // G8.5 欧拉/方向往返: tiltToQuat 组合角 → fwd → euler == 原角
-        float[] q = new float[4];
-        PointerProjector.tiltToQuat(20f, 0f, 30f, q);
-        PointerProjector.fwdOfQuat(q, d);
-        PointerProjector.eulerOfDir(d, e);
-        T.close("G8.5 往返 yaw=30", e[0], 30f, 1e-3f);
-        T.close("G8.5 往返 pitch=20", e[1], 20f, 1e-3f);
-    }
+    /* (2026-10-18 删) G8 头系参考纯函数 headFrameHelpers —— conjRotate 已删除。
+     * 那组断言验证的正是「conj(眼镜头Q)·R(手机qDelta)」这套双坐标系混用语义，
+     * 而"模拟·指针"是纯手机测试功能（不戴眼镜），头姿没有物理意义。
+     * 保留 G9 tiltToQuat（手柄那条链仍在用）。 */
 
     /**
      * G9 tiltToQuat(DEV-POINT 3D): q = qy(−yaw)⊗qx(pitch)⊗qz(roll)。

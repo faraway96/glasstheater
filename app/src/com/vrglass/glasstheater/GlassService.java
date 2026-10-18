@@ -150,9 +150,9 @@ public class GlassService extends Service {
      * 无新 public static 可变字段: 状态=本私有实例字段, 暂存数组全实例私有。 */
     private boolean mProjTan = true;
     private final float[] mQIdent = {0, 0, 0, 1};      // A/B 旧档桌面射线恒等(禁改内容, 旧行为还原)
-    private final float[] mHeadQ4 = new float[4];      // 手机源 2D 头系变换暂存(头 Q 快照)
-    private final float[] mGazeDir3 = new float[3];    // 同上: 世界系方向 → 头系方向
-    private final float[] mGazeEul2 = new float[2];    // 同上: 头系方向 → yaw/pitch 欧拉
+    /* (2026-10-18 删) 原手机源头系变换暂存：mHeadQ4 / mGazeDir3 / mGazeEul2。
+     * 那套 conj(眼镜头Q)·R(手机qDelta) 是两个坐标系混用，且"模拟·指针"是纯手机测试
+     * 功能（不戴眼镜），头姿本就没有物理意义。见 mGazeSink 里的说明。 */
 
     /** 测试页三档切换: 设参数并重建滤波器(丢历史, 即时生效)
      *  ARCH-1③: 档位经 ConfigStore 落盘留痕(只写不回读,重启回默认的现行语义不变)。 */
@@ -553,26 +553,24 @@ public class GlassService extends Service {
                 mDeskScene.onHandlePose(qDelta);   // 射线方向改由手机驱动(DEV-POINT: 手机源 3D 本批不动)
             }
             long now = android.os.SystemClock.uptimeMillis();
-            /* DEV-POINT: 新模型=切线投影 + 头系参考;旧模型=线性 + 世界系(A/B: projtan/projlin)。
-             * 头系(EXP-05 §A1.3): w = conj(头Q)·u——头Q=眼镜 IMU 回正系快照(ImuReader.getPose,
-             * 数值系=回正体轴 x右/y上/z后, 与 GL 一一对应, VrGlRenderer「G=Q 直接用」实测定案);
-             * u=R(qDelta)·(0,0,−1)=手机相对回正方向(DEV-POINT: qDelta 现为持机回正系全姿态相对
-             * ——PhoneGazeSource 已修「方向差 roll 盲」根因, 持机横滚不再旋转响应图案;
-             * 联合回正语义: 回正刻手机前向=头前向=屏法向,
-             * 双回正链 mRecenterRun 同拍还原)。头动时指针在头固定的 2D 页上钉住。
-             * 无 IMU/位姿过期 → 退回世界系 yaw/pitch(原行为, EXP-05 §A1.3 退回语义)。 */
+            /* ★★ 2026-10-18 删除「头系参考」这一步 —— 它是错的两个坐标系混用。
+             *
+             * 原实现（EXP-05 §A1.3）：
+             *   u = R(qDelta)·(0,0,−1)    ← qDelta 来自**手机** GRV，是手机自身坐标系
+             *   w = conj(头Q)·u           ← 头Q 来自**眼镜** IMU，是眼镜体轴
+             * 两个四元数属于两台不同刚体、两套不同轴向，直接相乘在数学上不成立。
+             * 数值实测（低头30°）：指针被顶到 pitch=+25.7°，而它不该动。
+             *
+             * 而且这个功能的定位是**纯手机测试**（T4「模拟·指针」：不戴眼镜、拿手机当
+             * 指针、看手机屏上的十字）。纯手机场景下 headQ **本来就拿不到有意义的头姿**：
+             * 眼镜没插 → mImu==null；插了没戴 → headQ 有值但无物理意义。
+             * 原代码用 poseAgeMs()<500 做门限，只是"有数据"，不等于"有意义的头姿"。
+             *
+             * 所以：直接用 PhoneGazeSource 给的 yaw/pitch。
+             * 这两个值已经是 qDelta 的**回正系**前向欧拉（PhoneGazeSource.step 里算的），
+             * 与 ControllerTestActivity「模拟·指针」测试页显示的完全同源 ——
+             * 以前眼镜里看到的和测试页看到的不是同一个东西，现在一致。 */
             float yawP = yawDeg, pitchP = pitchDeg;
-            if (mProjTan) {
-                ImuReader imu = mImu;
-                if (imu != null && imu.poseAgeMs() < 500) {
-                    imu.getPose(mHeadQ4);
-                    PointerProjector.fwdOfQuat(qDelta, mGazeDir3);
-                    PointerProjector.conjRotate(mHeadQ4, mGazeDir3);
-                    PointerProjector.eulerOfDir(mGazeDir3, mGazeEul2);
-                    yawP = mGazeEul2[0];
-                    pitchP = mGazeEul2[1];
-                }
-            }
             mGazeYaw = mEuroGX.filter(yawP, now);
             mGazePitch = mEuroGY.filter(pitchP, now);
             if (VrController.getPointerSrc() != 2 || mIdle == null) return;

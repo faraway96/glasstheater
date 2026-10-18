@@ -272,7 +272,9 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:background="@drawable/bg_card"
-            android:paddingTop="8dp" android:paddingBottom="8dp">
+            android:paddingLeft="@dimen/space_card_pad"
+            android:paddingRight="@dimen/space_card_pad"
+            android:paddingTop="12dp" android:paddingBottom="8dp">
             <TextView style="@style/GT.Body"
                 android:id="@+id/tune_cs_state"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -280,6 +282,7 @@
             <SeekBar
                 android:id="@+id/tune_cs"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_marginLeft="-2dp" android:layout_marginRight="-2dp"
                 android:max="25" android:progress="11"/>
             <TextView style="@style/GT.Caption"
                 android:layout_width="match_parent"
@@ -292,7 +295,10 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp" android:paddingTop="8dp" android:paddingBottom="8dp"
                 android:text="恢复默认(视距 0.72)"/>
-            <View style="@style/GT.Hairline"/>
+            <!-- 本卡内层已自带 16dp 左右内距，Hairline 若沿用 GT.Hairline 的 marginLeft/Right
+                 会再叠 16dp（=32dp），比别家缩进一半。故此处归零，与卡片内容左边对齐。 -->
+            <View style="@style/GT.Hairline"
+                android:layout_marginLeft="0dp" android:layout_marginRight="0dp"/>
         </LinearLayout>
 
         <!-- DEV-DISTORT: 镜片畸变预校正开关与镜上对照网格(cmd 总线/broadcast 同源 LensWarp) -->

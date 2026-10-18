@@ -10,20 +10,15 @@ import android.content.Intent;
  * 外屏操作互相干扰(实测),补一个受控出口——adb broadcast 一条即可触发自检/回收,
  * 免 UI 完成开发自测与问题复现。安全面(VER-02 §2.7): 动作白名单+无参数+只建
  * 探针屏(无应用启动/无注入),风险可控;生产可按构建裁剪。
+ *
+ * ★ 2026-10-19 收敛：VD_TEST / VD_APPCHECK / VD_STOP 三个动作**全部删除**。
+ *   它们是「应用上镜链路自证」的触发口（往虚拟屏注彩条、或拉起系统设置跑 5s 帧判定），
+ *   与诊断页那两行同批删除。现在本 receiver 只剩畸变开关(CV10D_*) 与性能采样(PERFDUMP)、
+ *   FOV 已删、WALL_Z/GT_CONTENT_SCALE 视距。
  */
 public class VdDiagReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context c, Intent i) {
         String a = i != null ? i.getAction() : null;
-        if ("com.vrglass.glasstheater.VD_TEST".equals(a)) {
-            android.util.Log.i("VdDiag", "broadcast: vdtest 自检触发");
-            GlassService.vdTest(c);
-        } else if ("com.vrglass.glasstheater.VD_APPCHECK".equals(a)) {
-            android.util.Log.i("VdDiag", "broadcast: 应用画面检查触发");
-            GlassService.vdAppCheck(c);
-        } else if ("com.vrglass.glasstheater.VD_STOP".equals(a)) {
-            android.util.Log.i("VdDiag", "broadcast: 强制回收触发");
-            GlassService.vdStop(c);
-        }
         /* ★ 2026-10-18 收敛：DEV-KNOB 的六条 A/B 出口(KNOB_PRED_OFF/8/16、KNOB_SINK_200/100、
          *   KNOB_FRAMESNAP)**全部删除**，不保留任何别名。外推 8ms 与推送 200Hz 已定档为常量，
          *   不再是可调参数；帧计时拆分(sFramesDrawSlow/sFramesSwapSlow/sMaxDrawNs/sMaxSwapNs)

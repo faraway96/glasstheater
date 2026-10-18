@@ -26,6 +26,7 @@ public class ConvergenceTest {
         tuningKnobsAreGone();
         eyeCropFollowsSbs();
         deadKnobsPurged();
+        diagEntriesPurged();
         cv10ConstantsIntact();
         eyeAsymmetryPreserved();
         polyScaleSelfConsistent();
@@ -236,6 +237,50 @@ public class ConvergenceTest {
          * 却在上屏阶段采样空纹理，Cv10 默认开启后必然出错 */
         T.ok("C10 DeskPreview 不再有单眼/双目切换", !hasMethod(
                 "com.vrglass.glasstheater.DeskPreviewActivity", "setSingleEye"));
+    }
+
+    /* ---------------- C11 诊断页已删的开发期取证入口不得回归 ---------------- */
+
+    private static void diagEntriesPurged() {
+        /* 2026-10-19：诊断页删四行 + 删四颗广播 + 删一个前哨 Activity。
+         *   判据：这些东西的共同点是"只服务开发期取证/自证，产品路径用不到"。 */
+        T.ok("C11 BleScanActivity 已删（V3 前哨，协议已实现）",
+                !classExists("com.vrglass.glasstheater.BleScanActivity"));
+        /* VD 链路自证入口：GlassService 静态方法没了 */
+        T.ok("C11 GlassService.vdTest 已删", !hasMethod(
+                "com.vrglass.glasstheater.GlassService", "vdTest", android.content.Context.class));
+        T.ok("C11 GlassService.vdAppCheck 已删", !hasMethod(
+                "com.vrglass.glasstheater.GlassService", "vdAppCheck", android.content.Context.class));
+        T.ok("C11 GlassService.vdStop 已删", !hasMethod(
+                "com.vrglass.glasstheater.GlassService", "vdStop", android.content.Context.class));
+        T.ok("C11 GlassService.deskDiag 已删", !hasMethod(
+                "com.vrglass.glasstheater.GlassService", "deskDiag", android.content.Context.class));
+        /* VdSession 只剩"正常上镜"，三态模式常量必须没了 */
+        T.ok("C11 VdSession.MODE_CARD 已删", !hasStaticField(
+                "com.vrglass.glasstheater.VdSession", "MODE_CARD"));
+        T.ok("C11 VdSession.MODE_APPCHECK 已删", !hasStaticField(
+                "com.vrglass.glasstheater.VdSession", "MODE_APPCHECK"));
+        /* 但「应用上镜」产品链本身不能被动摇：VdSession 类和 Host 回调必须在 */
+        T.ok("C11 VdSession 仍在（应用上镜产品链）",
+                classExists("com.vrglass.glasstheater.VdSession"));
+        /* 保留项：IMU 测试 / XR 桥（用户明确要留） */
+        T.ok("C11 ImuTestActivity 仍在（IMU 原始数据唯一入口）",
+                classExists("com.vrglass.glasstheater.ImuTestActivity"));
+    }
+
+    /** 静态字段是否存在（VdSession 是包私有 final class，反射读字段名即可）。 */
+    private static boolean hasStaticField(String cls, String name) {
+        try {
+            Class<?> c = Class.forName(cls);
+            try {
+                c.getDeclaredField(name);
+                return true;
+            } catch (NoSuchFieldException e) {
+                return false;
+            }
+        } catch (Throwable t) {
+            return true;   // 类加载失败不误报
+        }
     }
 
     /* ---------------- C2 Cv10 常数未动 ---------------- */

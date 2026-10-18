@@ -35,7 +35,7 @@ import java.util.ArrayList;
  * - 空态:权限卡 / list_empty 空库卡 / 无历史整节隐藏;
  * - 红线:GlassService 协议面(sPlaying/sDeskMode/reconcile)只读不写;DES-01 进场链路语义零改动
  *   (引导卡仍走 pickMode → enable3dDesk/disable3dDesk,4s 稳定窗提示语义不变);
- * - 6 个工具入口(testcard/imutest/ctltest/ble_scan/standby_preview/desk)删除,收纳诊断与工具中心。
+ * - 原 6 个工具入口删除,收纳诊断与工具中心(其中 ble_scan 随 V3 前哨退役整类删除)。
  * 既有回调逻辑零改动,仅按 DES-03 §5.1 替换文案字面量与 §4.3 选中态样式。
  */
 public class MainActivity extends Activity {

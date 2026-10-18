@@ -15,33 +15,13 @@ public class DiagnosticsActivity extends Activity {
         bind(R.id.diag_standby,  StandbyPreviewActivity.class);
         bind(R.id.diag_deskprev, DeskPreviewActivity.class);
         bind(R.id.diag_ctltest,  ControllerTestActivity.class);
-        bind(R.id.diag_ble,      BleScanActivity.class);
-        // FIX-01④: 指针链路诊断(非页面,点按即向 GlassService 发 deskdiag dump 到 logcat)
-        findViewById(R.id.diag_deskdiag).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                GlassService.deskDiag(DiagnosticsActivity.this);
-                android.widget.Toast.makeText(DiagnosticsActivity.this,
-                        "已发 deskdiag,logcat 过滤 deskdiag 查看", android.widget.Toast.LENGTH_LONG).show();
-            }
-        });
-        // DEV-VD: 应用上镜自检 A 段(测试卡链路;眼镜+Shizuku 在线时 ①建屏→②收帧→④合成全链自证)
-        findViewById(R.id.diag_vdtest).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                GlassService.vdTest(DiagnosticsActivity.this);
-                android.widget.Toast.makeText(DiagnosticsActivity.this,
-                        "自检发起: 眼镜应显示测试卡,Home 短按退出;logcat 过滤 VdSession",
-                        android.widget.Toast.LENGTH_LONG).show();
-            }
-        });
-        // DEV-VD3: 真实应用画面检查 B 段(系统设置上镜,5s 帧判定,结果 toast+状态行)
-        findViewById(R.id.diag_vdappcheck).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                GlassService.vdAppCheck(DiagnosticsActivity.this);
-                android.widget.Toast.makeText(DiagnosticsActivity.this,
-                        "应用画面检查发起: 系统设置上镜,5s 内自动判定",
-                        android.widget.Toast.LENGTH_LONG).show();
-            }
-        });
+        /* ★ 2026-10-19 收敛：本页删四行入口
+         *   · diag_ble      → BleScanActivity（"V3 前哨"，手柄协议已实现，扫描器过期）
+         *   · diag_deskdiag → deskdiag dump（三项已被「手柄测试」页覆盖，第四项是常量）
+         *   · diag_vdtest   → VD 测试卡自证（链路取证用，非产品功能）
+         *   · diag_vdappcheck → VD 应用画面检查（同上）
+         *   全部连同其广播口一起删，不保留别名。底层能力（VdSession/VrController/
+         *   ImuReader）都在，需要取证时走 perfdump 或直接看 logcat。 */
         bindTuneCard();
         /* ★ 2026-10-18 阶段一收敛：本页原「畸变预校正 / 镜上对照网格 / 色散」三行
          *   属于 LensWarp 那一代，已随 LensWarp 一并删除，**不重绑到 Cv10**。

@@ -183,22 +183,13 @@ public class GlassService extends Service {
     private String mVdTip;
     private int mVdTipKind;
     private long mHomeDownMs;                      // Home 按下时刻(VD 态短按<600ms=退出上镜;长按=回正不变)
-    private int mVdPendingMode;                    // DEV-VD3: 通道就绪后的待办(0=上镜 1=测试卡 2=应用检查)
     private boolean mVdChannelSettled;             // DEV-VD2: 通道准备已出结果(防超时/失败双触发)
-    private boolean mVdAppCheckDone;               // DEV-VD3: 检查已出结论(teardown 不覆盖其状态行)
     /** DEV-VD: VD 会话回调(匿名类持有,不加 public static) */
     private final VdSession.Host mVdHost = new VdSession.Host() {
         @Override public void onVdFirstFrame() {
             vdTip("应用已上镜 - 按 Home 返回桌面", StandbyView.STATUS_STATE);
         }
         @Override public void onVdGone(String reason) { vdTeardown(reason); }
-        @Override public void onAppCheckResult(boolean ok, String reason) {
-            mVdAppCheckDone = true;
-            String tip = ok ? "应用画面上屏 通过 - 按 Home 返回桌面"
-                    : "应用画面检查失败: " + reason;
-            vdTip(tip, ok ? StandbyView.STATUS_STATE : StandbyView.STATUS_WARN);
-            toast(tip);                            // 一键验收工具: 手机端同步可见
-        }
     };
     /** DEV-VD: VD 呈现 GL 输入面就绪(镜像 DeskMedia.attach 同形态) */
     private final GlassPresentation.SurfaceCb mVdSurfaceCb = new GlassPresentation.SurfaceCb() {
@@ -206,28 +197,14 @@ public class GlassService extends Service {
             if (mVd != null) mVd.setGlassSurface(s);
         }
     };
-    /** DEV-VD2: 通道就绪 → 按待办分流(上镜/测试卡/应用检查);接管层只在就绪后才展示(消灭空帧闪现) */
+    /** DEV-VD2: 通道就绪 → 直接发起上镜;接管层只在就绪后才展示(消灭空帧闪现)。
+     *  ★ 2026-10-19 收敛：原按 mVdPendingMode 三态分流(上镜/测试卡/应用检查)，测试卡与应用
+     *    检查两态随诊断入口删除，只剩"上镜"一条路，故分流退化为直调。 */
     private final Runnable mVdShellReady = new Runnable() { @Override public void run() {
         if (mVdChannelSettled) return;
         mVdChannelSettled = true;
         mHandler.removeCallbacks(mVdShellTimeout);
-        int mode = mVdPendingMode;
-        mVdPendingMode = 0;                                   // 待办消费即复位(防残留影响下次)
-        Display g = findGlassVd();
-        if (mode == 1) {
-            if (g != null) vdTestGo(g); else vdProbeGo();
-        } else if (mode == 2) {
-            if (g != null) {
-                vdAppCheckGo(g);
-            } else {                                          // 无眼镜: 直出提示(settled 已置,不走幂等守卫)
-                String tip = "真实应用画面检查需要眼镜 - 请插入眼镜后重试";
-                vdTip(tip, StandbyView.STATUS_WARN);
-                toast(tip);
-                android.util.Log.w("GlassService", "DEV-VD3 检查不可用: " + tip);
-            }
-        } else {
-            doLaunchVd(mVdPkg);
-        }
+        doLaunchVd(mVdPkg);
     }};
     /** DEV-VD2: 通道彻底失败 → **可见**降级(返工铁律: 禁止静默回退;幂等防超时双触发) */
     private final Runnable mVdShellFail = new Runnable() { @Override public void run() {
@@ -255,13 +232,10 @@ public class GlassService extends Service {
         if (mVdChannelSettled) return;                        // 幂等: 超时与失败只出一次
         mVdChannelSettled = true;
         mHandler.removeCallbacks(mVdShellTimeout);
-        int mode = mVdPendingMode;
         String pkg = mVdPkg;
-        mVdPendingMode = 0;
         vdTip(tip, StandbyView.STATUS_WARN);
-        android.util.Log.w("GlassService", "DEV-VD3 通道失败降级: " + tip);
-        if (mode != 0) toast(tip);                            // 检查类=用户主动触发,手机端同步可见
-        else if (pkg != null) launchAppOnPhone(pkg);
+        android.util.Log.w("GlassService", "DEV-VD2 通道失败降级: " + tip);
+        if (pkg != null) launchAppOnPhone(pkg);
     }
     /** DEV-VD3: 通道总超时(8s;UserService 冷启动窗口)——按三态出引导文案 */
     private final Runnable mVdShellTimeout = new Runnable() { @Override public void run() {
@@ -272,20 +246,8 @@ public class GlassService extends Service {
     private final Runnable mVdBindReady = new Runnable() { @Override public void run() {
         if (PermShellHolder.user() != null) mVdShellReady.run();
     }};
-    /** DEV-VD2: 无眼镜探针专用回调(静默;只记日志不清状态行) */
-    private final VdSession.Host mVdProbeHost = new VdSession.Host() {
-        @Override public void onVdFirstFrame() {
-            android.util.Log.i("GlassService", "vdprobe: 首帧到达(ImageReader 链路通)");
-        }
-        @Override public void onVdGone(String reason) {
-            android.util.Log.i("GlassService", "vdprobe: 会话结束 reason=" + reason);
-            if (mVdPres == null) mVd = null;   // 探针态: 会话已自毁,只清引用
-            else vdTeardown(reason);
-        }
-        @Override public void onAppCheckResult(boolean ok, String reason) {
-            android.util.Log.i("GlassService", "vdprobe: appcheck=" + ok + " " + reason);
-        }
-    };
+    /* ★ 2026-10-19 收敛：mVdProbeHost（无眼镜探针回调）已删 —— 唯一消费者 vdProbeGo
+     *   随诊断入口删除。 */
 
     private TestPadView mTestPad;
     /** 阶段一②：待机页离屏推送节流(指针高频更新源，~60Hz 与原来 View 重绘同级) */
@@ -792,24 +754,10 @@ public class GlassService extends Service {
         sendCmd(c, on ? "screenon" : "screenoff");
     }
 
-    /** FIX-01④: 指针链路诊断 dump 入口(诊断中心「手柄」区;cmd 总线同链路——
-     *  本服务 exported=false,ROM 禁 shell 直启,用户侧只能从 App 内触发) */
-    public static void deskDiag(Context c) {
-        start(c);
-        sendCmd(c, "deskdiag");
-    }
-
-    /** DEV-VD: 应用上镜自检入口(诊断中心「眼镜」区;deskDiag 同款 cmd 总线形态) */
-    public static void vdTest(Context c) {
-        start(c);
-        sendCmd(c, "vdtest");
-    }
-
-    /** DEV-VD2: 强制回收上镜会话(诊断 broadcast VD_STOP 用;免 UI 收尾) */
-    public static void vdStop(Context c) {
-        start(c);
-        sendCmd(c, "vdstop");
-    }
+    /* ★ 2026-10-19 收敛：deskDiag / vdTest / vdStop / vdAppCheck 四个静态入口全删。
+     *   它们的唯一消费者是诊断页那四行和 VdDiagReceiver 的三颗广播（VD_TEST /
+     *   VD_APPCHECK / VD_STOP），二者同批删除，不保留别名。
+     *   底层能力（VdSession 的「应用上镜」产品链 MODE_APP、dumpDeskDiag 的字段来源）不受影响。 */
 
     /** DES-VR01 K2(P3 迭代四): WALL_Z 运行时落到渲染顶点——巨幕渲染 quad 的距离是
      *  renderer 实例字段(构造时从 WALL_Z 快照), 广播只写静态不影响已建会话。
@@ -819,12 +767,6 @@ public class GlassService extends Service {
     public static void applyWallZ(Context c) {
         start(c);
         sendCmd(c, "applywallz");
-    }
-
-    /** DEV-VD3(修正二): 真实应用画面检查入口(诊断中心+broadcast;手工清单 #3/#4 自动化) */
-    public static void vdAppCheck(Context c) {
-        start(c);
-        sendCmd(c, "vdappcheck");
     }
 
     /* ==================== DES-07 §5.3: XR 静态包装区(vdTest/vdStop 同款形态) ====================
@@ -1459,7 +1401,6 @@ public class GlassService extends Service {
             return false;
         }
         mVdPkg = pkg;
-        mVdPendingMode = 0;
         vdTip("正在准备应用上镜 ...", StandbyView.STATUS_GUIDE);
         ensureShellChannel();
         android.util.Log.i("GlassService", "DEV-VD2 上镜链路发起: " + pkg);
@@ -1508,79 +1449,17 @@ public class GlassService extends Service {
         }
         mVdPres = p;
         mVdPkg = pkg;
-        mVd = new VdSession(this, mVdHost, pkg, VdSession.MODE_APP);
+        mVd = new VdSession(this, mVdHost, pkg);
         mVd.setGlassSurface(p.getSurface());                  // GL 已起则立取;未起由 cb 回喂
         if (!mVd.begin(PermShellHolder.user())) { }           // false: 会话已自毁并回调 vdTeardown
         else vdTip("正在启动 " + pkg + " ...", StandbyView.STATUS_GUIDE);
         android.util.Log.i("GlassService", "DEV-VD2 VD 会话建立: " + pkg);
     }
 
-    /** DEV-VD 自检(vdtest): 无应用上镜——VdSession 注测试卡自证 ①建屏→②收帧→④合成全链。
-     *  dumpsys display 可见新虚拟屏;Home 短按退出。无眼镜时降级为纯建屏探针(交付门槛 2)。
-     *  DEV-VD3: 三态引导流(不代用户拉起);接管层等通道就绪才展。 */
-    private void vdSelfTest() {
-        if (mVdPres != null || mVd != null) { toast("上镜会话已在进行"); return; }
-        mVdPkg = findGlassVd() != null ? "(vdtest)" : "(vdprobe)";
-        mVdPendingMode = 1;
-        vdTip("自检准备中 ...", StandbyView.STATUS_GUIDE);
-        toast("自检发起: 眼镜应显示测试卡,Home 短按退出");
-        ensureShellChannel();
-    }
-
-    /** DEV-VD3(修正二): 真实应用画面检查——启动系统设置上镜,≤5s 帧证据判定
-     *  (非黑+帧间有差异=通过);一键验收工具(手工清单 #3/#4 自动化)。 */
-    private void vdAppCheck() {
-        if (mVdPres != null || mVd != null) { toast("上镜会话已在进行"); return; }
-        mVdPkg = "com.android.settings";
-        mVdPendingMode = 2;
-        vdTip("应用画面检查中: 正在启动系统设置 ...", StandbyView.STATUS_GUIDE);
-        toast("应用画面检查: 启动系统设置上镜,5s 内判定");
-        ensureShellChannel();
-    }
-
-    /** DEV-VD2: 通道就绪后的自检(有眼镜: 测试卡全链) */
-    private void vdTestGo(Display g) {
-        vdCheckGo(g, VdSession.MODE_CARD, "(vdtest)", "眼镜应显示测试卡,Home 短按退出");
-    }
-
-    /** DEV-VD3: 通道就绪后的应用画面检查(有眼镜: 系统设置上镜+5s 帧判定) */
-    private void vdAppCheckGo(Display g) {
-        vdCheckGo(g, VdSession.MODE_APPCHECK, "com.android.settings",
-                "正在上镜系统设置,5s 内自动判定");
-    }
-
-    /** 测试卡/应用检查共用发起(mode 决定 VdSession 行为) */
-    private void vdCheckGo(Display g, int mode, String pkg, String hint) {
-        GlassPresentation p = new GlassPresentation(this, g, mVdSurfaceCb);
-        p.setSbsMode(2);
-        p.setVideoSize(VdSession.VD_W, VdSession.VD_H);
-        try {
-            p.show();
-        } catch (Throwable t) {
-            toast("接管呈现失败: " + t);
-            return;
-        }
-        mVdPres = p;
-        mVdPkg = pkg;
-        mVd = new VdSession(this, mVdHost, mVdPkg, mode);
-        mVd.setGlassSurface(p.getSurface());
-        if (!mVd.begin(PermShellHolder.user())) toast("VD 创建失败(见 logcat VdSession)");
-        else toast(hint);
-    }
-
-    /** DEV-VD2: 通道就绪后的无眼镜探针(同一 begin 链路建受信 VD,不挂呈现,4s 后自动毁屏) */
-    private void vdProbeGo() {
-        mVdPkg = "(vdprobe)";
-        mVd = new VdSession(this, mVdProbeHost, mVdPkg, VdSession.MODE_CARD);
-        if (mVd.begin(PermShellHolder.user())) {
-            android.util.Log.i("GlassService", "vdprobe: begin 已发,4s 后回收");
-            mHandler.postDelayed(new Runnable() { @Override public void run() {
-                if (mVd != null) destroyVdQuiet();
-            }}, 4000);
-        } else {
-            toast("建屏失败(见 logcat VdSession)");
-        }
-    }
+    /* ★ 2026-10-19 收敛：vdSelfTest / vdAppCheck / vdTestGo / vdAppCheckGo / vdCheckGo /
+     *   vdProbeGo 六个方法全删 —— 它们是「链路自证」工具（往虚拟屏注彩条、或拉起系统设置
+     *   跑 5s 帧判定），只在调 VD 上镜链路时有用，现在没有入口了。
+     *   连带 mVdPendingMode 的 1/2 两态失去意义（只剩 0=正常上镜），分流逻辑同步简化。 */
 
     /** DEV-VD: Home 短按退出上镜(§8.2: 本地毁 VD 回桌面,不注入) */
     private void exitVd() {
@@ -1608,11 +1487,7 @@ public class GlassService extends Service {
             vdTip("虚拟屏创建失败 - 已在手机打开", StandbyView.STATUS_WARN);
             phone = true;
         } else if ("app_gone".equals(reason)) {
-            if (mVdAppCheckDone) {
-                mVdAppCheckDone = false;           // DEV-VD3: 检查结论已在屏,不覆盖
-            } else {
-                vdTip("应用已退出 - 已回桌面", StandbyView.STATUS_STATE);
-            }
+            vdTip("应用已退出 - 已回桌面", StandbyView.STATUS_STATE);
         } else if ("shizuku_lost".equals(reason)) {
             vdTip("Shizuku 掉线 - 已回桌面", StandbyView.STATUS_WARN);
         } else {                                              // user_exit / detach
@@ -1883,19 +1758,8 @@ public class GlassService extends Service {
                 Display g = findGlass();
                 if (g != null && !mTheaterActive && mIdle == null) showIdle(g);   // 立即恢复,不等 reconcile 一秒
             }
-            else if ("deskdiag".equals(cmd)) {    // FIX-01④: 指针链路一次性诊断 dump
-                dumpDeskDiag();
-            }
-            else if ("vdtest".equals(cmd)) {      // DEV-VD: 无应用上镜自检(测试卡,dumpsys display 验屏)
-                vdSelfTest();
-            }
-            else if ("vdstop".equals(cmd)) {      // DEV-VD2: 强制回收(broadcast VD_STOP;免 UI 收尾)
-                if (mVdPres != null || mVd != null) destroyVdQuiet();
-                toast("上镜会话已回收");
-            }
-            else if ("vdappcheck".equals(cmd)) {  // DEV-VD3: 真实应用画面检查(系统设置上镜 5s 判定)
-                vdAppCheck();
-            }
+            /* ★ 2026-10-19 收敛：deskdiag / vdtest / vdstop / vdappcheck 四条 cmd 分支删除，
+             *   与入口和广播同批。见静态入口区注释。 */
             else if ("phoneconfirm".equals(cmd)) {                     // C2: 手机音量键/轻点=确认
                 if (VrController.getPointerSrc() == 2) {
                     // V3-PAD(DES-05 §4.3): 命中取 down 时刻指向,120ms 姿态去抖窗防点按晃动
@@ -2330,38 +2194,10 @@ public class GlassService extends Service {
         }
     }
 
-    /** FIX-01④: 手柄/指针链路四项一次性 dump(3DoF 桌面指针无反应排查;logcat 过滤 deskdiag)。
-     *  ①手柄连接态 ②帧到达计数(BLE 原始帧 vs Service 位姿回调帧——两者差值定位断点)
-     *  ③pointer_src ④IMU 态。另附画面链路环境位。 */
-    private void dumpDeskDiag() {
-        ImuReader.Stats st = mImu != null ? mImu.stats() : null;
-        String imu = mImu == null ? "未启动(桌面视角固定兜底,docs/06 §7)"
-                : "running=" + st.running + " iface=" + st.ifaceDesc + " phase=" + st.phase
-                        + " hz=" + st.hz + " frames=" + st.frames + " errs=" + st.errs;
-        String[] lines = new String[]{
-                "deskdiag ===== 指针链路诊断 =====",
-                "deskdiag ①手柄 conn=" + VrController.isConnected()
-                        + " state=" + mVrState + " batt=" + VrController.getBattery(),
-                "deskdiag ②帧计数 bleRaw=" + VrController.statRawFrames()
-                        + " poseCb=" + mPoseN + " touchOn=" + mTouchOn
-                        + "(" + mTouchX + "," + mTouchY + ")"
-                        + "  [bleRaw 增 poseCb 不增=姿态解析/回调断;两者都不增=BLE/Binder 断]",
-                "deskdiag ③pointer_src=" + VrController.getPointerSrc()
-                        + " (0=倾斜+磁偏航 1=触摸板 2=手机陀螺仪)"
-                        + " ptr=(" + (int) mPtrX + "," + (int) mPtrY + ")"
-                        + " invert=" + PTR_INVERT_X + "/" + PTR_INVERT_Y + " K=" + PTR_K
-                        + " proj=" + (mProjTan ? "tan(f=" + PointerProjector.FOCAL_PX + ")"
-                                              : "lin(K=" + PTR_K + ")"),   // DEV-POINT: 投影模型 A/B
-                "deskdiag ④IMU " + imu
-                        + " 外推=" + ImuReader.predictMs() + "ms 推送=" + ImuReader.sinkIntervalMs() + "ms",
-                "deskdiag 环境 scene=" + (mDeskScene != null) + " idle=" + (mIdle != null)
-                        + " deskPres=" + (mDeskPres != null) + " playing=" + mTheaterActive
-                        + " deskMode=" + sDeskMode + " screenOff=" + ModePrefs.screenOff(this)
-        };
-        for (int i = 0; i < lines.length; i++) {
-            android.util.Log.i("GlassService", lines[i]);
-        }
-    }
+    /* ★ 2026-10-19 收敛：dumpDeskDiag 已删 —— 唯一消费者是诊断页「指针链路诊断」行。
+     *   该行 dump 的四项里，①手柄连接态 ②帧计数 ③pointer_src/ptr/K 全部已被
+     *   ControllerTestActivity（手柄测试页）覆盖；④IMU 外推/推送是两个定档常量。
+     *   不再需要单独一个 logcat 取证入口。 */
 
     /** ARCH-1①(VER-02 §2.1 L1): 识别规则唯一权威实现收进 GlassDisplay;本类只留委托,
      *  reconcile/稳定窗等 §9.7 敏感调用图原样(调用点不动,只换实现来源)。 */

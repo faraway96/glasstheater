@@ -46,14 +46,10 @@
                 android:resource="@xml/usb_device_filter"/>
         </receiver>
 
-        <!-- DEV-VD2: 应用上镜诊断触发器(exported;动作白名单 VD_TEST/VD_STOP,无参幂等,
-             供 adb broadcast 免 UI 自测/复现——折叠屏机上 UI 自动化会干扰用户外屏操作) -->
+        <!-- DEV-VD2: 应用上镜诊断触发器(exported;无参幂等, 供 adb broadcast 免 UI 自测/复现)。
+             2026-10-19: 原 VD_TEST/VD_APPCHECK/VD_STOP 三动作随链路自证入口删除，本 receiver
+             现只承载 CV10D_*/PERFDUMP 等诊断动作(经显式 component 投递，无需 intent-filter)。 -->
         <receiver android:name=".VdDiagReceiver" android:exported="true">
-            <intent-filter>
-                <action android:name="com.vrglass.glasstheater.VD_TEST"/>
-                <action android:name="com.vrglass.glasstheater.VD_APPCHECK"/>
-                <action android:name="com.vrglass.glasstheater.VD_STOP"/>
-            </intent-filter>
         </receiver>
 
         <!-- DEV-CMDPAD: 命令手柄 adb 出口(exported;动作白名单+数值 extras 严格钳位,
@@ -101,7 +97,6 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection"/>
 
-        <activity android:name=".BleScanActivity" android:exported="false"/>
 
         <activity android:name=".MirrorActivity"
             android:exported="false"

@@ -9,6 +9,7 @@
 #       DEV-ASSET-CLEAN: + AssetCleanTest(逆向素材泄漏通路过滤 / 程序化深空环境生成)
 #       DES-09A: + XrEnvParseTest(XR 运行环境只读自检判据: appops 两形态 / bucket 不降级 / 不适用不计分母)
 #       REV-CLEAN: + MediaFiltersTest(逆向产物路径过滤单一判据源: 目录段 vs 裸子串 / SQL↔Java 等价)
+#       DEV-CV10D: + Cv10DistortionTest(原厂 libvrsdk getUV/getDispresiveScale 复刻: 常数/网格/面板映射)
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$HOME/build/glasstheater-tests"
@@ -46,7 +47,9 @@ for T in com.vrglass.glasstheater.AttitudeSolverTest \
          com.vrglass.glasstheater.XrEnumGateTest \
          com.vrglass.glasstheater.desk.AssetCleanTest \
          com.vrglass.glasstheater.XrEnvParseTest \
-         com.vrglass.glasstheater.MediaFiltersTest; do
+         com.vrglass.glasstheater.MediaFiltersTest \
+         com.vrglass.glasstheater.distort.Cv10DistortionTest \
+         com.vrglass.glasstheater.distort.Cv10PipelineTest; do
     if java -cp "$WORK/classes:$SDK" "$T"; then :; else FAIL=1; fi
 done
 

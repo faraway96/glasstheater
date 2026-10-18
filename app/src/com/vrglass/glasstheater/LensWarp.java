@@ -26,21 +26,35 @@ public final class LensWarp {
     /** 畸变中心偏移(ndc, 0,0=视口正中; 镜片光轴偏时可调)。 */
     private static volatile float sCx = 0f, sCy = 0f;
 
+    /* ---- 色散(色差预校正, docs/眼镜硬件既定事实-可移植参数.md §四) ----
+     * 镜片对 R/G/B 折射率不同 → 边缘红蓝分离。预校正 = R/B 通道在 G 基准畸变多项式上
+     * 各加一段偏移(色散 4 系数, 分通道增量), 让三色光经镜片折射后重新汇聚。
+     * 原厂值(华为机上读回): -0.003002, -0.007897, 0.005604, 0.007792。
+     * 默认关(零回归): off = 单通道采样, 逐位同旧。 */
+    private static volatile boolean sDispersion = false;
+    private static volatile float sD0 = -0.003002f, sD1 = -0.007897f, sD2 = 0.005604f, sD3 = 0.007792f;
+
     private LensWarp() { }
 
     /* ---- 只读(GL 渲染线程每帧调用, 必须零分配零锁) ---- */
     public static boolean enabled() { return sOn; }
     public static boolean grid() { return sGrid; }
+    public static boolean dispersion() { return sDispersion; }
     public static float k0() { return sK0; }
     public static float k1() { return sK1; }
     public static float k2() { return sK2; }
     public static float k3() { return sK3; }
     public static float cx() { return sCx; }
     public static float cy() { return sCy; }
+    public static float d0() { return sD0; }
+    public static float d1() { return sD1; }
+    public static float d2() { return sD2; }
+    public static float d3() { return sD3; }
 
     /* ---- 写(cmd 总线/诊断页, 低频) ---- */
     public static void setEnabled(boolean on) { sOn = on; if (on) sGrid = false; }
     public static void setGrid(boolean g) { sGrid = g; }
+    public static void setDispersion(boolean on) { sDispersion = on; }
     public static void setK(float k0, float k1, float k2, float k3) {
         sK0 = k0; sK1 = k1; sK2 = k2; sK3 = k3;
     }
@@ -52,7 +66,8 @@ public final class LensWarp {
     }
     /** 一行状态(cmd toast / 诊断页回显)。 */
     public static String state() {
-        return String.format("畸变[%s 网格%s k=%.4f,%.4f,%.4f,%.4f c=%.2f,%.2f]",
-                sOn ? "开" : "关", sGrid ? "开" : "关", sK0, sK1, sK2, sK3, sCx, sCy);
+        return String.format("畸变[%s 网格%s 色散%s k=%.4f,%.4f,%.4f,%.4f c=%.2f,%.2f]",
+                sOn ? "开" : "关", sGrid ? "开" : "关", sDispersion ? "开" : "关",
+                sK0, sK1, sK2, sK3, sCx, sCy);
     }
 }

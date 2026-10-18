@@ -36,3 +36,11 @@ tools/deskunlock/build/
 
 # 分支产品构建产物（可重建）
 mouseapp/build/
+
+# 取证/抓取产物(2026-10-18): 体积大(GB 级)、可重建, 不入版本库。
+# 关键证据已提炼进 docs/13、docs/14; 原始 .bin 需要时按文档里的命令重抓。
+.shots/
+.work32/
+.symtest/
+.tmpdex/
+.tools_dl/

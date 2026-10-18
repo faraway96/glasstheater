@@ -55,6 +55,33 @@ public class VdDiagReceiver extends BroadcastReceiver {
         } else if ("com.vrglass.glasstheater.DIST_OFF".equals(a)) {
             LensWarp.setEnabled(false);
             android.util.Log.i("VdDiag", "broadcast: 畸变预校正关 " + LensWarp.state());
+        /* ---- CV10 原厂畸变分支(docs/12): 与 LensWarp 完全独立的另一条路径 ---- */
+        } else if ("com.vrglass.glasstheater.CV10D_ON".equals(a)) {
+            VrGlRenderer.setCv10Distort(1);
+            android.util.Log.i("VdDiag", "CV10 畸变开 strength=" + VrGlRenderer.cv10Strength());
+        } else if ("com.vrglass.glasstheater.CV10D_OFF".equals(a)) {
+            VrGlRenderer.setCv10Distort(0);
+            android.util.Log.i("VdDiag", "CV10 畸变关(旧路径逐位不变)");
+        } else if ("com.vrglass.glasstheater.CV10D_GRID".equals(a)) {
+            int m = i.getIntExtra("mode", 0);
+            VrGlRenderer.setCv10Grid(m);
+            android.util.Log.i("VdDiag", "CV10 标定网格 mode=" + m + " (0关/1原始/2经畸变)");
+        } else if ("com.vrglass.glasstheater.CV10D_OVERSCAN".equals(a)) {
+            try {
+                float k = clamp(i.getFloatExtra("k", 1.28f), 1.0f, 2.0f);
+                VrGlRenderer.setOverscan(k);
+                android.util.Log.i("VdDiag", "CV10 overscan=" + VrGlRenderer.overscan());
+            } catch (Exception e) {
+                android.util.Log.w("VdDiag", "CV10D_OVERSCAN extras 非法, 忽略");
+            }
+        } else if ("com.vrglass.glasstheater.CV10D_STRENGTH".equals(a)) {
+            try {
+                float s = clamp(i.getFloatExtra("s", 1f), 0f, 1.5f);
+                VrGlRenderer.setCv10Strength(s);
+                android.util.Log.i("VdDiag", "CV10 畸变强度=" + s);
+            } catch (Exception e) {
+                android.util.Log.w("VdDiag", "CV10D_STRENGTH extras 非法, 忽略");
+            }
         } else if ("com.vrglass.glasstheater.DIST_GRID".equals(a)) {
             LensWarp.setGrid(!LensWarp.grid());
             android.util.Log.i("VdDiag", "broadcast: 畸变网格"

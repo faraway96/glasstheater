@@ -53,6 +53,7 @@ public class DeskPreviewActivity extends Activity {
     private FrameLayout mRoot;
     /* true=单眼平铺(易读) false=双目SBS-B(眼镜同款);am start --es mono 0 → 双目 */
     private boolean mMono = true;
+    private Button mDistBtn;
     private boolean mTapDown, mTapMoved;
     private float mTapX, mTapY;
     private final Handler mUi = new Handler(Looper.getMainLooper());
@@ -88,6 +89,27 @@ public class DeskPreviewActivity extends Activity {
         bar.addView(mono, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START));
+        /* ★ 原厂畸变开关：开 = 走 Cv10Pipeline(实抓的 getUV + 多项式)，关 = 原始画面。
+         * 与眼镜输出走同一段代码(VrGlRenderer.drawCv10Distort)，所以这里看到的就是镜内形态。 */
+        Button dist = new Button(this);
+        dist.setText("原厂畸变:关");
+        dist.setAlpha(0.55f);
+        dist.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int on = VrGlRenderer.cv10Distort() == 0 ? 1 : 0;
+                VrGlRenderer.setCv10Distort(on);
+                ((Button) v).setText("原厂畸变:" + (on != 0 ? "开" : "关"));
+                toast(on != 0 ? "畸变: 开 (Cv10Pipeline 实抓参数)" : "畸变: 关 (原始)");
+            }
+        });
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START);
+        /* 挪到第二行，避免与中间"陀螺仪"按钮重叠 */
+        dlp.topMargin = (int) (getResources().getDisplayMetrics().density * 48);
+        mDistBtn = dist;
+        dist.setText("原厂畸变:" + (VrGlRenderer.cv10Distort() != 0 ? "开" : "关"));
+        bar.addView(dist, dlp);
         // DEV-PREVIEW: 陀螺仪模式循环(射线→视角→关)
         mGazeBtn = new Button(this);
         mGazeBtn.setText("陀螺仪:射线");

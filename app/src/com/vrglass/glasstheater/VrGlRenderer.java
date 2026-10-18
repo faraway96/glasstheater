@@ -34,11 +34,110 @@ public class VrGlRenderer {
     private volatile float mFovY = -1f;
     /* DES-VR01 K1(P3 显示批 B2): 眼镜渲染 FOV_Y 覆盖旋钮, 默认 -1=逐位同旧行为;
      *  55-78 可调, 广播口=VR_FOV(VdDiagReceiver);镜下收敛前不落盘。 */
-    private static volatile float FOV_Y_OVERRIDE = -1f;
+    /* 原厂单眼视场 47.5°（正方）。设为覆盖值，使自研与眼镜同构。 */
+    private static volatile float FOV_Y_OVERRIDE = 47.5f;
     public static void setFovYOverride(float deg) { FOV_Y_OVERRIDE = deg; }
     public static float fovYOverride() { return FOV_Y_OVERRIDE; }
     private float fovY() { return FOV_Y_OVERRIDE > 0f ? FOV_Y_OVERRIDE : (mFovY > 0f ? mFovY : FOV_Y); }
     public void setFovY(float deg) { mFovY = deg; kick(); }
+
+    /* ================================================================
+     * ★ 原厂投影语义：**正方形视场，不随视口宽高比修正**
+     *
+     * 实抓 libvrsdk 的 projM（hvapp32 prepareSwapchain 出参，2026-10-16 首帧日志）：
+     *   projM[0] == projM[5] == 2.272673   ← 水平半视场 == 垂直半视场 == 23.75°
+     *   projM[10]=-1.0010005  projM[14]=-0.20010005  projM[11]=-1
+     *   反解 near=0.1  far=200.0（不是 0.001/2.0 —— 早期报告 §11.1 的"near=0.1 far=200"才对）
+     *
+     * 原厂**不把 projM[0] 除以视口宽高比**。它这么做是自洽的：眼镜每只眼天生是
+     * 1600×1600 正方形面板（3200×1600 SBS 对半分），视口宽高比恒为 1.0，
+     * 「正方形视场 + 正方形视口」⇔「perspectiveM(fovY, aspect=1)」。
+     *
+     * ★ 我们之前用 Matrix.perspectiveM(fovY, vpw/vph, ...)：垂直 47.5° 固定、水平被
+     *   视口宽高比"修正"。在手机竖屏预览（1080×2640, aspect=0.409）下水平视场被压到
+     *   2·atan(0.409·tan(23.75°))=20.6°，画面横向被放大约 2.4 倍 → 用户报的
+     *   「内容过大、距离不对」。在眼镜正方视口下两者恰好等价，所以只是预览暴露出来。
+     *
+     * 修法：还原原厂语义 —— 用**正方**投影(aspect=1)，再让**视口本身**按正方取。
+     * 非正方视口由 drawSceneEye/drawEye3d 里的 letterbox 视口收口，画面不拉伸。
+     * ================================================================ */
+
+    /** 原厂投影是否严格正方形（true=与 libvrsdk projM 同构；false=旧行为，按视口宽高比修正） */
+    private static volatile boolean SQUARE_FOV = true;
+    public static void setSquareFov(boolean on) { SQUARE_FOV = on; }
+    public static boolean squareFov() { return SQUARE_FOV; }
+
+    /** 原厂 near / far（实抓 projM 反解，见上）。 */
+    private static final float Z_NEAR = 0.1f;
+    private static final float Z_FAR = 200.0f;
+
+    /* ★★ overscan（2026-10-18）：畸变通道的**采样余量**，这是"亮带"的真正解药。
+     *
+     * 原厂实测：眼缓冲 2048×2048 / 面板每眼 1600×1600 = **1.28 倍余量**
+     *   （hvapp32 首帧日志 vp=0,0,2048,2048；面板 3200×1600 SBS 对半 = 1600×1600）
+     *
+     * 为什么必须有：桶形预畸变要把边缘内容**往外推**，采样点必然落到原图边界之外。
+     *   原厂有 1.28x 余量 → 界外仍有真实内容 → 画面完整。
+     *   我们没有余量（FBO 720² 正好等于屏幕）→ 界外被 CLAMP 钳成边缘像素
+     *   → 边缘整片被拉伸 = 用户报的「亮带」。
+     *
+     * 做法：渲染 FOV 按 overscan 放大，场景画得比最终可见范围更宽；
+     *   畸变网格再按原厂映射把它压回 [0,1]，多出来的边被自然裁掉。
+     * 注：不能简单放大 fovY —— perspectiveM 的角定义，tan 值与角不是线性关系。 */
+    private static volatile float OVERSCAN = 1.28f;
+    public static void setOverscan(float k) { OVERSCAN = k < 1f ? 1f : (k > 2f ? 2f : k); }
+    public static float overscan() { return OVERSCAN; }
+
+    /** 按 overscan 放大后的渲染半角 tan（保持小角度处与 fovY 一致）。 */
+    private float renderTanHalf() {
+        return (float) Math.tan(Math.toRadians(fovY()) / 2.0) * OVERSCAN;
+    }
+
+    /** 按 overscan 放大后的等效 fovY（度），供 perspectiveM 用。 */
+    private float renderFovY() {
+        return (float) Math.toDegrees(2.0 * Math.atan(renderTanHalf()));
+    }
+
+    /**
+     * 按原厂语义建投影。
+     *
+     * @param vpw 视口宽 @param vph 视口高
+     * @return 列主序 16
+     */
+    private float[] buildProj(int vpw, int vph) {
+        float[] proj = new float[16];
+        /* 畸变通道在线时按 overscan 放大视场，给预畸变的边界外采样留出真实内容；
+         * 非畸变路径逐位不变（OVERSCAN 不参与）。 */
+        float fov = (CV10_DISTORT_ON == 1) ? renderFovY() : fovY();
+        if (SQUARE_FOV) {
+            // 正方视场：水平与垂直半角相同（原厂 projM[0]==projM[5]）
+            Matrix.perspectiveM(proj, 0, fov, 1.0f, Z_NEAR, Z_FAR);
+        } else {
+            float asp = vph > 0 ? vpw / (float) vph : 1.0f;
+            Matrix.perspectiveM(proj, 0, fov, asp, Z_NEAR, Z_FAR);
+        }
+        /* ★ 只有当 overscan 参与时（畸变开），才把矩阵放大到"渲染覆盖范围"；
+         * 同时**缩回**最终可见范围 —— 两者合起来：场景画得更大，但显示区域不变。
+         * 这里不做缩放，靠采样侧（DistortionPass）压回，见其注释。 */
+        return proj;
+    }
+
+    /**
+     * 把「非正方视口」收成正方（letterbox）：原厂正方形视场只有在正方视口上才不拉伸。
+     *
+     * <p>原理：NDC 的 x/y 都映射到视口整个矩形。视口非正方时，同一 NDC 单位在 x/y 上
+     * 对应的实际米数不同 → 画面被按视口宽高比拉伸。把视口改成内接正方后恢复 1:1。
+     *
+     * @return {x, y, w, h} —— 已居中收口的视口
+     */
+    private static int[] squareViewport(int vx, int vy, int vpw, int vph) {
+        if (!SQUARE_FOV) return new int[] { vx, vy, vpw, vph };
+        int side = Math.min(vpw, vph);
+        if (side <= 0) return new int[] { vx, vy, vpw, vph };
+        int ox = vx + (vpw - side) / 2;
+        int oy = vy + (vph - side) / 2;
+        return new int[] { ox, oy, side, side };
+    }
 
     /* REV-01a P1-9: 死旋钮已删(VER-02 C4/C5 判定 + 本批全仓 grep 复核: setDeskRoll
      *  零调用, 渲染从未消费 mDeskRoll)——原「桌面全局 roll」注释与实现均为遗留残骸,
@@ -67,9 +166,9 @@ public class VrGlRenderer {
         Matrix.rotateM(Rcam, 0, rollImg, 0, 0, 1);
         float[] Veye = new float[16];
         Matrix.multiplyMM(Veye, 0, Rcam, 0, V, 0);
-        float[] proj = new float[16];
-        Matrix.perspectiveM(proj, 0, fovY(), vpw / (float) vph, 0.05f, 200f);
-        s.drawEye(vx, vy, vpw, vph, proj, Veye);
+        float[] proj = buildProj(vpw, vph);          // ★ 原厂正方视场(详见 buildProj 注释)
+        int[] vp = squareViewport(vx, vy, vpw, vph); // ★ 非正方视口 letterbox 收口, 不拉伸
+        s.drawEye(vp[0], vp[1], vp[2], vp[3], proj, Veye);
     }
 
     private volatile Thread mThread;
@@ -94,7 +193,29 @@ public class VrGlRenderer {
      *  (wallScreenDeg: 幕布恒 3.606×2.028m, 4.5m→43.67°)。
      *  单源: DeskScene 海报墙命中代理(z=-WALL_Z)与巨幕投影(mDist=+WALL_Z)同读本旋钮;
      *  广播口=WALL_Z(VdDiagReceiver, 2.0-6.0 钳位)。 */
-    private static volatile float WALL_Z = 4.5f;
+    /* ★★ 原厂对齐（实抓 libvrsdk 运行参数 + hvapp32 已验证的用法）：
+     *   单眼视场 = 47.5° 正方形    ← projM[0] == projM[5] == 2.272673
+     *                                atan(1/2.272673) = 23.75° 半角 → 47.5° 全角
+     *   银幕距离 = 1.0 m           ← hvapp32 sScreenDist（已验证可用）
+     *   near/far   = 0.1 / 200.0   ← projM[10]=-1.0010005、[14]=-0.20010005 联立反解
+     *                                （见 buildProj；早期"near=0.001/far=2.0"是一次解错）
+     *
+     * ★ 注意区分两个"0.2"：
+     *   · viewM[14] = -0.2001 是**厂商相机眼位**的 z 偏移，不是银幕距离
+     *   · 银幕距离是 sScreenDist=1.0，两者不能混为一谈（曾因此把画面缩成一条缝）
+     *   硬约束：dist 必须 < far=200，否则整个银幕被裁掉。
+     *
+     * ★★ 3.0 的来源（不是猜）：hvapp32 的 DeskScene（原厂链路下用户确认"效果正常"的那一份）
+     *   硬编码 mWall z=-3.0，且同场景 mDock z=-2.16 / mLeft z=-2.22 / mHud z=-2.2 —— 几张面板
+     *   构成一个深度序列，银幕在它们**后面**约 0.8 m。自研 DeskScene 是它的同源副本，
+     *   因此 3.0 是"与已验证基线一致"的值。
+     *
+     * ★ 曾误取 1.0（把 hvapp32 的 sScreenDist 当成银幕距离）。sScreenDist 是"视频墙取视场
+     *   内多大矩形"的**占比**参数(screenHalfSize: halfW=min(fill·tanx·d, ...))，不是场景深度。
+     *   取 1.0 后 wallScreenDeg(1.0)=2·atan(1.803/1)=121.97°，而单眼视场只有 47.5° →
+     *   银幕占 2.57 倍视场、画面被放大 2.6 倍 = 用户报的「内容过大」；
+     *   同时 mWall 跑到 -1.0 却把 mDock/-2.16、mLeft/-2.22 留在原处 → 深度序列错乱 = 「距离不对」。 */
+    private static volatile float WALL_Z = 3.0f;
     public static void setWallZ(float z) { WALL_Z = z; }
     public static float wallZ() { return WALL_Z; }
 
@@ -356,6 +477,30 @@ public class VrGlRenderer {
             }
             if (mirror == 2) rotX = 90;              /* 旋转铺满 */
 
+            /* CV10 畸变分支: 开时整帧先画进离屏眼缓冲, swap 前用畸变网格上屏。
+             * ★★ 2026-10-18 对齐 hvapp32：原厂是**每眼一张正方形 FBO**（实测 vp=0,0,2048,2048），
+             *   不是整面板比例。相机投影也是正方 47.5°，两者必须配对，否则一边按面板 aspect
+             *   渲染、一边按正方投影采样 → 画面被横向压缩/拉伸。
+             *   这里 FBO 也取正方（边长 = min(W,H) 取偶），每眼各渲染一次。 */
+            final int eyeSide = eyeSquareSide(W, H);
+            final boolean cv10 = CV10_DISTORT_ON == 1 && ensureEyeFbo(eyeSide, eyeSide);
+            if (cv10) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFbo);
+            }
+
+            /* ATW: 开时先绑离屏 FBO, 并快照「渲染时姿态」(整帧画进 FBO, swap 前再重投影上屏) */
+            boolean atw = ATW_ON == 1;
+            if (atw && ensureAtwRes(W, H)) {
+                synchronized (mPoseLock) { System.arraycopy(mQ, 0, mAtwRenderQ, 0, 4); }
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mAtwFbo);
+            }
+
+            /* ★ 渲染目标尺寸：cv10 时画进正方形 FBO，否则画进 surface。
+             *   下方所有 W/H 使用处都必须换成这个 mRW/mRH，否则视口与 FBO 不匹配
+             *   （正方 FBO 却按面板比例划视口 → 每眼被压成竖条 = 亮边根因）。 */
+            final int mRW = cv10 ? eyeSide : W;
+            final int mRH = cv10 ? eyeSide : H;
+
             GLES20.glClearColor(0f, 0f, 0f, 1f);
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
             GLES20.glUseProgram(prog);
@@ -370,7 +515,7 @@ public class VrGlRenderer {
             /* DEV-DISTORT H4: distgrid=镜上对照网格诊断态(独占画面, 不走任何常规绘制);
              * 关(默认)时本分支短路, 下方路径与旧版逐位一致。 */
             if (LensWarp.grid()) {
-                drawDistGrid(W, H);
+                drawDistGrid(mRW, mRH);
             } else if (m3dof) {
                 /* SBS 双视口,左右眼同姿(3DoF);roll 对齐面板几何(SBS-B: 左+90/右-90)。
                  * SBS 3D:左眼取左半幅、右眼取右半幅(uCrop 半窗),宽高比按单眼内容算 */
@@ -382,47 +527,77 @@ public class VrGlRenderer {
                         com.vrglass.glasstheater.desk.DeskScene sc = mScene;
                         sc.setBootRoll(rotX);
                         sc.setHeadPose(snapshotQ());
-                        drawSceneEye(sc, snapshotView(), 0, 0, W, H, 0);   // 镜下实测(2026-10-08): 场景无 roll 才正
+                        drawSceneEye(sc, snapshotView(), 0, 0, mRW, mRH, 0);   // 镜下实测(2026-10-08): 场景无 roll 才正
                     }
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
-                            xform, cx0, cy0, cx1, cy1, 0, 0, W, H, vw2, vh2b, rotX);
+                            xform, cx0, cy0, cx1, cy1, 0, 0, mRW, mRH, vw2, vh2b, rotX, 0f);
                 } else {
                 if (mScene != null) {
                     com.vrglass.glasstheater.desk.DeskScene sc = mScene;
                     sc.setBootRoll(rL);
                     sc.setHeadPose(snapshotQ());
                     float[] V = snapshotView();
-                    drawSceneEye(sc, V, 0, 0, W / 2, H, rL);     // 场景与 boot/视频墙同规则: 每眼 rL/rR(boot 实测正立佐证)
+                    drawSceneEye(sc, V, 0, 0, mRW / 2, mRH, rL);     // 场景与 boot/视频墙同规则: 每眼 rL/rR(boot 实测正立佐证)
                     sc.setBootRoll(rR);
-                    drawSceneEye(sc, V, W / 2, 0, W / 2, H, rR);
+                    drawSceneEye(sc, V, mRW / 2, 0, mRW / 2, mRH, rR);
                 }
                 if (mSbs3d) {
+                    final float ipdHalf = IPD_M * 0.5f;
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
-                            xform, cx0, cy0, midX, cy1, 0, 0, W / 2, H, eyeW, vh2b, rL);
+                            xform, cx0, cy0, midX, cy1, 0, 0, mRW / 2, mRH, eyeW, vh2b, rL, ipdHalf);
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
-                            xform, midX, cy0, cx1, cy1, W / 2, 0, W / 2, H, eyeW, vh2b, rR);
+                            xform, midX, cy0, cx1, cy1, mRW / 2, 0, mRW / 2, mRH, eyeW, vh2b, rR, -ipdHalf);
                 } else {
+                    final float ipdHalf = IPD_M * 0.5f;
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
-                            xform, cx0, cy0, cx1, cy1, 0, 0, W / 2, H, vw2, vh2b, rL);
+                            xform, cx0, cy0, cx1, cy1, 0, 0, mRW / 2, mRH, vw2, vh2b, rL, ipdHalf);
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
-                            xform, cx0, cy0, cx1, cy1, W / 2, 0, W / 2, H, vw2, vh2b, rR);
+                            xform, cx0, cy0, cx1, cy1, mRW / 2, 0, mRW / 2, mRH, vw2, vh2b, rR, -ipdHalf);
                 }
                 }
             } else if (mode == 0) {
-                drawViewport(aPos, uXform, 0, 0, W, H, vw2, vh2b, rotX, mFill, mScale);
+                drawViewport(aPos, uXform, 0, 0, mRW, mRH, vw2, vh2b, rotX, mFill, mScale);
             } else {
                 int rL = ((mode == 1) ? -90 : 90) + rotX;
                 int rR = ((mode == 1) ? 90 : -90) + rotX;
                 if (mSbs3d) {
                     GLES20.glUniform4f(uCrop, cx0, cy0, midX, cy1);
-                    drawViewport(aPos, uXform, 0, 0, W / 2, H, eyeW, vh2b, rL, mFill, mScale);
+                    drawViewport(aPos, uXform, 0, 0, mRW / 2, mRH, eyeW, vh2b, rL, mFill, mScale);
                     GLES20.glUniform4f(uCrop, midX, cy0, cx1, cy1);
-                    drawViewport(aPos, uXform, W / 2, 0, W / 2, H, eyeW, vh2b, rR, mFill, mScale);
+                    drawViewport(aPos, uXform, mRW / 2, 0, mRW / 2, mRH, eyeW, vh2b, rR, mFill, mScale);
                 } else {
-                    drawViewport(aPos, uXform, 0, 0, W / 2, H, vw2, vh2b, rL, mFill, mScale);
-                    drawViewport(aPos, uXform, W / 2, 0, W / 2, H, vw2, vh2b, rR, mFill, mScale);
+                    drawViewport(aPos, uXform, 0, 0, mRW / 2, mRH, vw2, vh2b, rL, mFill, mScale);
+                    drawViewport(aPos, uXform, mRW / 2, 0, mRW / 2, mRH, vw2, vh2b, rR, mFill, mScale);
                 }
             }
+            /* CV10 畸变分支: 解绑 FBO, 用 32×32 畸变网格把眼缓冲上屏(原厂 getUV 复刻) */
+            if (cv10) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                drawCv10Distort(W, H);      /* 上屏用的是 surface 尺寸, 不是 FBO 尺寸 */
+            }
+
+            /* ATW: swap 前解绑 FBO, 用「最新姿态」相对「渲染时姿态」的差旋转重投影上屏 */
+            if (atw && mAtwFbo != 0) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                drawAtwPass(W, H);
+            }
+
+            /* 畸变标定网格: 叠加在最终画面之上(眼镜屏全幅, 不动场景) */
+            {
+                int gm = CV10_GRID;
+                if (gm != 0) {
+                    if (gm == 2 && cv10) {
+                        // 经畸变: 先在离屏 FBO 里画原始网格, 再走同一条畸变上屏 → 可看畸变对网格的作用
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFbo);
+                        drawGrid(eyeSide, eyeSide);
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                        drawCv10Distort(W, H);
+                    } else {
+                        drawGrid(W, H);
+                    }
+                }
+            }
+
             /* DEV-KNOB: swap 段计时起点=渲染段终点(渲染段含 fStartNs 起的 updateTexImage+draw 全程) */
             long swap0Ns = android.os.SystemClock.elapsedRealtimeNanos();
             EGL14.eglSwapBuffers(disp, eglOut);
@@ -449,6 +624,16 @@ public class VrGlRenderer {
         if (mProgWarp > 0) GLES20.glDeleteProgram(mProgWarp);
         if (mProgGrid > 0) GLES20.glDeleteProgram(mProgGrid);
         mProgWarp = 0; mProgGrid = 0;
+        /* ATW 资源随 context 销毁 */
+        if (mProgAtw > 0) GLES20.glDeleteProgram(mProgAtw);
+        if (mAtwFbo != 0) GLES20.glDeleteFramebuffers(1, new int[]{mAtwFbo}, 0);
+        if (mAtwTex != 0) GLES20.glDeleteTextures(1, new int[]{mAtwTex}, 0);
+        mProgAtw = 0; mAtwFbo = 0; mAtwTex = 0;
+        /* CV10 畸变分支资源 */
+        if (mDistPass != null) mDistPass.release();
+        if (mEyeFbo != 0) GLES20.glDeleteFramebuffers(1, new int[]{mEyeFbo}, 0);
+        if (mEyeTex != 0) GLES20.glDeleteTextures(1, new int[]{mEyeTex}, 0);
+        mEyeFbo = 0; mEyeTex = 0; mDistBuiltAspect = -1f;
         GLES20.glDeleteTextures(1, tex, 0);
         EGL14.eglMakeCurrent(disp, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
         EGL14.eglDestroySurface(disp, eglOut);
@@ -463,12 +648,12 @@ public class VrGlRenderer {
      */
     private void drawEye3d(int prog, int aPos, int aUV, int uMVP, int uST, int uCrop, int uTex,
             float[] xform, float cx0, float cy0, float cx1, float cy1,
-            int vx, int vy, int vpw, int vph, int contW, int contH, int rollImg) {
+            int vx, int vy, int vpw, int vph, int contW, int contH, int rollImg, float eyeX) {
         /* DEV-DISTORT H2: 畸变预校正开且 3D 场景在线 → 换 warp mesh 路径(华为同款思路);
          * off(默认)或纯视频路径(mScene==null)走下方原代码, 与旧版逐位一致。
          * warp 只动「采哪里的纹」, MVP/roll/FOV/轴系与原路径同一公式(H3 镜像), 投影零改动。 */
         if (mScene != null && LensWarp.enabled() && ensureWarpRes()) {
-            drawEye3dWarp(xform, cx0, cy0, cx1, cy1, vx, vy, vpw, vph, contW, contH, rollImg);
+            drawEye3dWarp(xform, cx0, cy0, cx1, cy1, vx, vy, vpw, vph, contW, contH, rollImg, eyeX);
             return;
         }
         GLES20.glUseProgram(prog);
@@ -505,10 +690,12 @@ public class VrGlRenderer {
         float halfH = halfW / aspect;
 
         float[] V = rotMatFromQuat(new float[]{-G[0], -G[1], -G[2], G[3]});  // R(G)ᵀ
-        float[] proj = new float[16];
-        Matrix.perspectiveM(proj, 0, fovY(), vpw / (float) vph, 0.05f, 200f);
+        float[] proj = buildProj(vpw, vph);          // ★ 原厂正方视场(详见 buildProj 注释)
         float[] Rcam = new float[16];
         Matrix.setIdentityM(Rcam, 0);
+        /* IPD 立体视差(docs/眼镜硬件既定事实-可移植参数.md §一.3): 相机沿 X 平移 eyeX。
+         *   eyeX=0(默认)时 translateM 是单位平移, 逐位同旧行为(零回归)。 */
+        Matrix.translateM(Rcam, 0, eyeX, 0f, 0f);
         Matrix.rotateM(Rcam, 0, rollImg, 0, 0, 1);       // 相机 roll +rollImg(实测:-号会 180° 颠倒)
         float[] Veye = new float[16];
         Matrix.multiplyMM(Veye, 0, Rcam, 0, V, 0);
@@ -525,7 +712,8 @@ public class VrGlRenderer {
         mQuadUV.position(0);
         mQuadUV.put(new float[]{0, 0, 1, 0, 0, 1, 1, 1}).position(0);
 
-        GLES20.glViewport(vx, vy, vpw, vph);
+        int[] vpSq = squareViewport(vx, vy, vpw, vph);     // ★ 与场景同一收口, 两者不许错位
+        GLES20.glViewport(vpSq[0], vpSq[1], vpSq[2], vpSq[3]);
         GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 0, mQuadPos);
         GLES20.glEnableVertexAttribArray(aPos);
         GLES20.glVertexAttribPointer(aUV, 2, GLES20.GL_FLOAT, false, 0, mQuadUV);
@@ -535,17 +723,71 @@ public class VrGlRenderer {
 
     private static final float[] AX_A = qFromAxisAngle(1, 0, 0, -90);  // ẑ上→+Y
     private static final float[] AX_B = qFromAxisAngle(1, 0, 0, 90);   // 体轴约定 fwd=+Y,up=+Z
-    private static final float FOV_Y = 78f;
+    /* 原厂单眼视场 47.5°（实抓 projM[0]=projM[5]=2.272673 → atan(1/2.272673)=23.75° 半角） */
+    private static final float FOV_Y = 47.5f;
+
+    /* ---- 眼镜硬件既定事实(docs/眼镜硬件既定事实-可移植参数.md §一.3):
+     *   瞳距 IPD = ±0.0315m(双眼 63mm)。加 IPD 立体视差 = 左右眼相机各平移 ±IPD/2。
+     *   默认 0 = 关闭(逐位同旧行为); >0 时左眼 +IPD/2、右眼 -IPD/2。
+     *   静态宿主旋钮(与 FOV_Y_OVERRIDE/WALL_Z 同模式, 已有先例)。 ---- */
+    private static volatile float IPD_M = 0f;
+    /** 设瞳距(米, 0=关, 出厂真值 0.063)。广播口见 VdDiagReceiver。 */
+    public static void setIpd(float m) { IPD_M = m < 0f ? 0f : m; }
+    public static float ipd() { return IPD_M; }
+
+    /* ================================================================
+     * CV10 原厂畸变分支(docs/12_原厂畸变移植分支.md)
+     * 与旧的 LensWarp 完全独立: 作用于**整面板**(3200×1600), 算法来自原厂 getUV 的复刻。
+     * 形态: 场景先渲染到离屏眼缓冲(FBO, 面板比例) → 32×32 畸变网格上屏。
+     * 默认 0 = 关(逐位同旧); 1 = 开。
+     * ================================================================ */
+    private static volatile int CV10_DISTORT_ON = 0;
+    public static void setCv10Distort(int on) { CV10_DISTORT_ON = on == 0 ? 0 : 1; }
+    public static int cv10Distort() { return CV10_DISTORT_ON; }
+    /** 畸变强度 0..1.5(镜下 A/B 扫参; 1=全量原厂)。 */
+    private static volatile float CV10_STRENGTH = 1f;
+    public static void setCv10Strength(float s) { CV10_STRENGTH = s; }
+    public static float cv10Strength() { return CV10_STRENGTH; }
+
+    /* ---- 畸变标定网格: 0=关 1=原始(不畸变) 2=经畸变网格(与原厂同路) ---- */
+    private static volatile int CV10_GRID = 0;
+    public static void setCv10Grid(int m) { CV10_GRID = (m < 0 || m > 2) ? 0 : m; }
+    public static int cv10Grid() { return CV10_GRID; }
+    private int mGridProg, mGridPos, mGridColor;
+    private FloatBuffer mGridVerts;
+
+    private com.vrglass.glasstheater.distort.DistortionPass mDistPass;
+    private int mEyeFbo, mEyeTex, mEyeW, mEyeH;
+    private float mDistBuiltAspect = -1f;
+    private float mDistBuiltStrength = -1f;
+
+    /* ---- ATW(异步时间扭曲)应用侧等效复刻(原厂 libvrsdk.so GLSL 明文逆向, docs/眼镜硬件既定事实-可移植参数.md 无此项, 见逆向):
+     *   原厂数学: proj = mix(uMovMatrix*tex, uMovMatrix2*tex, aGridPosition.x) —— 顶点级双姿态重投影。
+     *   我们等效: 渲染到 FBO → swap 前用「最新姿态」相对「渲染时姿态」的差旋转重投影 FBO → 上屏。
+     *   默认 0 = 关(直接上屏, 逐位同旧); 1 = 开(两段式: FBO → ATW warp → 上屏)。 ---- */
+    private static volatile int ATW_ON = 0;
+    public static void setAtw(int on) { ATW_ON = on == 0 ? 0 : 1; }
+    public static int atw() { return ATW_ON; }
+
     private final FloatBuffer mQuadPos = ByteBuffer.allocateDirect(12 * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
     private final FloatBuffer mQuadUV = ByteBuffer.allocateDirect(8 * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
 
+    /* ---- ATW 资源: 离屏 FBO + 纹理(渲染目标), 全屏 warp quad, 双姿态快照 ---- */
+    private int mAtwFbo, mAtwTex;          // 0=未建
+    private int mProgAtw;                  // 0=未建
+    private int mAAtwPos, mAUAtw, mAUAtwTex, mAUAtwM1, mAUAtwM2;
+    private FloatBuffer mAtwQuad;          // 全屏 quad 顶点(NDC)
+    private final float[] mAtwRenderQ = new float[4];   // 渲染时姿态(渲染 FBO 前快照)
+    private final float[] mAtwLatestQ = new float[4];   // 上屏时最新姿态(swap 前快照)
+    private final float[] mAtwDeltaQ = new float[4];    // delta = conj(render) * latest
+
     /* ---- DEV-DISTORT H1: 镜片畸变预校正 GL 资源(懒建, 首次 diston 才编译/烘焙; off=全 null 零开销) ----
      * 网格静态烘焙一次(33×25 段, EXP-04 §3-A 建议 32×24 足够), 每帧只更新 4 个 uniform,
      * 零逐帧堆分配(位姿/MVP 全部走预分配 scratch)。draw call 与 quad 路径 1:1(每眼仍 1 次)。 */
     private int mProgWarp;                 // 0=未建
-    private int mWPos, mWMVP, mWST, mWCrop, mWTex, mWQuad, mWNdc, mWK, mWC, mWS;
+    private int mWPos, mWMVP, mWST, mWCrop, mWTex, mWQuad, mWNdc, mWK, mWC, mWS, mWD, mWDOn;
     private FloatBuffer mMeshPos;          // 单位平面网格顶点[-1,1]²(z=0), 静态
     private java.nio.ShortBuffer mMeshIdx; // 三角形索引, 静态
     private int mMeshIdxCount;
@@ -608,7 +850,7 @@ public class VrGlRenderer {
     /** warp 版单眼巨幕——位姿/MVP 逐行镜像 drawEye3d(两处同源, 勿单边修改);
      * 差异仅: progWarp + 静态 33×25 网格 + 着色器内 UV 预扭曲。 */
     private void drawEye3dWarp(float[] xform, float cx0, float cy0, float cx1, float cy1,
-            int vx, int vy, int vpw, int vph, int contW, int contH, int rollImg) {
+            int vx, int vy, int vpw, int vph, int contW, int contH, int rollImg, float eyeX) {
         GLES20.glUseProgram(mProgWarp);
         // P3 迭代五: 同 drawEye3d——场景面板抢占 unit0 OES 绑定后墙须显式回绑媒体纹理
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
@@ -628,8 +870,12 @@ public class VrGlRenderer {
         float aspect = contH > 0 ? contW / (float) contH : 16f / 9f;
         float halfH = halfW / aspect;
 
-        Matrix.perspectiveM(mSProj, 0, fovY(), vpw / (float) vph, 0.05f, 200f);
+        /* ★ 与主路径同源的正方视场投影(见 buildProj 注释); 下面 nX/nY 的推导依赖
+         *   「NDC x/y 都按 fovY 的半角 tan 归一」, 正方视场下该项对两轴一致。 */
+        System.arraycopy(buildProj(vpw, vph), 0, mSProj, 0, 16);
         Matrix.setIdentityM(mSRcam, 0);
+        /* IPD 立体视差(与 drawEye3d 同源): eyeX=0 时为单位平移, 逐位同旧。 */
+        Matrix.translateM(mSRcam, 0, eyeX, 0f, 0f);
         Matrix.rotateM(mSRcam, 0, rollImg, 0, 0, 1);
         Matrix.multiplyMM(mSVeye, 0, mSRcam, 0, mSV, 0);
         Matrix.multiplyMM(mSmvp, 0, mSProj, 0, mSVeye, 0);
@@ -638,7 +884,9 @@ public class VrGlRenderer {
         /* 巨幕角点在该眼视口 NDC 的半径(与 d 无关: 分子分母同含 d;随 scale/aspect/FOV 变) */
         float t = (float) Math.tan(Math.toRadians(fovY()) / 2f);
         float tanH = (float) Math.tan(Math.toRadians(mScreenDeg) / 2f) * scale;
-        float nX = tanH / (t * (vpw / (float) vph));
+        /* 正方视场: NDC 两轴同一尺度 → nX/nY 都只除以 t */
+        float aspX = SQUARE_FOV ? 1.0f : (vpw / (float) vph);
+        float nX = tanH / (t * aspX);
         float nY = tanH / (t * aspect);
         float k0 = LensWarp.k0(), k1 = LensWarp.k1(), k2 = LensWarp.k2(), k3 = LensWarp.k3();
         float r2c = nX * nX + nY * nY;
@@ -649,8 +897,12 @@ public class VrGlRenderer {
         GLES20.glUniform4f(mWK, k0, k1, k2, k3);
         GLES20.glUniform2f(mWC, LensWarp.cx(), LensWarp.cy());
         GLES20.glUniform1f(mWS, ws);
+        /* 色散(docs/眼镜硬件既定事实-可移植参数.md §四): 默认关 → uWDOn=0, 单通道同旧 */
+        GLES20.glUniform4f(mWD, LensWarp.d0(), LensWarp.d1(), LensWarp.d2(), LensWarp.d3());
+        GLES20.glUniform1f(mWDOn, LensWarp.dispersion() ? 1f : 0f);
 
-        GLES20.glViewport(vx, vy, vpw, vph);
+        int[] vpW = squareViewport(vx, vy, vpw, vph);      // ★ 与主路径同一收口
+        GLES20.glViewport(vpW[0], vpW[1], vpW[2], vpW[3]);
         mMeshPos.position(0);
         GLES20.glVertexAttribPointer(mWPos, 3, GLES20.GL_FLOAT, false, 0, mMeshPos);
         GLES20.glEnableVertexAttribArray(mWPos);
@@ -673,9 +925,12 @@ public class VrGlRenderer {
         mWK = GLES20.glGetUniformLocation(p, "uWK");
         mWC = GLES20.glGetUniformLocation(p, "uWC");
         mWS = GLES20.glGetUniformLocation(p, "uWS");
+        mWD = GLES20.glGetUniformLocation(p, "uWD");
+        mWDOn = GLES20.glGetUniformLocation(p, "uWDOn");
         buildWarpMesh();
         if (mWPos < 0 || mWMVP < 0 || mWST < 0 || mWCrop < 0 || mWTex < 0
                 || mWQuad < 0 || mWNdc < 0 || mWK < 0 || mWC < 0 || mWS < 0
+                || mWD < 0 || mWDOn < 0
                 || mMeshIdxCount == 0) {
             GLES20.glDeleteProgram(p);
             android.util.Log.w(TAG, "DEV-DISTORT warp 资源构建失败, 回落原路径");
@@ -686,6 +941,287 @@ public class VrGlRenderer {
         android.util.Log.i(TAG, "DEV-DISTORT warp mesh 就绪 " + WARP_SEG_X + "x" + WARP_SEG_Y
                 + " 段 k=" + LensWarp.state());
         return true;
+    }
+
+    /* ================================================================
+     * ATW(异步时间扭曲)应用侧等效复刻 —— 原厂 libvrsdk.so GLSL 明文逆向
+     * 原厂顶点着色器(两套: 单通道 + R/G/B 色散通道)核心:
+     *   vec3 left  = vec3(uMovMatrix  * vec4(aTexCoordG, -1, 1));
+     *   vec3 right = vec3(uMovMatrix2 * vec4(aTexCoordG, -1, 1));
+     *   vec3 proj  = mix(left, right, aGridPosition.x);
+     *   float projIZ = 1.0 / max(proj.z, 0.00001);
+     *   oTexCoord = vec2(proj.x * projIZ, proj.y * projIZ);
+     * 即: 两个「投影逆矩阵」(渲染时旧姿态 / 上屏时新姿态)按网格顶点位置混合,
+     * 把屏幕坐标反投影到纹理坐标 → 整帧被重投影到新视角。
+     * 我们等效: 渲染到 FBO 后, 用 delta=conj(renderQ)*latestQ 构造旋转矩阵,
+     * 在 swap 前做一次全屏重投影, 补偿「渲染开始→光子到达」这 ~1 帧的头动。
+     * ================================================================ */
+
+    /* ================================================================
+     * CV10 原厂畸变分支 —— 离屏眼缓冲 + 畸变上屏
+     * ================================================================ */
+
+    /**
+     * 每眼正方缓冲的边长（对齐原厂 2048×2048/眼）。
+     *
+     * <p>原厂实测（hvapp32 首帧日志 {@code vp=0,0,2048,2048}）：厂商 prepareSwapchain 直接把
+     * GL viewport 设成每眼正方形，相机投影 projM[0]==projM[5] 也是正方形 —— 二者配对，
+     * 所以画面在任何面板比例下都不被拉伸。我们此前用整面板比例(2640×1080)建 FBO，
+     * 却用正方投影渲染，导致 FBO 内的像素被横向摊开 → 采样回面板时压缩 → 亮边/拉伸。
+     *
+     * <p>取 {@code min(W,H)} 并按 4 对齐（GPU 对未对齐尺寸可能降速），上限 2048 与原厂一致。
+     */
+    private static int eyeSquareSide(int W, int H) {
+        int s = Math.min(W, H);
+        if (s > 2048) s = 2048;
+        s &= ~3;                    // 4 对齐
+        return s <= 0 ? 256 : s;
+    }
+
+    /** 懒建眼缓冲(正方形, RGBA8888) + 畸变 pass; 尺寸不变则复用。仅 GL 线程。 */
+    private boolean ensureEyeFbo(int w, int h) {
+        if (w <= 0 || h <= 0) return false;
+        if (mEyeFbo != 0 && mEyeW == w && mEyeH == h) {
+            syncDistParams(w / (float) h);
+            return true;
+        }
+        if (mEyeFbo != 0) {
+            GLES20.glDeleteFramebuffers(1, new int[]{mEyeFbo}, 0);
+            GLES20.glDeleteTextures(1, new int[]{mEyeTex}, 0);
+            mEyeFbo = 0; mEyeTex = 0;
+        }
+        int[] t = new int[1];
+        GLES20.glGenTextures(1, t, 0);
+        mEyeTex = t[0];
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mEyeTex);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        /* ★ 2026-10-18 复盘：REPEAT 实测是错误的 —— 顶部出现一块"从底部滚上来"的画面，
+         * 正是 v 越界后被环绕取到对边的典型现象。改回 CLAMP_TO_EDGE。
+         *
+         * 根因不在环绕模式，而在**喂给 uMovMatrix 的输入**：
+         * 实测 aTexCoord = -3.4（.shots/grab_vbo2.bin attrib1 off=0x10），但
+         * 只有当输入是 [-1,1] 时，该矩阵才把 (-1,-1)->(0.04,0.08)、(+1,+1)->(1.05,1.10)，
+         * 恰好铺满 [0,1]。喂 -3.4 会得到 -0.78（越界）→ 越界部分被 CLAMP 拉成亮带。
+         * 所以正确做法是：UV 必须落在 [0,1]，不能靠环绕去"包住"越界。 */
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+        int[] fb = new int[1];
+        GLES20.glGenFramebuffers(1, fb, 0);
+        mEyeFbo = fb[0];
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFbo);
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, mEyeTex, 0);
+        int st = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        if (st != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            android.util.Log.w(TAG, "CV10 眼缓冲 FBO 不完整 0x" + Integer.toHexString(st));
+            GLES20.glDeleteFramebuffers(1, fb, 0);
+            GLES20.glDeleteTextures(1, t, 0);
+            mEyeFbo = 0; mEyeTex = 0;
+            return false;
+        }
+        mEyeW = w; mEyeH = h;
+        if (mDistPass == null) mDistPass = new com.vrglass.glasstheater.distort.DistortionPass();
+        mDistBuiltAspect = -1f;
+        syncDistParams(w / (float) h);
+        android.util.Log.i(TAG, "CV10 畸变眼缓冲就绪 " + w + "x" + h);
+        return true;
+    }
+
+    /** 参数(宽高比/强度)变化时重烘焙网格。 */
+    private void syncDistParams(float aspect) {
+        if (mDistPass == null) return;
+        float s = CV10_STRENGTH;
+        if (Math.abs(aspect - mDistBuiltAspect) < 1e-6f && Math.abs(s - mDistBuiltStrength) < 1e-6f) return;
+        mDistPass.setStrength(s);
+        if (!mDistPass.ready()) mDistPass.build(aspect);
+        else mDistPass.rebake(aspect);
+        mDistBuiltAspect = aspect;
+        mDistBuiltStrength = s;
+    }
+
+    private void drawCv10Distort(int W, int H) {
+        if (mDistPass == null || !mDistPass.ready() || mEyeTex == 0) return;
+        mDistPass.draw(mEyeTex, W, H);
+    }
+
+    /**
+     * 畸变标定网格(GL 线程)。画等间距方格 + 中心十字 + 每 1/4 处加粗线。
+     *
+     * <p>用途(静态即可判定): 镜片若是桶形, 方格在镜内会呈"中间密、边缘疏"或整体外鼓;
+     * 若格子是**直的且等间距**, 说明该方向无畸变或畸变被抵消。头转动再对比一次:
+     * 格子随画面整体平移 = 正常; 格子被"扯开/拖影" = 姿态与渲染不同步(另一类问题)。
+     */
+    private void drawGrid(int W, int H) {
+        if (mGridProg == 0) {
+            mGridProg = buildGridProgram();
+            if (mGridProg == 0) return;
+            mGridPos = GLES20.glGetAttribLocation(mGridProg, "aPos");
+            mGridColor = GLES20.glGetUniformLocation(mGridProg, "uColor");
+            // 16×16 格 + 分隔线, 顶点用 NDC 直线
+            mGridVerts = ByteBuffer.allocateDirect((17 * 2 + 17 * 2) * 2 * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+            for (int i = 0; i <= 16; i++) {
+                float t = i / 8f - 1f;
+                mGridVerts.put(t).put(-1f).put(t).put(1f);   // 竖线
+                mGridVerts.put(-1f).put(t).put(1f).put(t);   // 横线
+            }
+            mGridVerts.position(0);
+        }
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        GLES20.glDisable(GLES20.GL_BLEND);
+        GLES20.glDisable(GLES20.GL_CULL_FACE);
+        GLES20.glUseProgram(mGridProg);
+        GLES20.glViewport(0, 0, W, H);
+        GLES20.glLineWidth(2f);
+        GLES20.glUniform4f(mGridColor, 1f, 1f, 1f, 1f);
+        mGridVerts.position(0);
+        GLES20.glVertexAttribPointer(mGridPos, 2, GLES20.GL_FLOAT, false, 0, mGridVerts);
+        GLES20.glEnableVertexAttribArray(mGridPos);
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, 17 * 2 * 2);
+    }
+
+    private static int buildGridProgram() {
+        String vs = "attribute vec2 aPos;\n"
+                + "uniform vec4 uColor;\n"
+                + "varying vec4 vC;\n"
+                + "void main(){ gl_Position = vec4(aPos, 0.0, 1.0); vC = uColor; }";
+        String fs = "precision mediump float;\n"
+                + "varying vec4 vC;\n"
+                + "void main(){ gl_FragColor = vC; }";
+        int[] ok = new int[1];
+        int v = GLES20.glCreateShader(GLES20.GL_VERTEX_SHADER);
+        GLES20.glShaderSource(v, vs); GLES20.glCompileShader(v);
+        GLES20.glGetShaderiv(v, GLES20.GL_COMPILE_STATUS, ok, 0);
+        if (ok[0] != GLES20.GL_TRUE) { GLES20.glDeleteShader(v); return 0; }
+        int fsh = GLES20.glCreateShader(GLES20.GL_FRAGMENT_SHADER);
+        GLES20.glShaderSource(fsh, fs); GLES20.glCompileShader(fsh);
+        GLES20.glGetShaderiv(fsh, GLES20.GL_COMPILE_STATUS, ok, 0);
+        if (ok[0] != GLES20.GL_TRUE) { GLES20.glDeleteShader(v); GLES20.glDeleteShader(fsh); return 0; }
+        int p = GLES20.glCreateProgram();
+        GLES20.glAttachShader(p, v); GLES20.glAttachShader(p, fsh);
+        GLES20.glLinkProgram(p);
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0);
+        GLES20.glDeleteShader(v); GLES20.glDeleteShader(fsh);
+        if (ok[0] != GLES20.GL_TRUE) { GLES20.glDeleteProgram(p); return 0; }
+        return p;
+    }
+
+    /** 懒建 ATW FBO + 全屏 quad(仅 GL 线程;失败置 -1 回落直上屏)。 */
+    private boolean ensureAtwRes(int w, int h) {
+        if (mProgAtw != 0) {
+            if (mAtwFbo != 0) return mProgAtw > 0;
+            mProgAtw = 0;   // FBO 丢了(尺寸变了会重建), 程序保留重挂
+        }
+        // 全屏 quad(NDC 两个三角形)
+        if (mAtwQuad == null) {
+            mAtwQuad = ByteBuffer.allocateDirect(4 * 2 * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+            mAtwQuad.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1}).position(0);
+        }
+        // 离屏纹理 + FBO
+        int[] t = new int[1];
+        GLES20.glGenTextures(1, t, 0);
+        mAtwTex = t[0];
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mAtwTex);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+        int[] f = new int[1];
+        GLES20.glGenFramebuffers(1, f, 0);
+        mAtwFbo = f[0];
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mAtwFbo);
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, mAtwTex, 0);
+        int st = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        if (st != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            android.util.Log.w(TAG, "ATW FBO 不完整 0x" + Integer.toHexString(st) + ", 回落直上屏");
+            GLES20.glDeleteFramebuffers(1, f, 0);
+            GLES20.glDeleteTextures(1, t, 0);
+            mAtwFbo = 0; mAtwTex = 0;
+            return false;
+        }
+        // ATW warp 程序
+        if (mProgAtw == 0) {
+            int p = buildAtwProgram();
+            if (p == 0) { mProgAtw = -1; return false; }
+            mProgAtw = p;
+            mAAtwPos = GLES20.glGetAttribLocation(p, "aPos");
+            mAUAtwTex = GLES20.glGetUniformLocation(p, "uTex");
+            mAUAtwM1 = GLES20.glGetUniformLocation(p, "uRot");   // 复用 mAUAtwM1 存 uRot; mAUAtwM2 弃用
+        }
+        android.util.Log.i(TAG, "ATW FBO " + w + "x" + h + " 就绪");
+        return true;
+    }
+
+    /** ATW 全屏重投影着色器: 对采样 UV 应用 delta 旋转, 把 FBO(旧姿态)画面重投影到新姿态视角。
+     *  简化自原厂 mix 双矩阵数学: uRot = delta 旋转矩阵(3x3, 作用在 [-1,1] NDC 上),
+     *  采样 UV = 0.5 + 0.5 * (uRot * ndc).xy(仅 x/y, 忽略 z 透视, 3DoF 下够用)。 */
+    private static int buildAtwProgram() {
+        String vs = "attribute vec2 aPos;\n"
+                + "uniform mat3 uRot;\n"
+                + "varying vec2 vTC;\n"
+                + "void main(){"
+                + " gl_Position = vec4(aPos, 0.0, 1.0);"
+                + " vec3 ndc = vec3(aPos, 1.0);"
+                + " vec3 r = uRot * ndc;"
+                + " vTC = vec2(r.x, r.y) * 0.5 + 0.5; }";
+        String fs = "precision mediump float;\n"
+                + "uniform sampler2D uTex;\n"
+                + "varying vec2 vTC;\n"
+                + "void main(){"
+                + " if (vTC.x < 0.0 || vTC.x > 1.0 || vTC.y < 0.0 || vTC.y > 1.0)"
+                + "   gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);"
+                + " else gl_FragColor = texture2D(uTex, vTC); }";
+        return buildLinkedProgram(vs, fs);
+    }
+
+    /** ATW swap 前重投影: 用最新姿态相对渲染时姿态的差旋转, 把 FBO 纹理重投影到屏幕。
+     *  数学与原厂一致(投影逆矩阵混合), 简化: uMov1=渲染视角(单位, FBO 即此视角), uMov2=delta 旋转。 */
+    private void drawAtwPass(int W, int H) {
+        if (mProgAtw <= 0 || mAtwTex == 0) return;
+        synchronized (mPoseLock) { System.arraycopy(mQ, 0, mAtwLatestQ, 0, 4); }
+        /* delta = conj(render) * latest —— 渲染后头又转了多少 */
+        float rx = mAtwRenderQ[0], ry = mAtwRenderQ[1], rz = mAtwRenderQ[2], rw = mAtwRenderQ[3];
+        float lx = mAtwLatestQ[0], ly = mAtwLatestQ[1], lz = mAtwLatestQ[2], lw = mAtwLatestQ[3];
+        mAtwDeltaQ[0] = rw * lx - rx * lw - ry * lz + rz * ly;
+        mAtwDeltaQ[1] = rw * ly + rx * lz - ry * lw - rz * lx;
+        mAtwDeltaQ[2] = rw * lz - rx * ly + ry * lx - rz * lw;
+        mAtwDeltaQ[3] = rw * lw + rx * lx + ry * ly + rz * lz;
+        float n = (float) Math.sqrt(mAtwDeltaQ[0] * mAtwDeltaQ[0] + mAtwDeltaQ[1] * mAtwDeltaQ[1]
+                + mAtwDeltaQ[2] * mAtwDeltaQ[2] + mAtwDeltaQ[3] * mAtwDeltaQ[3]);
+        /* 静止(delta≈0)也必须把 FBO 原样上屏(等价直上屏), 不能 return —— 否则黑屏 */
+        if (n < 1e-6f) {
+            mAtwDeltaQ[0] = 0f; mAtwDeltaQ[1] = 0f; mAtwDeltaQ[2] = 0f; mAtwDeltaQ[3] = 1f;
+        } else {
+            mAtwDeltaQ[0] /= n; mAtwDeltaQ[1] /= n; mAtwDeltaQ[2] /= n; mAtwDeltaQ[3] /= n;
+        }
+
+        /* delta 旋转 → 3x3 矩阵(列主序), 取共轭 = 反向补偿头动, 作用在 NDC [-1,1] */
+        float[] m2 = new float[16];
+        rotMatFromQuat(new float[]{mAtwDeltaQ[0], mAtwDeltaQ[1], mAtwDeltaQ[2], -mAtwDeltaQ[3]}, m2);
+        float[] rot3 = {m2[0], m2[1], m2[2], m2[4], m2[5], m2[6], m2[8], m2[9], m2[10]};
+
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        GLES20.glDisable(GLES20.GL_BLEND);
+        GLES20.glDisable(GLES20.GL_CULL_FACE);
+        GLES20.glUseProgram(mProgAtw);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mAtwTex);
+        GLES20.glUniform1i(mAUAtwTex, 0);
+        GLES20.glUniformMatrix3fv(mAUAtwM1, 1, false, rot3, 0);
+        GLES20.glViewport(0, 0, W, H);
+        mAtwQuad.position(0);
+        GLES20.glVertexAttribPointer(mAAtwPos, 2, GLES20.GL_FLOAT, false, 0, mAtwQuad);
+        GLES20.glEnableVertexAttribArray(mAAtwPos);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
     }
 
     /** warp 着色器: 位置=单位平面×巨幕尺寸(MVP 与 quad 路径同);采样 UV=径向多项式预扭曲。 */
@@ -699,19 +1235,34 @@ public class VrGlRenderer {
                 + "uniform vec4 uWK;\n"        // k0..k3
                 + "uniform vec2 uWC;\n"        // 畸变中心
                 + "uniform float uWS;\n"       // 1/poly(|uNdc|)
-                + "varying vec2 vTC;\n"
+                + "uniform vec4 uWD;\n"        // 色散 d0..d3 (R/B 在 G 两侧的增量)
+                + "uniform float uWDOn;\n"     // 色散开关 0/1
+                + "varying vec2 vTCr;\n"
+                + "varying vec2 vTCg;\n"
+                + "varying vec2 vTCb;\n"
                 + "void main(){"
                 + " gl_Position = uMVP * vec4(aPos3.x*uQuad.x, aPos3.y*uQuad.y, uQuad.z, 1.0);"
                 + " vec2 dvec = aPos3.xy*uNdc - uWC;"
                 + " float r2 = dot(dvec,dvec);"
-                + " float s = (uWK.x + uWK.y*r2 + uWK.z*r2*r2 + uWK.w*r2*r2*r2) * uWS;"
-                + " vec2 uvw = 0.5 + 0.5*(uWC + dvec*s)/uNdc;"
-                + " vTC = (uST * vec4(mix(uCrop.xy, uCrop.zw, uvw),0.0,1.0)).xy; }";
+                + " float sg = (uWK.x + uWK.y*r2 + uWK.z*r2*r2 + uWK.w*r2*r2*r2) * uWS;"
+                + " float sd = uWDOn * (uWD.x + uWD.y*r2 + uWD.z*r2*r2 + uWD.w*r2*r2*r2);"
+                + " vec2 uvG = 0.5 + 0.5*(uWC + dvec*sg)/uNdc;"
+                + " vec2 uvR = 0.5 + 0.5*(uWC + dvec*(sg+sd))/uNdc;"
+                + " vec2 uvB = 0.5 + 0.5*(uWC + dvec*(sg-sd))/uNdc;"
+                + " vTCr = (uST * vec4(mix(uCrop.xy, uCrop.zw, uvR),0.0,1.0)).xy;"
+                + " vTCg = (uST * vec4(mix(uCrop.xy, uCrop.zw, uvG),0.0,1.0)).xy;"
+                + " vTCb = (uST * vec4(mix(uCrop.xy, uCrop.zw, uvB),0.0,1.0)).xy; }";
         String fs = "#extension GL_OES_EGL_image_external : require\n"
                 + "precision mediump float;\n"
                 + "uniform samplerExternalOES uTex;\n"
-                + "varying vec2 vTC;\n"
-                + "void main(){ gl_FragColor = texture2D(uTex, vTC); }";
+                + "varying vec2 vTCr;\n"
+                + "varying vec2 vTCg;\n"
+                + "varying vec2 vTCb;\n"
+                + "void main(){"
+                + " float r = texture2D(uTex, vTCr).r;"
+                + " float g = texture2D(uTex, vTCg).g;"
+                + " float b = texture2D(uTex, vTCb).b;"
+                + " gl_FragColor = vec4(r, g, b, 1.0); }";
         return buildLinkedProgram(vs, fs);
     }
 

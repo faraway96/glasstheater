@@ -147,23 +147,6 @@
             android:orientation="vertical"
             android:background="@drawable/bg_card">
 
-            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_testcard">
-                <LinearLayout
-                    android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:orientation="vertical">
-                    <TextView style="@style/GT.Body"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:text="眼镜测试卡"/>
-                    <TextView style="@style/GT.Caption"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="SBS 几何与色彩验证"/>
-                </LinearLayout>
-                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
-            </LinearLayout>
-
-            <View style="@style/GT.Hairline"/>
-
             <LinearLayout style="@style/GT.DiagRow" android:id="@+id/diag_imu">
                 <LinearLayout
                     android:layout_width="0dp" android:layout_height="wrap_content"
@@ -413,24 +396,6 @@
 
             <!-- 色散(色差)预校正: 眼镜硬件既定事实 §四 色散系数, R/G/B 三通道采样 -->
 
-            <!-- ATW 异步时间扭曲: swap 前用最新姿态重投影, 补偿转头滞后(默认关, 实验性) -->
-            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/distort_atw">
-                <LinearLayout
-                    android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:orientation="vertical">
-                    <TextView style="@style/GT.Body"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:text="ATW 异步时间扭曲 开/关"/>
-                    <TextView style="@style/GT.Caption"
-                        android:id="@+id/distort_atw_state"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="FBO 两段式重投影 · 默认关 · 实验性"/>
-                </LinearLayout>
-                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
-            </LinearLayout>
-
-            <View style="@style/GT.Hairline"/>
         </LinearLayout>
 
         <TextView style="@style/GT.SectionHeader"

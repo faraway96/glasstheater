@@ -11,7 +11,6 @@ public class DiagnosticsActivity extends Activity {
         super.onCreate(b);
         setContentView(R.layout.activity_diagnostics);
         bindXrEnv();   // DES-09 批次 A: XR 运行环境只读自检(进页即查)
-        bind(R.id.diag_testcard, TestCardActivity.class);
         bind(R.id.diag_imu,      ImuTestActivity.class);
         bind(R.id.diag_standby,  StandbyPreviewActivity.class);
         bind(R.id.diag_deskprev, DeskPreviewActivity.class);
@@ -75,18 +74,7 @@ public class DiagnosticsActivity extends Activity {
          *   Cv10 是已验证的原厂算法，保持干净的固定参数；调试它请用 adb：
          *     CV10D_ON / CV10D_OFF / CV10D_GRID --ei mode 0|1|2
          *     CV10D_STRENGTH --ef s / CV10D_OVERSCAN --ef k
-         *   本页只留 ATW（它不是光学参数，是时序补偿，仍属实验性开关）。 */
-        // ATW 异步时间扭曲开关: FBO 两段式重投影(实验性, 默认关)
-        mStAtw = (android.widget.TextView) findViewById(R.id.distort_atw_state);
-        findViewById(R.id.distort_atw).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                VrGlRenderer.setAtw(VrGlRenderer.atw() == 0 ? 1 : 0);
-                refreshAtwCaption();
-                toast("ATW 异步时间扭曲 " + (VrGlRenderer.atw() == 1 ? "开" : "关")
-                        + " (需重启眼镜画面生效)");
-            }
-        });
-        refreshAtwCaption();
+         *   2026-10-18 追加：ATW 开关也已删除（理由见 VrGlRenderer 里的说明）。 */
         // ---- DES-07 §7.2/§7.3(P2): XR 状态卡 1 行(点按=xrstate 取证 dump 到 logcat) ----
         final android.widget.TextView stXr =
                 (android.widget.TextView) findViewById(R.id.diag_xrstate_text);
@@ -99,7 +87,7 @@ public class DiagnosticsActivity extends Activity {
         });
     }
 
-    private android.widget.TextView mStPred, mStSink, mStAtw;   // mStDistort/mStDispersion 随 LensWarp 删除
+    private android.widget.TextView mStPred, mStSink;   // mStDistort/mStDispersion/mStAtw 已随 LensWarp/ATW 删除
 
     /* ==================== DES-09 批次 A: XR 运行环境只读自检 ====================
      * 本批**零写入**(写面属批次 B, 未获批准): 只发 `cmd appops get` 等纯读命令。
@@ -262,11 +250,6 @@ public class DiagnosticsActivity extends Activity {
         super.onPause();
     }
 
-
-    private void refreshAtwCaption() {
-        if (mStAtw != null) mStAtw.setText(
-                "FBO 两段式重投影 · 当前 " + (VrGlRenderer.atw() == 1 ? "开" : "关(默认)"));
-    }
 
     /** 旋钮行副标题回显当前值(进页/每次点按刷新) */
     private void refreshKnobCaptions() {

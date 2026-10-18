@@ -566,13 +566,6 @@ public class VrGlRenderer {
             /* cv10 时每眼各渲染一次（双通道）：左眼写 mEyeFboL，右眼写 mEyeFboR。
              * 下面 branch 里 cv10 && !mSingleEye 会分别绑一次并各画一遍场景。 */
 
-            /* ATW: 开时先绑离屏 FBO, 并快照「渲染时姿态」(整帧画进 FBO, swap 前再重投影上屏) */
-            boolean atw = ATW_ON == 1;
-            if (atw && ensureAtwRes(W, H)) {
-                synchronized (mPoseLock) { System.arraycopy(mQ, 0, mAtwRenderQ, 0, 4); }
-                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mAtwFbo);
-            }
-
             /* ★ 渲染目标尺寸：cv10 时画进正方形 FBO，否则画进 surface。
              *   下方所有 W/H 使用处都必须换成这个 mRW/mRH，否则视口与 FBO 不匹配
              *   （正方 FBO 却按面板比例划视口 → 每眼被压成竖条 = 亮边根因）。 */
@@ -777,12 +770,6 @@ public class VrGlRenderer {
                 }
             }
 
-            /* ATW: swap 前解绑 FBO, 用「最新姿态」相对「渲染时姿态」的差旋转重投影上屏 */
-            if (atw && mAtwFbo != 0) {
-                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-                drawAtwPass(W, H);
-            }
-
             /* 畸变标定网格: 叠加在最终画面之上(眼镜屏全幅, 不动场景) */
             {
                 int gm = CV10_GRID;
@@ -822,11 +809,6 @@ public class VrGlRenderer {
         GLES20.glDeleteProgram(prog);
         GLES20.glDeleteProgram(prog3);
         /* (2026-10-18 阶段一收敛：mProgWarp / mProgGrid 随 LensWarp 一并删除，此处无需释放) */
-        /* ATW 资源随 context 销毁 */
-        if (mProgAtw > 0) GLES20.glDeleteProgram(mProgAtw);
-        if (mAtwFbo != 0) GLES20.glDeleteFramebuffers(1, new int[]{mAtwFbo}, 0);
-        if (mAtwTex != 0) GLES20.glDeleteTextures(1, new int[]{mAtwTex}, 0);
-        mProgAtw = 0; mAtwFbo = 0; mAtwTex = 0;
         /* CV10 畸变分支资源 */
         if (mDistPass != null) mDistPass.release();
         if (mEyeFboL != 0) GLES20.glDeleteFramebuffers(2, new int[]{mEyeFboL, mEyeFboR}, 0);
@@ -976,27 +958,11 @@ public class VrGlRenderer {
     private float mDistBuiltAspect = -1f;
     private float mDistBuiltStrength = -1f;
 
-    /* ---- ATW(异步时间扭曲)应用侧等效复刻(原厂 libvrsdk.so GLSL 明文逆向, docs/眼镜硬件既定事实-可移植参数.md 无此项, 见逆向):
-     *   原厂数学: proj = mix(uMovMatrix*tex, uMovMatrix2*tex, aGridPosition.x) —— 顶点级双姿态重投影。
-     *   我们等效: 渲染到 FBO → swap 前用「最新姿态」相对「渲染时姿态」的差旋转重投影 FBO → 上屏。
-     *   默认 0 = 关(直接上屏, 逐位同旧); 1 = 开(两段式: FBO → ATW warp → 上屏)。 ---- */
-    private static volatile int ATW_ON = 0;
-    public static void setAtw(int on) { ATW_ON = on == 0 ? 0 : 1; }
-    public static int atw() { return ATW_ON; }
 
     private final FloatBuffer mQuadPos = ByteBuffer.allocateDirect(12 * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
     private final FloatBuffer mQuadUV = ByteBuffer.allocateDirect(8 * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
-
-    /* ---- ATW 资源: 离屏 FBO + 纹理(渲染目标), 全屏 warp quad, 双姿态快照 ---- */
-    private int mAtwFbo, mAtwTex;          // 0=未建
-    private int mProgAtw;                  // 0=未建
-    private int mAAtwPos, mAUAtw, mAUAtwTex, mAUAtwM1, mAUAtwM2;
-    private FloatBuffer mAtwQuad;          // 全屏 quad 顶点(NDC)
-    private final float[] mAtwRenderQ = new float[4];   // 渲染时姿态(渲染 FBO 前快照)
-    private final float[] mAtwLatestQ = new float[4];   // 上屏时最新姿态(swap 前快照)
-    private final float[] mAtwDeltaQ = new float[4];    // delta = conj(render) * latest
 
     /* (2026-10-18 阶段一收敛：LensWarp 的 warp-mesh 与 distgrid 资源字段已删
      *  —— mProgWarp、mW 系列 uniform、mMeshPos、mMeshIdx、mProgGrid、mG 系列 uniform、
@@ -1066,17 +1032,29 @@ public class VrGlRenderer {
      * ================================================================ */
 
     /* ================================================================
-     * ATW(异步时间扭曲)应用侧等效复刻 —— 原厂 libvrsdk.so GLSL 明文逆向
-     * 原厂顶点着色器(两套: 单通道 + R/G/B 色散通道)核心:
-     *   vec3 left  = vec3(uMovMatrix  * vec4(aTexCoordG, -1, 1));
-     *   vec3 right = vec3(uMovMatrix2 * vec4(aTexCoordG, -1, 1));
-     *   vec3 proj  = mix(left, right, aGridPosition.x);
-     *   float projIZ = 1.0 / max(proj.z, 0.00001);
-     *   oTexCoord = vec2(proj.x * projIZ, proj.y * projIZ);
-     * 即: 两个「投影逆矩阵」(渲染时旧姿态 / 上屏时新姿态)按网格顶点位置混合,
-     * 把屏幕坐标反投影到纹理坐标 → 整帧被重投影到新视角。
-     * 我们等效: 渲染到 FBO 后, 用 delta=conj(renderQ)*latestQ 构造旋转矩阵,
-     * 在 swap 前做一次全屏重投影, 补偿「渲染开始→光子到达」这 ~1 帧的头动。
+     * ★ 2026-10-18 阶段一：ATW（异步时间扭曲）整体删除。
+     *
+     * 删掉的东西：ensureAtwRes / buildAtwProgram / drawAtwPass +
+     *   ATW_ON、setAtw()、atw()、mAtwFbo、mAtwTex、mProgAtw、mAAtwPos、
+     *   mAUAtw*、mAtwQuad、mAtwRenderQ/LatestQ/DeltaQ。
+     *
+     * 为什么删（三条，前两条是充分理由，第三条是决定性）：
+     *   ① 从未验证过。出厂就是 0（关），唯一的开关挂在诊断页并标注「实验性」，
+     *      没有任何现场数据证明它在真机上有效。一个从没被证实有效的东西
+     *      不能占用渲染主循环的两个分支点。
+     *   ② 与 Cv10 **互相冲突**。两者都想「渲染到 FBO → swap 前自己上屏」：
+     *        cv10 分支内部： bindFramebuffer(0) → drawCv10Distort  （负责上屏）
+     *        ATW 之后又：   bindFramebuffer(0) → drawAtwPass        （再覆盖一次）
+     *      而 mAtwFbo 是整面板 W×H，cv10 渲染的是每眼 eyeSide² —— 同时开会把
+     *      cv10 已上屏的结果整帧重投影到一张空 FBO 上，得到黑屏。
+     *      也就是说它不是「另一个可选优化」，而是「一个会破坏主路径的开关」。
+     *   ③ 它的价值已被别处覆盖。ATW 要补的是「渲染开始→光子到达」的头动延迟，
+     *      而这个项目实际用的是 ImuReader 的**陀螺外推**（sPredictMs，默认 8ms，
+     *      在姿态源头就把时间轴前移），比在最后一级做重投影更简单也更少副作用。
+     *      ATW 属于「同一问题两套解法」，且是较差的那一套。
+     *
+     * 若将来真需要 ATW：正确形态应是**每眼**重投影（与 Cv10 的眼缓冲同构），
+     * 而不是整面板重投影 —— 重构时请从 Cv10 分支内部接，不要另起一条上屏路径。
      * ================================================================ */
 
     /* ================================================================
@@ -1415,119 +1393,6 @@ public class VrGlRenderer {
         return p;
     }
 
-    /** 懒建 ATW FBO + 全屏 quad(仅 GL 线程;失败置 -1 回落直上屏)。 */
-    private boolean ensureAtwRes(int w, int h) {
-        if (mProgAtw != 0) {
-            if (mAtwFbo != 0) return mProgAtw > 0;
-            mProgAtw = 0;   // FBO 丢了(尺寸变了会重建), 程序保留重挂
-        }
-        // 全屏 quad(NDC 两个三角形)
-        if (mAtwQuad == null) {
-            mAtwQuad = ByteBuffer.allocateDirect(4 * 2 * 4)
-                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
-            mAtwQuad.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1}).position(0);
-        }
-        // 离屏纹理 + FBO
-        int[] t = new int[1];
-        GLES20.glGenTextures(1, t, 0);
-        mAtwTex = t[0];
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mAtwTex);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
-                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
-        int[] f = new int[1];
-        GLES20.glGenFramebuffers(1, f, 0);
-        mAtwFbo = f[0];
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mAtwFbo);
-        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
-                GLES20.GL_TEXTURE_2D, mAtwTex, 0);
-        int st = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-        if (st != GLES20.GL_FRAMEBUFFER_COMPLETE) {
-            android.util.Log.w(TAG, "ATW FBO 不完整 0x" + Integer.toHexString(st) + ", 回落直上屏");
-            GLES20.glDeleteFramebuffers(1, f, 0);
-            GLES20.glDeleteTextures(1, t, 0);
-            mAtwFbo = 0; mAtwTex = 0;
-            return false;
-        }
-        // ATW warp 程序
-        if (mProgAtw == 0) {
-            int p = buildAtwProgram();
-            if (p == 0) { mProgAtw = -1; return false; }
-            mProgAtw = p;
-            mAAtwPos = GLES20.glGetAttribLocation(p, "aPos");
-            mAUAtwTex = GLES20.glGetUniformLocation(p, "uTex");
-            mAUAtwM1 = GLES20.glGetUniformLocation(p, "uRot");   // 复用 mAUAtwM1 存 uRot; mAUAtwM2 弃用
-        }
-        android.util.Log.i(TAG, "ATW FBO " + w + "x" + h + " 就绪");
-        return true;
-    }
-
-    /** ATW 全屏重投影着色器: 对采样 UV 应用 delta 旋转, 把 FBO(旧姿态)画面重投影到新姿态视角。
-     *  简化自原厂 mix 双矩阵数学: uRot = delta 旋转矩阵(3x3, 作用在 [-1,1] NDC 上),
-     *  采样 UV = 0.5 + 0.5 * (uRot * ndc).xy(仅 x/y, 忽略 z 透视, 3DoF 下够用)。 */
-    private static int buildAtwProgram() {
-        String vs = "attribute vec2 aPos;\n"
-                + "uniform mat3 uRot;\n"
-                + "varying vec2 vTC;\n"
-                + "void main(){"
-                + " gl_Position = vec4(aPos, 0.0, 1.0);"
-                + " vec3 ndc = vec3(aPos, 1.0);"
-                + " vec3 r = uRot * ndc;"
-                + " vTC = vec2(r.x, r.y) * 0.5 + 0.5; }";
-        String fs = "precision mediump float;\n"
-                + "uniform sampler2D uTex;\n"
-                + "varying vec2 vTC;\n"
-                + "void main(){"
-                + " if (vTC.x < 0.0 || vTC.x > 1.0 || vTC.y < 0.0 || vTC.y > 1.0)"
-                + "   gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);"
-                + " else gl_FragColor = texture2D(uTex, vTC); }";
-        return buildLinkedProgram(vs, fs);
-    }
-
-    /** ATW swap 前重投影: 用最新姿态相对渲染时姿态的差旋转, 把 FBO 纹理重投影到屏幕。
-     *  数学与原厂一致(投影逆矩阵混合), 简化: uMov1=渲染视角(单位, FBO 即此视角), uMov2=delta 旋转。 */
-    private void drawAtwPass(int W, int H) {
-        if (mProgAtw <= 0 || mAtwTex == 0) return;
-        synchronized (mPoseLock) { System.arraycopy(mQ, 0, mAtwLatestQ, 0, 4); }
-        /* delta = conj(render) * latest —— 渲染后头又转了多少 */
-        float rx = mAtwRenderQ[0], ry = mAtwRenderQ[1], rz = mAtwRenderQ[2], rw = mAtwRenderQ[3];
-        float lx = mAtwLatestQ[0], ly = mAtwLatestQ[1], lz = mAtwLatestQ[2], lw = mAtwLatestQ[3];
-        mAtwDeltaQ[0] = rw * lx - rx * lw - ry * lz + rz * ly;
-        mAtwDeltaQ[1] = rw * ly + rx * lz - ry * lw - rz * lx;
-        mAtwDeltaQ[2] = rw * lz - rx * ly + ry * lx - rz * lw;
-        mAtwDeltaQ[3] = rw * lw + rx * lx + ry * ly + rz * lz;
-        float n = (float) Math.sqrt(mAtwDeltaQ[0] * mAtwDeltaQ[0] + mAtwDeltaQ[1] * mAtwDeltaQ[1]
-                + mAtwDeltaQ[2] * mAtwDeltaQ[2] + mAtwDeltaQ[3] * mAtwDeltaQ[3]);
-        /* 静止(delta≈0)也必须把 FBO 原样上屏(等价直上屏), 不能 return —— 否则黑屏 */
-        if (n < 1e-6f) {
-            mAtwDeltaQ[0] = 0f; mAtwDeltaQ[1] = 0f; mAtwDeltaQ[2] = 0f; mAtwDeltaQ[3] = 1f;
-        } else {
-            mAtwDeltaQ[0] /= n; mAtwDeltaQ[1] /= n; mAtwDeltaQ[2] /= n; mAtwDeltaQ[3] /= n;
-        }
-
-        /* delta 旋转 → 3x3 矩阵(列主序), 取共轭 = 反向补偿头动, 作用在 NDC [-1,1] */
-        float[] m2 = new float[16];
-        rotMatFromQuat(new float[]{mAtwDeltaQ[0], mAtwDeltaQ[1], mAtwDeltaQ[2], -mAtwDeltaQ[3]}, m2);
-        float[] rot3 = {m2[0], m2[1], m2[2], m2[4], m2[5], m2[6], m2[8], m2[9], m2[10]};
-
-        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
-        GLES20.glDisable(GLES20.GL_BLEND);
-        GLES20.glDisable(GLES20.GL_CULL_FACE);
-        GLES20.glUseProgram(mProgAtw);
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mAtwTex);
-        GLES20.glUniform1i(mAUAtwTex, 0);
-        GLES20.glUniformMatrix3fv(mAUAtwM1, 1, false, rot3, 0);
-        GLES20.glViewport(0, 0, W, H);
-        mAtwQuad.position(0);
-        GLES20.glVertexAttribPointer(mAAtwPos, 2, GLES20.GL_FLOAT, false, 0, mAtwQuad);
-        GLES20.glEnableVertexAttribArray(mAAtwPos);
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
-    }
 
 
 

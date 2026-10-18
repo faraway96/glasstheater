@@ -20,6 +20,8 @@ public class ConvergenceTest {
 
     public static void main(String[] a) {
         lensWarpIsGone();
+        atwIsGone();
+        testCardIsGone();
         cv10ConstantsIntact();
         eyeAsymmetryPreserved();
         polyScaleSelfConsistent();
@@ -43,6 +45,42 @@ public class ConvergenceTest {
             gone = true;
         }
         T.ok("C1 LensWarp 类已删除（光学路径唯一）", gone);
+    }
+
+    /* ---------------- C1b ATW 必须已删除 ---------------- */
+
+    private static void atwIsGone() {
+        /* ATW 与 Cv10 互相冲突（两者都想"渲染到 FBO → swap 前自己上屏"），
+         * 且从未在真机验证过。它的价值已被 ImuReader 的陀螺外推覆盖。
+         * 断言它**不存在**，防止有人把整面板重投影那条路又加回来。 */
+        T.ok("C1b VrGlRenderer.setAtw 已删除", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "setAtw", int.class));
+        T.ok("C1b VrGlRenderer.atw() 已删除", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "atw"));
+    }
+
+    /* ---------------- C1c 测试卡必须已删除 ---------------- */
+
+    private static void testCardIsGone() {
+        /* TestCardActivity/SbsTestView 是最后一条"Presentation + Canvas 直出"路径，
+         * 自带一套 ±90 逻辑，绕开 GL。诊断价值已被 CV10D_GRID 覆盖。 */
+        T.ok("C1c TestCardActivity 已删除", !classExists("com.vrglass.glasstheater.TestCardActivity"));
+        T.ok("C1c SbsTestView 已删除", !classExists("com.vrglass.glasstheater.SbsTestView"));
+    }
+
+    private static boolean classExists(String n) {
+        try { Class.forName(n); return true; } catch (Throwable t) { return false; }
+    }
+
+    private static boolean hasMethod(String cls, String name, Class<?>... params) {
+        try {
+            Class.forName(cls).getMethod(name, params);
+            return true;
+        } catch (NoSuchMethodException e) {
+            return false;
+        } catch (Throwable t) {
+            return true;   // 类都加载不了就别误报
+        }
     }
 
     /* ---------------- C2 Cv10 常数未动 ---------------- */

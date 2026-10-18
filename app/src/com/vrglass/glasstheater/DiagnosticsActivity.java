@@ -231,37 +231,14 @@ public class DiagnosticsActivity extends Activity {
      *  2D 内容大小 0.50-1.00(0.02 步进)拖动即时生效+松手落盘(ConfigStore 留痕);
      *  恢复默认=FOV 78 + 距离 4.5 + 内容 0.72。FOV/距离/内容三钮相互解耦。 ---- */
     private void bindTuneCard() {
-        final android.widget.SeekBar fov = (android.widget.SeekBar) findViewById(R.id.tune_fov);
-        final android.widget.SeekBar wall = (android.widget.SeekBar) findViewById(R.id.tune_wall);
+        /* ★ 2026-10-18 收敛：本卡从 4 行砍到 1 行。
+         *   删掉 FOV（Cv10 下 fovY() 彻底不生效）、巨幕距离（只动一块面板，语义错）、
+         *   瞳距（场景侧没有 eyeX，开了只有巨幕有视差）——理由见 layout 同址长注释。
+         *   留下的「视距」= 原 2D 内容大小，是**内容层**缩放，与光学无关。 */
         final android.widget.SeekBar cs = (android.widget.SeekBar) findViewById(R.id.tune_cs);
-        final android.widget.TextView fovSt = (android.widget.TextView) findViewById(R.id.tune_fov_state);
-        final android.widget.TextView wallSt = (android.widget.TextView) findViewById(R.id.tune_wall_state);
         final android.widget.TextView csSt = (android.widget.TextView) findViewById(R.id.tune_cs_state);
-        fov.setProgress((int) (fovCur() - 55f));
-        wall.setProgress((int) ((VrGlRenderer.wallZ() - 2f) * 2f));
         cs.setProgress((int) ((StandbyView.CONTENT_SCALE - 0.5f) / 0.02f + 0.5f));
-        fovSt.setText(fovLabel());
-        wallSt.setText(wallLabel());
         csSt.setText(csLabel());
-        fov.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean fromUser) {
-                VrGlRenderer.setFovYOverride(55f + p);
-                fovSt.setText(fovLabel());
-            }
-            @Override public void onStartTrackingTouch(android.widget.SeekBar sb) { }
-            @Override public void onStopTrackingTouch(android.widget.SeekBar sb) { }
-        });
-        wall.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean fromUser) {
-                wallSt.setText(wallLabel());
-            }
-            @Override public void onStartTrackingTouch(android.widget.SeekBar sb) { }
-            @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {
-                VrGlRenderer.setWallZ(2f + sb.getProgress() * 0.5f);
-                GlassService.applyWallZ(DiagnosticsActivity.this);   // 下发在屏 Presentation+命中代理
-                wallSt.setText(wallLabel());
-            }
-        });
         cs.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean fromUser) {
                 StandbyView.CONTENT_SCALE = 0.5f + p * 0.02f;   // 拖动即时生效(静态旋钮, 2D 帧重绘读)
@@ -272,67 +249,50 @@ public class DiagnosticsActivity extends Activity {
                 ConfigStore.journalContentScale(StandbyView.CONTENT_SCALE);   // 松手落盘留痕
             }
         });
-        // 瞳距 IPD: 硬件定死 63mm, 开=固定 0.063(不可调值), 关=零视差(眼镜硬件既定事实 §一.3)
-        final android.widget.TextView ipdSt = (android.widget.TextView) findViewById(R.id.tune_ipd_state);
-        ipdSt.setText(ipdLabel());
-        findViewById(R.id.tune_ipd).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                VrGlRenderer.setIpd(VrGlRenderer.ipd() > 0f ? 0f : 0.063f);
-                ipdSt.setText(ipdLabel());
-                toast(VrGlRenderer.ipd() > 0f ? "瞳距立体视差: 开(63mm)" : "瞳距立体视差: 关");
-            }
-        });
         findViewById(R.id.tune_reset).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                VrGlRenderer.setFovYOverride(-1f);
-                VrGlRenderer.setWallZ(4.5f);
-                VrGlRenderer.setIpd(0f);
-                GlassService.applyWallZ(DiagnosticsActivity.this);
                 StandbyView.CONTENT_SCALE = 0.72f;
                 ConfigStore.journalContentScale(0.72f);
-                fov.setProgress(23);
-                wall.setProgress(5);
                 cs.setProgress(11);
-                fovSt.setText(fovLabel());
-                wallSt.setText(wallLabel());
                 csSt.setText(csLabel());
-                ipdSt.setText(ipdLabel());
-                toast("已恢复默认: FOV 78° · 4.5m · 内容 0.72 · IPD 关");
+                toast("已恢复默认: 视距 0.72");
+            }
+        });
+        bindDistortSwitch();
+    }
+
+    /* ---- 原厂畸变预校正开关（Cv10Pipeline）----
+     * 默认开。关掉是**回退/对照**手段，不是另一种正常形态：
+     *   开 = 每眼正方 FBO → 32×32 畸变网格 → 越界画黑（原厂圆形视野）
+     *   关 = 左右半屏直画，无预校正（透过镜片看会外鼓）
+     * 与 VdDiagReceiver 的 CV10D_ON/OFF 广播同源，都是写同一个静态量。 */
+    private void bindDistortSwitch() {
+        final android.widget.TextView st = (android.widget.TextView) findViewById(R.id.dist_cv10_state);
+        if (st != null) st.setText(cv10Label());
+        findViewById(R.id.dist_cv10).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int on = VrGlRenderer.cv10Distort() == 0 ? 1 : 0;
+                VrGlRenderer.setCv10Distort(on);
+                if (st != null) st.setText(cv10Label());
+                toast(on != 0 ? "原厂畸变: 开(圆形视野+桶形预校正)" : "原厂畸变: 关(直出, 无预校正)");
             }
         });
     }
 
-    private float fovCur() {
-        float o = VrGlRenderer.fovYOverride();
-        return o > 0f ? o : 78f;
+    private String cv10Label() {
+        return VrGlRenderer.cv10Distort() != 0
+                ? "开(默认) · 圆形视野+桶形预校正 · 点按切换"
+                : "关 · 直出画面无预校正 · 点按切换";
     }
 
-    private String fovLabel() {
-        /* ★ 原厂畸变在线时本滑块**不参与渲染**：Cv10 走 distBaseFovY()（47.5° 原厂正方视场
-         *   × overscan 1.28 = 58.78° 渲染、网格压回后可见仍 47.5°），与 FOV_Y_OVERRIDE 无关。
-         *   此前这里照样显示 fovYOverride()，是个**读数错误的活控件**——拖了没反应还显示在变。
-         *   不接进 Cv10（否则破坏"已验证的原厂固定参数"），只把真相标在标签上。 */
-        if (VrGlRenderer.cv10Distort() != 0) {
-            return "视场角 FOV: 47.5°(原厂畸变固定 · 本滑杆不生效)";
-        }
-        float o = VrGlRenderer.fovYOverride();
-        return "视场角 FOV: " + fovCur() + "°" + (o > 0f ? "" : "(默认)");
-    }
+    /* fovCur/fovLabel/wallLabel/ipdLabel 已随对应控件删除（2026-10-18 收敛）。
+     * 它们的消费者只有那三个滑块，滑块没了就是死代码。 */
 
+    /** 视距：值越大 = 内容占视野越多 = 看起来越近。0.50(远)–1.00(近)，默认 0.72。 */
     private String csLabel() {
-        return "2D 桌面内容大小: " + String.valueOf(StandbyView.CONTENT_SCALE)
-                + (Math.abs(StandbyView.CONTENT_SCALE - 0.72f) < 0.001f ? "(默认)" : "");
-    }
-
-    private String wallLabel() {
-        float z = VrGlRenderer.wallZ();
-        return "巨幕距离: " + z + "m" + (Math.abs(z - 4.5f) < 0.01f ? "(默认)" : "");
-    }
-
-    private String ipdLabel() {
-        float i = VrGlRenderer.ipd();
-        return i > 0f ? "开 · 固定 63mm 瞳距 · 点按切换"
-                : "关(默认) · 固定 63mm 瞳距 · 点按切换";
+        float s = StandbyView.CONTENT_SCALE;
+        return "视距: " + String.format("%.2f", s) + "(默认 0.72)"
+                + (Math.abs(s - 0.72f) < 0.001f ? "" : " · 已改");
     }
 
     private void toast(String s) {

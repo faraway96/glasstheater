@@ -25,7 +25,7 @@ import com.vrglass.glasstheater.desk.DeskScene;
 
 /**
  * 无眼镜桌面预览(自测 harness, 不在产品路径):
- * 手机屏 SurfaceView 直渲 3D 桌面(单眼平铺/双目 SBS-B 可切), 手机陀螺仪三模式可切(顶栏按钮循环),
+ * 手机屏 SurfaceView 直渲 3D 桌面(固定双目 SBS-B, 与眼镜同款), 手机陀螺仪三模式可切(顶栏按钮循环),
  * 音量键/点屏=确认, 双指=回正, 滑动=翻页 —— docs/06 §6 验收项全部可在无眼镜下过。
  * 经 adb 5555: am start + screencap 即可视觉闭环。
  *
@@ -51,8 +51,13 @@ public class DeskPreviewActivity extends Activity {
     private PhoneGazeSource mGaze;
     private SurfaceView mSv;
     private FrameLayout mRoot;
-    /* true=单眼平铺(易读) false=双目SBS-B(眼镜同款);am start --es mono 0 → 双目 */
-    private boolean mMono = true;
+    /* ★ 2026-10-18：单眼预览已删除，固定双目 SBS-B（与眼镜同款）。
+     *   理由：单眼模式走 B1 分支，而 B1 从未 glBindFramebuffer(mEyeFboL)，
+     *   直接画到屏幕；可畸变上屏阶段(mSingleEye 分支)却去采样 mEyeTexL ——
+     *   一张从没画过的空纹理。Cv10 默认开启后切单眼就是"屏幕内容被空纹理覆盖"。
+     *   与其修一条只为自测服务、且永远无法代表镜内形态的路径，不如删掉：
+     *   预览的唯一价值是"看到眼镜会看到什么"，那就是双目。 */
+    private static final boolean MONO = false;
     private Button mDistBtn;
     private boolean mTapDown, mTapMoved;
     private float mTapX, mTapY;
@@ -61,7 +66,6 @@ public class DeskPreviewActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        mMono = !"0".equals(getIntent().getStringExtra("mono"));   // --es mono 0 → 双目
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         mRoot = new FrameLayout(this);
         mSv = new SurfaceView(this);
@@ -74,25 +78,8 @@ public class DeskPreviewActivity extends Activity {
             }
             @Override public void surfaceDestroyed(SurfaceHolder h) { stopGl(); }
         });
-        // 顶部半透明控制条
+        // 顶部半透明控制条（「单眼/双目」按钮已删除，固定双目 SBS-B，理由见 MONO 声明处）
         FrameLayout bar = new FrameLayout(this);
-        Button mono = new Button(this);
-        mono.setText("单眼/双目");
-        mono.setAlpha(0.55f);
-        mono.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                mMono = !mMono;
-                if (mGl != null) {
-                    mGl.setSingleEye(mMono);
-                    mGl.setStereoRender(!mMono);   // 与启动时同一条规则，切换必须同步
-                    mGl.setSbs3d(false);
-                }
-                toast(mMono ? "预览: 单眼平铺" : "预览: 双目 SBS-B(横屏看)");
-            }
-        });
-        bar.addView(mono, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.START));
         /* ★ 原厂畸变开关：开 = 走 Cv10Pipeline(实抓的 getUV + 多项式)，关 = 原始画面。
          * 与眼镜输出走同一段代码(VrGlRenderer.drawCv10Distort)，所以这里看到的就是镜内形态。 */
         Button dist = new Button(this);
@@ -189,7 +176,8 @@ public class DeskPreviewActivity extends Activity {
          *     setStereoRender = "要渲两只眼"（立体渲染语义）
          *   3D 桌面的素材不是 SBS，所以双目只开 setStereoRender，不能开 setSbs3d
          *   —— 否则巨幕按半宽取景，画面会被压成窄条。 */
-        mGl.setStereoRender(!mMono);
+        mGl.setSingleEye(MONO);
+        mGl.setStereoRender(!MONO);
         mGl.setSbs3d(false);
         /* ★ 手机预览没有眼镜那块物理面板，不能做 ±90 面板补偿。
          *   真实眼镜（GlassPresentation 路径）保持默认 true。 */
@@ -199,7 +187,8 @@ public class DeskPreviewActivity extends Activity {
          *   以前这里写死 95° 是为了"在长条预览视口里看全"，但正方视口下
          *   95° 会把场景放得过大、巨幕撑满上下 —— 就是预览里"画面过大/偏扁"的来源。
          *   非畸变路径仍按原逻辑用 95°。 */
-        mGl.setFovY(95f);          // 非畸变默认
+        /* ★ 2026-10-18：setFovY(95f) 已删 —— 它是空操作。fovY() 里 FOV_Y_OVERRIDE
+         *   默认 47.5 恒真，mFovY 从未被读过（详见 VrGlRenderer:87 注释）。 */
         mGl.setDistFovY(47.5f);    // 畸变（正方眼缓冲）专用
         // P3 迭代四: K2 WALL_Z 预览佐证——renderer mDist/mScreenDeg 是构造期快照,
         // 按世界尺寸不变语义(DeskScene.wallScreenDeg)下发, 与巨幕路径同源

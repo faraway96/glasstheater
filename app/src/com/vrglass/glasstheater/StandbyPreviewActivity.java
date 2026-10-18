@@ -136,7 +136,7 @@ public class StandbyPreviewActivity extends Activity {
         /* ★ 手机预览没有眼镜那块物理反装面板 —— 不做 ±90 补偿。
          * 真实眼镜路径（GlassService → GlassPresentation）保持默认 true。 */
         mGl.setPanelRoll(false);
-        mGl.setFovY(95f);
+        // (原 setFovY(95f) 是空操作，已删；见 VrGlRenderer fovY() 注释)
         mGl.setDistFovY(47.5f);    // 畸变时正方眼缓冲的原厂视场
         mGl.setScreenParams(VrGlRenderer.wallZ(),
                 com.vrglass.glasstheater.desk.DeskScene.wallScreenDeg(

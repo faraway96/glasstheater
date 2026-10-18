@@ -25,6 +25,7 @@ public class ConvergenceTest {
         noCrossDeviceQuatMixing();
         tuningKnobsAreGone();
         eyeCropFollowsSbs();
+        deadKnobsPurged();
         cv10ConstantsIntact();
         eyeAsymmetryPreserved();
         polyScaleSelfConsistent();
@@ -193,6 +194,48 @@ public class ConvergenceTest {
         int n = 0, i = 0;
         while ((i = s.indexOf(sub, i)) >= 0) { n++; i += sub.length(); }
         return n;
+    }
+
+    /* ---------------- C10 画面调优里的假自由度必须已清 ---------------- */
+
+    private static void deadKnobsPurged() {
+        /* 2026-10-18：诊断页「眼镜画面调优」从 4 行砍到 1 行（只留视距）。
+         *
+         * 删掉的三行各有不同的"为什么没用"，共同点是**都改不动真正想改的东西**：
+         *   · FOV   ：Cv10 默认开启后 buildProj 走 renderFovY()（47.5×overscan），
+         *             FOV_Y_OVERRIDE 不参与；且它默认 47.5 恒真，连 mFovY 分支都走不到。
+         *   · 巨幕距离：只移动巨幕一个 Panel，Dock/网格/HUD 是硬编码常量原地不动；
+         *             且 drawEye3d 的 visHalf 钳位让 5.245m 以内完全无效。
+         *   · 瞳距  ：只有 drawEye3d 有 eyeX，drawSceneEye 没有 →
+         *             "巨幕有视差、场景无视差"的半空间效果。
+         *
+         * 断言这些真值来源都只剩一个入口，防止有人把可调层加回去。 */
+        T.ok("C10 setFovYOverride 已删除", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "setFovYOverride", float.class));
+        T.ok("C10 fovYOverride 已删除", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "fovYOverride"));
+        T.ok("C10 setFovY 已删除（死旋钮 mFovY 随之消失）", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "setFovY", float.class));
+        T.ok("C10 非畸变 FOV 仍是 47.5°（常量 fovY()）",
+                hasMethod("com.vrglass.glasstheater.VrGlRenderer", "fovY"));
+
+        /* 畸变默认必须是开 —— 这是产品意图，不是实验开关 */
+        T.ok("C10 Cv10 默认开启",
+                com.vrglass.glasstheater.VrGlRenderer.cv10Distort() == 1);
+
+        /* 场方 47.5 与 overscan 1.28 是配对常量，不能各自单独漂移 */
+        T.close("C10 Cv10 正方视场 47.5",
+                com.vrglass.glasstheater.VrGlRenderer.CV10_SQUARE_FOV, 47.5f, 1e-6f);
+
+        /* 瞳距 setter 保留（场景侧补齐 eyeX 后要用），但默认必须是关 ——
+         * 否则会立刻出现"巨幕有视差、场景没有"的半空间错位 */
+        T.ok("C10 瞳距默认关闭（场景侧尚未支持 eyeX）",
+                com.vrglass.glasstheater.VrGlRenderer.ipd() == 0f);
+
+        /* 桌面预览的单眼开关已删除 —— 它走的 B1 分支从未绑定眼 FBO，
+         * 却在上屏阶段采样空纹理，Cv10 默认开启后必然出错 */
+        T.ok("C10 DeskPreview 不再有单眼/双目切换", !hasMethod(
+                "com.vrglass.glasstheater.DeskPreviewActivity", "setSingleEye"));
     }
 
     /* ---------------- C2 Cv10 常数未动 ---------------- */

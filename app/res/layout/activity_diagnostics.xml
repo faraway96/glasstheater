@@ -244,11 +244,29 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- DES-VR01(P3 迭代五): 眼镜画面调优滑块(用户定档 4.5m/78°;拖动即下发, 复用旋钮单源) -->
+        <!-- ★ 2026-10-18 收敛：本卡原 4 行(FOV / 巨幕距离 / 瞳距 / 恢复默认)删除，只留视距。
+         *
+         *   FOV：Cv10 畸变默认开启后 fovY() 彻底不参与渲染（buildProj:170 走 renderFovY()，
+         *        其源头是 distBaseFovY()=47.5° 原厂正方视场 × overscan 1.28）。
+         *        47.5° 是实抓 projM[0]=2.272673 反解出来的，不是猜的，不可调。
+         *        留着滑块 = 拖了没反应还显示在变（错误读数）。
+         *
+         *   巨幕距离：原实现只移动巨幕一个 Panel（DeskScene:420），Dock/应用网格/HUD 都是
+         *        硬编码常量（:412/:413/:415）原地不动 —— 语义错误（"屏幕被推走、周围没动"）。
+         *        且 drawEye3d:843 的 visHalf 钳位让 5.245m 以内完全无效。
+         *        正确形态是**整个场景**一起远近变化，属独立设计任务，见
+         *        docs/场景距离改造方案-子Agent研究.md。本卡先不留空壳。
+         *
+         *   瞳距：63mm 是硬件事实（docs/眼镜硬件既定事实:22），但 drawSceneEye(:221) 没有
+         *        eyeX 平移，只有 drawEye3d 有 —— 开了就是"巨幕有视差、场景无视差"的
+         *        半空间效果。等场景侧补齐 eyeX 再统一开（那时应默认开）。
+         *
+         *   2D 内容大小 → 改名「视距」，语义向"内容离你多远"靠拢（值越大越近）。
+         *        它本质是内容层缩放（StandbyView.CONTENT_SCALE），与光学无关，保留。 -->
         <TextView style="@style/GT.SectionHeader"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="眼镜画面调优"/>
+            android:text="画面距离"/>
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -256,61 +274,24 @@
             android:background="@drawable/bg_card"
             android:paddingTop="8dp" android:paddingBottom="8dp">
             <TextView style="@style/GT.Body"
-                android:id="@+id/tune_fov_state"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:text="视场角 FOV: 78°(默认)"/>
-            <SeekBar
-                android:id="@+id/tune_fov"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:max="23" android:progress="23"/>
-            <TextView style="@style/GT.Caption"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="2dp" android:text="55°–78° · 拖动即时生效"/>
-            <TextView style="@style/GT.Body"
-                android:id="@+id/tune_wall_state"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="巨幕距离: 4.5m(默认)"/>
-            <SeekBar
-                android:id="@+id/tune_wall"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:max="8" android:progress="5"/>
-            <TextView style="@style/GT.Caption"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="2dp" android:text="2.0–6.0m · 0.5 步进 · 松手下发"/>
-            <TextView style="@style/GT.Body"
                 android:id="@+id/tune_cs_state"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:text="2D 桌面内容大小: 0.72(默认)"/>
+                android:text="视距: 0.72(默认)"/>
             <SeekBar
                 android:id="@+id/tune_cs"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:max="25" android:progress="11"/>
             <TextView style="@style/GT.Caption"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
-                android:layout_marginTop="2dp" android:text="0.50–1.00 · 0.02 步进 · 拖动即时生效"/>
-            <!-- 瞳距 IPD: 眼镜硬件既定事实 §一.3 = 63mm(硬件定死, 开=固定 0.063 平移, 不可调值) -->
-            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/tune_ipd">
-                <LinearLayout
-                    android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:orientation="vertical">
-                    <TextView style="@style/GT.Body"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:text="瞳距立体视差 开/关"/>
-                    <TextView style="@style/GT.Caption"
-                        android:id="@+id/tune_ipd_state"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="关(默认) · 固定 63mm 瞳距 · 点按切换"/>
-                </LinearLayout>
-                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
-            </LinearLayout>
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="0.50(远)–1.00(近) · 0.02 步进 · 拖动即时生效"/>
             <TextView style="@style/GT.Body"
                 android:id="@+id/tune_reset"
-                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="10dp" android:paddingTop="8dp" android:paddingBottom="8dp"
-                android:text="恢复默认(FOV 78° · 4.5m)"/>
+                android:text="恢复默认(视距 0.72)"/>
             <View style="@style/GT.Hairline"/>
         </LinearLayout>
 
@@ -328,8 +309,24 @@
             android:orientation="vertical"
             android:background="@drawable/bg_card">
 
-            <!-- 色散(色差)预校正: 眼镜硬件既定事实 §四 色散系数, R/G/B 三通道采样 -->
-
+            <!-- 原厂镜片畸变预校正开关：Cv10Pipeline（实抓 getUV 闭式解，拟合残差 1.27e-06）。
+                 默认**开**——眼镜必须看到经镜片预校正的画面。关掉只是回退/对照手段。
+                 视觉差异很大：开=圆形视野(越界画黑，原厂行为)+桶形预畸变；关=方画面无校正。 -->
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/dist_cv10">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="原厂畸变预校正"/>
+                    <TextView style="@style/GT.Caption"
+                        android:id="@+id/dist_cv10_state"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="开(默认) · 点按切换"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
         </LinearLayout>
 
         <TextView style="@style/GT.SectionHeader"

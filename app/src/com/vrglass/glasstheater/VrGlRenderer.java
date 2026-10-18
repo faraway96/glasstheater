@@ -62,9 +62,6 @@ public class VrGlRenderer {
     private volatile boolean mSingleEye;
     public void setSingleEye(boolean b) { mSingleEye = b; kick(); }
 
-    /* 预览 FOV 覆盖(默认 78=glasses 标定值;preview 视口横纵比不同, 拉宽看全场景) */
-    private volatile float mFovY = -1f;
-
     /* ★ 畸变通道专用 FOV：每眼是正方形眼缓冲，必须用原厂正方形视场
      *   （projM[0]==projM[5]==2.272673 反解出 47.5°）。
      *   不能复用 mFovY —— 预览为了"长条视口看全"会把它设成 95°，
@@ -76,14 +73,19 @@ public class VrGlRenderer {
 
     /** 原厂正方视场角（projM[0]==projM[5]==2.272673 -> 2*atan(1/2.272673)）。 */
     public static final float CV10_SQUARE_FOV = 47.5f;
-    /* DES-VR01 K1(P3 显示批 B2): 眼镜渲染 FOV_Y 覆盖旋钮, 默认 -1=逐位同旧行为;
-     *  55-78 可调, 广播口=VR_FOV(VdDiagReceiver);镜下收敛前不落盘。 */
-    /* 原厂单眼视场 47.5°（正方）。设为覆盖值，使自研与眼镜同构。 */
-    private static volatile float FOV_Y_OVERRIDE = 47.5f;
-    public static void setFovYOverride(float deg) { FOV_Y_OVERRIDE = deg; }
-    public static float fovYOverride() { return FOV_Y_OVERRIDE; }
-    private float fovY() { return FOV_Y_OVERRIDE > 0f ? FOV_Y_OVERRIDE : (mFovY > 0f ? mFovY : FOV_Y); }
-    public void setFovY(float deg) { mFovY = deg; kick(); }
+    /* ---- 非畸变路径的单眼视场（固定常量，不可调）----
+     *
+     * ★ 2026-10-18 收敛：原先这里是三层可调（FOV_Y_OVERRIDE / mFovY / FOV_Y），
+     *   实测全是假自由度：
+     *     · FOV_Y_OVERRIDE 默认 47.5（>0 恒真）→ fovY() 三元表达式永远走第一支，
+     *       mFovY 与 setFovY() **从未被读过一次**（预览页那两处 setFovY(95f) 是空操作）。
+     *     · 而 Cv10 畸变默认开启后，buildProj:170 直接走 renderFovY()，
+     *       连 FOV_Y_OVERRIDE 都不参与了。
+     *   所以真正生效的值只有一个：47.5° = 实抓 projM[0]=2.272673 反解
+     *   （2·atan(1/2.272673)），可见光路与眼镜同构就靠它。定为常量。
+     *   非畸变路径（CV10D_OFF 回退态）仍用同一个 47.5°。 */
+    private static final float FOV_Y = 47.5f;
+    private float fovY() { return FOV_Y; }
 
     /* ================================================================
      * ★ 原厂投影语义：**正方形视场，不随视口宽高比修正**
@@ -936,15 +938,23 @@ public class VrGlRenderer {
 
     private static final float[] AX_A = qFromAxisAngle(1, 0, 0, -90);  // ẑ上→+Y
     private static final float[] AX_B = qFromAxisAngle(1, 0, 0, 90);   // 体轴约定 fwd=+Y,up=+Z
-    /* 原厂单眼视场 47.5°（实抓 projM[0]=projM[5]=2.272673 → atan(1/2.272673)=23.75° 半角） */
-    private static final float FOV_Y = 47.5f;
+    /* (原厂单眼视场常量已上移到 :87 —— 两处同值时容易改一处漏一处) */
 
-    /* ---- 眼镜硬件既定事实(docs/眼镜硬件既定事实-可移植参数.md §一.3):
-     *   瞳距 IPD = ±0.0315m(双眼 63mm)。加 IPD 立体视差 = 左右眼相机各平移 ±IPD/2。
-     *   默认 0 = 关闭(逐位同旧行为); >0 时左眼 +IPD/2、右眼 -IPD/2。
-     *   静态宿主旋钮(与 FOV_Y_OVERRIDE/WALL_Z 同模式, 已有先例)。 ---- */
+    /* ---- 瞳距 IPD（保留但默认关；诊断页开关已删除）----
+     * 硬件事实(docs/眼镜硬件既定事实:22): IPD = ±0.0315m(双眼 63mm)【实锤 pose.position 实测】。
+     * 加 IPD 立体视差 = 左右眼相机各平移 ±IPD/2。
+     *
+     * ★ 为什么诊断页那个开关删了而代码留着：
+     *   **只有 drawEye3d(:794) 有 eyeX 平移，drawSceneEye(:221) 没有。**
+     *   DeskScene 的 Dock / 应用网格 / HUD 全部走 drawSceneEye，只有巨幕 quad 走 drawEye3d。
+     *   于是 IPD_M>0 时的效果是：巨幕有视差、其余场景无视差 —— 两个空间拼在一起。
+     *   这不是"效果好坏"，是错的。等场景侧补齐 eyeX 再统一开。
+     *
+     * ★ 补齐后应默认 **开**（0.063f）：63mm 是硬件事实不是可选项，
+     *   现在默认 0 只是"还没实现完整"的临时状态，不是设计意图。
+     *   注意 0=关 时 translateM 是单位平移，逐位同旧行为。 ---- */
     private static volatile float IPD_M = 0f;
-    /** 设瞳距(米, 0=关, 出厂真值 0.063)。广播口见 VdDiagReceiver。 */
+    /** 设瞳距(米, 0=关, 出厂真值 0.063)。当前无 UI 消费者(见上,场景侧未支持)。 */
     public static void setIpd(float m) { IPD_M = m < 0f ? 0f : m; }
     public static float ipd() { return IPD_M; }
 

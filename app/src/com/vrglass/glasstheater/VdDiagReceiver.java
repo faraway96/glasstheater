@@ -78,20 +78,13 @@ public class VdDiagReceiver extends BroadcastReceiver {
                 android.util.Log.w("VdDiag", "CV10D_STRENGTH extras 非法, 忽略");
             }
         }
-        /* ---- DES-VR01(P3 显示批 B2): K1/K2 旋钮 shell 出口(带 float extras, 严格钳位)。
-         *   K1: VR_FOV --ef deg 55..78(≤0=恢复默认);K2: WALL_Z --ef m 2.0~6.0。
-         *   ⚠ K1 改动须与 CV10D_GRID --ei mode 2 绑定验证直线度(DES-VR01 §5-3 红线)。 ---- */
-        else if ("com.vrglass.glasstheater.VR_FOV".equals(a)) {
-            try {
-                float deg = clamp(i.getFloatExtra("deg", -1f), -1f, 78f);
-                if (deg < 55f) deg = -1f;   // ≤55(含缺省/负值)=恢复旧默认
-                VrGlRenderer.setFovYOverride(deg);
-                android.util.Log.i("VdDiag", "broadcast: FOV_Y_OVERRIDE="
-                        + VrGlRenderer.fovYOverride() + " (同步跑 CV10D_GRID mode=2 复核直线度!)");
-            } catch (Exception e) {
-                android.util.Log.w("VdDiag", "VR_FOV extras 非法, 忽略");
-            }
-        } else if ("com.vrglass.glasstheater.GT_CONTENT_SCALE".equals(a)) {
+        /* ---- K2: WALL_Z --ef m 2.0~6.0（巨幕距离；场景距离改造后会被替换）----
+         *
+         * ★ 2026-10-18 收敛：VR_FOV（K1，FOV_Y_OVERRIDE）**已删除**。
+         *   理由：Cv10 畸变默认开启后 buildProj 走 renderFovY()（源头 distBaseFovY()
+         *   = 47.5° 原厂正方视场），FOV_Y_OVERRIDE 完全不参与；且该量默认 47.5 恒真，
+         *   连非畸变路径的 mFovY 分支都从未被走到。一个改不动的旋钮不保留出口。 */
+        else if ("com.vrglass.glasstheater.GT_CONTENT_SCALE".equals(a)) {
             // P3.1: 2D 桌面内容大小旋钮(StandbyView.CONTENT_SCALE, 默认 0.72;钳位 0.5-1.0;
             // 0=恢复默认;ConfigStore 留痕持久化, 重启经 warmup 读回链生效)
             try {

@@ -24,6 +24,7 @@ public class ConvergenceTest {
         testCardIsGone();
         noCrossDeviceQuatMixing();
         tuningKnobsAreGone();
+        eyeCropFollowsSbs();
         cv10ConstantsIntact();
         eyeAsymmetryPreserved();
         polyScaleSelfConsistent();
@@ -149,6 +150,49 @@ public class ConvergenceTest {
         } catch (Throwable t) {
             return true;   // 类都加载不了就别误报
         }
+    }
+
+    /* ---------------- C9 眼别裁剪窗必须随 mSbs3d 分流 ---------------- */
+
+    private static void eyeCropFollowsSbs() {
+        /* 插镜实证 bug：Cv10 双通道分支曾把眼别裁剪窗**硬编码半幅**
+         * （左眼 cx0..midX、右眼 midX..cx1），不看 mSbs3d。
+         * 后果：3D 桌面的普通视频/海报墙被从中间劈开，左眼只看左半、右眼只看右半
+         * —— 用户原话「巨幕上左右眼画面不一样」。
+         *
+         * mSbs3d 只在播放页手动开「3D·SBS」时为 true（全仓无片源自动识别），
+         * 所以判据很简单：**只有 SBS 素材才允许切半幅**。
+         *
+         * 源码级断言（VrGlRenderer 不在纯 JVM 可加载子集里，只能读文本）：
+         *  ① 存在 eyeLx1/eyeRx0 这对按 sbsSplit 分支的变量；
+         *  ② 四个 drawEye3d 调用点都在用它们，不再出现字面 midX 硬切；
+         *  ③ IPD 也接进来了（ipdHalf 传给左右眼，符号相反）。 */
+        String src = readSource("app/src/com/vrglass/glasstheater/VrGlRenderer.java");
+        if (src == null) { T.ok("C9 读不到 VrGlRenderer 源码", false); return; }
+
+        T.ok("C9 存在 sbsSplit 分流", src.contains("final boolean sbsSplit = mSbs3d;"));
+        T.ok("C9 左眼窗按 sbsSplit 取半幅或全幅",
+                src.contains("final float eyeLx1 = sbsSplit ? midX : cx1;"));
+        T.ok("C9 右眼窗按 sbsSplit 取半幅或全幅",
+                src.contains("final float eyeRx0 = sbsSplit ? midX : cx0;"));
+
+        /* 三个 sbsSplit 变量都必须真的被 drawEye3d 用上（每眼至少一次；
+         * 场景分支 2 次 + 纯视频分支 2 次 = 各 2 次） */
+        T.ok("C9 eyeLx1 被用于绘制", countOf(src, "eyeLx0, cy0, eyeLx1, cy1") == 2);
+        T.ok("C9 eyeRx0 被用于绘制", countOf(src, "eyeRx0, cy0, eyeRx1, cy1") == 2);
+
+        /* IPD 必须接进 Cv10 双通道分支（此前硬编码 0f，瞳距滑块在此路径失效） */
+        T.ok("C9 IPD 已接入 Cv10 分支",
+                src.contains("final float ipdHalf = IPD_M * 0.5f;"));
+        T.ok("C9 左眼 +ipdHalf / 右眼 -ipdHalf",
+                countOf(src, "vh2b, rL, ipdHalf") >= 2
+                        && countOf(src, "vh2b, rR, -ipdHalf") >= 2);
+    }
+
+    private static int countOf(String s, String sub) {
+        int n = 0, i = 0;
+        while ((i = s.indexOf(sub, i)) >= 0) { n++; i += sub.length(); }
+        return n;
     }
 
     /* ---------------- C2 Cv10 常数未动 ---------------- */

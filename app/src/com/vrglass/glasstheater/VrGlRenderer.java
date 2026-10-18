@@ -632,6 +632,25 @@ public class VrGlRenderer {
                      *   不能像非畸变路径那样把两只眼画进同一张纹理的左右半幅 ——
                      *   那样每眼只有半宽，过畸变后会被横向压扁（实测症状：画面缩成圆团）。 */
                     float[] V = snapshotView();
+                    /* ★★ 2026-10-18 修：眼别裁剪窗必须按 mSbs3d 分流。
+                     *
+                     *   此前这里**恒切半幅**（左眼 cx0..midX、右眼 midX..cx1），不看 mSbs3d。
+                     *   而 mSbs3d 只在播放页手动开「3D·SBS」时才是 true（全仓无片源自动识别）。
+                     *   于是 3D 桌面的普通视频 / 海报墙被从中间劈开：左眼只看左半、右眼只看右半
+                     *   —— 插镜实证「巨幕上左右眼画面不一样」。
+                     *
+                     *   下方非 cv10 分支(:685-697)本来就是对的：mSbs3d 才切半幅，
+                     *   否则两眼都看整幅。这里与它同构。
+                     *
+                     *   contW 无需改：eyeW 已是 mSbs3d ? vw2/2 : vw2，自适应。 */
+                    final boolean sbsSplit = mSbs3d;
+                    final float eyeLx0 = cx0;
+                    final float eyeLx1 = sbsSplit ? midX : cx1;
+                    final float eyeRx0 = sbsSplit ? midX : cx0;
+                    final float eyeRx1 = cx1;
+                    /* IPD 立体视差(与下方非 cv10 分支同源)。IPD_M 默认 0 → eyeX=0
+                     * → translateM 单位平移 → 逐位同旧行为,零回归。 */
+                    final float ipdHalf = IPD_M * 0.5f;
                     if (mScene != null) {
                         com.vrglass.glasstheater.desk.DeskScene sc = mScene;
                         sc.setHeadPose(snapshotQ());
@@ -646,7 +665,7 @@ public class VrGlRenderer {
                         sc.setBootRoll(rL);
                         drawSceneEye(sc, V, 0, 0, mRW, mRH, rL);
                         drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
-                                xform, cx0, cy0, midX, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rL, 0f);
+                                xform, eyeLx0, cy0, eyeLx1, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rL, ipdHalf);
                         /* 右眼 */
                         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboR);
                         GLES20.glViewport(0, 0, mRW, mRH);
@@ -655,7 +674,7 @@ public class VrGlRenderer {
                         sc.setBootRoll(rR);
                         drawSceneEye(sc, V, 0, 0, mRW, mRH, rR);
                         drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
-                                xform, midX, cy0, cx1, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rR, 0f);
+                                xform, eyeRx0, cy0, eyeRx1, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rR, -ipdHalf);
                     } else {
                         /* 纯视频、无场景：两眼各画一遍面板 */
                         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboL);
@@ -663,13 +682,13 @@ public class VrGlRenderer {
                         GLES20.glClearColor(0f, 0f, 0f, 1f);
                         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
                         drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
-                                xform, cx0, cy0, midX, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rL, 0f);
+                                xform, eyeLx0, cy0, eyeLx1, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rL, ipdHalf);
                         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboR);
                         GLES20.glViewport(0, 0, mRW, mRH);
                         GLES20.glClearColor(0f, 0f, 0f, 1f);
                         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
                         drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
-                                xform, midX, cy0, cx1, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rR, 0f);
+                                xform, eyeRx0, cy0, eyeRx1, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rR, -ipdHalf);
                     }
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
                 } else {

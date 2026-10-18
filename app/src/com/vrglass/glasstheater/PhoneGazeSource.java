@@ -41,12 +41,16 @@ public class PhoneGazeSource implements SensorEventListener,
     private final float[] mQ0 = new float[4];        // 回正刻全姿态(device→GL, 持机参考系)
     private final float[] mQ = {0, 0, 0, 1};         // 最近 q_rel(x,y,z,w), 锁内读写
     private final Object mLock = new Object();
-    private final float[] mTmpQ = new float[4];
+    private final float[] mTmpQ = new float[4];      // 传感器原始 [w,x,y,z]（getQuaternionFromVector 输出）
+    private final float[] mRvQ = new float[4];       // 重排后的 (x,y,z,w)，step() 的唯一入口
     private final float[] mQGl = new float[4];
     private final float[] mQSwapped = new float[4];  // DEV-AXIS: B(g) 右乘暂存(quatMul 禁 alias)
     private final float[] mFwd = new float[3];
     private final float[] mEul = new float[2];
     private long mLastPushMs;
+    private long mLastDiagMs;                        // 诊断日志节流(2s)
+    private final float[] mDiagFwd = new float[3];
+    private final float[] mDiagEul = new float[2];
     private volatile int mRotIdx;                    // DEV-AXIS: Display rotation 0..3(主线程写/传感器线程读)
     private android.hardware.display.DisplayManager mDm;
 
@@ -77,10 +81,21 @@ public class PhoneGazeSource implements SensorEventListener,
         if (mRunning) return;
         mSm = (SensorManager) ctx.getApplicationContext()
                 .getSystemService(Context.SENSOR_SERVICE);
+        /* ★ 2026-10-18 与 hvapp32 对齐（第二处差异）：**优先 GAME_ROTATION_VECTOR**。
+         *   TYPE_ROTATION_VECTOR 是 9 轴（含磁力计），航向靠磁北；手机/眼镜被整机金属、
+         *   扬声器磁钢、无线线圈搅乱时磁场量级与方向都会被拽跑，表现为"转头时画面跟着
+         *   漂移+旋转"（hvapp32/PhoneImu.java:13-15 的产品侧结论，眼镜里更严重）。
+         *   GAME_ROTATION_VECTOR 只用陀螺+加速度，没有磁基准 ⇒ 航向靠陀螺积分（相对回正
+         *   语义下完全够用，本类回正即记参考），不会随环境磁场跳变。
+         *   降级：本机无 GRV 时回退 9 轴（行为=本批前），不因此拒绝启动。 */
         Sensor s = mSm != null
-                ? mSm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) : null;
+                ? mSm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) : null;
+        boolean gameRv = s != null;
+        if (s == null && mSm != null) {
+            s = mSm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+        }
         if (s == null) {
-            android.util.Log.w("PhoneGaze", "无 ROTATION_VECTOR 传感器, 手机源不可用");
+            android.util.Log.w("PhoneGaze", "无旋转矢量传感器(GRV/RV 均无), 手机源不可用");
             mSm = null;
             return;
         }
@@ -99,7 +114,9 @@ public class PhoneGazeSource implements SensorEventListener,
         } catch (Throwable t) {
             mDm = null;   // 旋转跟踪降级为 rot0(行为=本批前), 传感器链不受影响
         }
-        android.util.Log.i("PhoneGaze", "手机陀螺仪源启动(POINTER_SRC=2) rot=" + mRotIdx);
+        android.util.Log.i("PhoneGaze", "手机陀螺仪源启动(POINTER_SRC=2) rot=" + mRotIdx
+                + " 传感器=" + (gameRv ? "GAME_ROTATION_VECTOR(6轴,无磁)" : "ROTATION_VECTOR(9轴,含磁)")
+                + " q顺序=已重排[x,y,z,w]");
     }
 
     public synchronized void stop() {
@@ -128,10 +145,56 @@ public class PhoneGazeSource implements SensorEventListener,
 
     @Override
     public void onSensorChanged(SensorEvent e) {
-        if (!mRunning || e.sensor.getType() != Sensor.TYPE_ROTATION_VECTOR) return;
-        // 旋转矢量 → 四元数([x,y,z,w])
-        SensorManager.getQuaternionFromVector(mTmpQ, e.values);
-        step(mTmpQ, android.os.SystemClock.uptimeMillis(), mRotIdx);
+        if (!mRunning) return;
+        int t = e.sensor.getType();
+        if (t != Sensor.TYPE_GAME_ROTATION_VECTOR
+                && t != Sensor.TYPE_ROTATION_VECTOR) return;
+        /* ★★ 2026-10-18 姿态错根因修复：**传感器回的四元数顺序不是本类约定的顺序**。
+         *
+         * SensorManager.getQuaternionFromVector(Q, rv) 的 Q 是 **[w, x, y, z]**（w 在前，
+         * 与 getQuaternionFromVector 的官方注释一致），而本类 quatMul/step/conj 全部按
+         * **(x, y, z, w)** 取分量。以前直接把 mTmpQ 当 (x,y,z,w) 用 ⇒ 三个分量整体错位
+         * 一位：w↦x、x↦y、y↦z、z↦w。
+         *
+         * 后果（数值仿真，见 GyroSensorOrderTest）：w 被当 x 后 w 分量丢失，
+         * 相当于对姿态凭空叠了一个 180° 翻转，于是
+         *   摇头（真实 yaw）→ 显示成 pitch（画面上下跑）
+         *   点头（真实 pitch）→ 显示成 0（画面不动）
+         *   歪头（真实 roll）→ 显示成 yaw
+         * 30° 摇头时可视偏差 41°，正是「姿态不正确」。
+         *
+         * hvapp32 的 PhoneImu:110-113 是同一件事的正确答案（它显式重排 q[1..3]→x,y,z 与
+         * q[0]→w，注释「getQuaternionFromVector 返回 [w,x,y,z]」），本类此前漏了这一步。
+         * 修复只发生在**传感器边界**这一处，step()/quatMul/回正/换轴 的 (x,y,z,w) 契约不变。 */
+        SensorManager.getQuaternionFromVector(mTmpQ, e.values);   // [w,x,y,z]
+        sensorQuatToXYZW(mTmpQ, mRvQ);                            // → (x,y,z,w)
+        long now = android.os.SystemClock.uptimeMillis();
+        step(mRvQ, now, mRotIdx);
+        /* 现场判读用（2s 一条）：重排前后并排打出来，转头时可直接肉眼核对
+         *   · "raw" 行首分量是 w（传感器给的），"xyzw" 行尾分量才是 w；
+         *   · 若 xyzw 的 w≈0 而 raw 首分量明显非 0 ⇒ 重排没生效（本 bug 复发的标志）。 */
+        if (now - mLastDiagMs >= 2000) {
+            mLastDiagMs = now;
+            float[] rel = new float[4];
+            getQ(rel);
+            PointerProjector.fwdOfQuat(rel, mDiagFwd);
+            PointerProjector.eulerOfDir(mDiagFwd, mDiagEul);
+            android.util.Log.i("PhoneGaze", String.format(
+                    "姿态 raw[wxyz]=[%.3f %.3f %.3f %.3f] → xyzw=[%.3f %.3f %.3f %.3f]"
+                            + " 相对[yaw=%.1f pitch=%.1f]",
+                    mTmpQ[0], mTmpQ[1], mTmpQ[2], mTmpQ[3],
+                    mRvQ[0], mRvQ[1], mRvQ[2], mRvQ[3],
+                    mDiagEul[0], mDiagEul[1]));
+        }
+    }
+
+    /** 旋转矢量四元数 [w,x,y,z] → 本类约定的 (x,y,z,w)。
+     *  与 hvapp32/PhoneImu.java:110-113 逐分量同式（pkg 私有：GyroSensorOrderTest 直测）。 */
+    static void sensorQuatToXYZW(float[] wxyz, float[] out4) {
+        out4[0] = wxyz[1];
+        out4[1] = wxyz[2];
+        out4[2] = wxyz[3];
+        out4[3] = wxyz[0];
     }
 
     /* ---- DEV-AXIS: 屏幕旋转跟踪(DisplayListener;主线程回调) ---- */

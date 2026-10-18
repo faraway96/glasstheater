@@ -157,23 +157,25 @@ public final class DistortionPass {
      *
      * <p>强度 s 做线性插值：s=0 → 不畸变（位置就是均匀网格）；s=1 → 原厂完整效果。
      */
+    /**
+     * 烘焙网格顶点位置。
+     *
+     * <p><b>原厂是均匀网格，畸变全部在 UV 里。</b> 由实抓 VBO 直接证实
+     * （{@code GenerateVertexBufForWalleX} @0x62220）：
+     * <pre>
+     *   posx = -1 + (2/cols)*col    严格线性
+     *   posy = -1 + (2/rows)*row
+     * </pre>
+     * 2178 个实测顶点逐点吻合，没有任何畸变项。
+     *
+     * <p>旧实现把径向压缩放在位置上（{@code ny * 1/p(r)}）—— 那是拿"移动网格几何"
+     * 去模拟"移动采样点"，两者不等价，网格会被拉变形。已删除。
+     */
     private float[] bakePos(int col, int row) {
-        float nx = col / (float) SEG * 2f - 1f;
-        float ny = row / (float) SEG * 2f - 1f;
-        if (mStrength <= 0f) {
-            return new float[] { nx, ny };
-        }
-        /* 归一化半径：取到角落为 1 */
-        float r2 = (nx * nx + ny * ny) / 2f;
-        float r = (float) Math.sqrt(r2);
-        if (r < 1e-6f) {
-            return new float[] { nx, ny };
-        }
-        /* p(r) 是采样放大率；位置按 1/p 收缩（强度插值在指数上做，保证 s=0 时恒等） */
-        float p = Cv10Pipeline.dispresiveScale(r);
-        float comp = 1f / p;
-        float k = 1f + (comp - 1f) * mStrength;
-        return new float[] { nx * k, ny * k };
+        return new float[] {
+                col / (float) SEG * 2f - 1f,
+                row / (float) SEG * 2f - 1f,
+        };
     }
 
     /** 临时诊断：打印烘焙后 G 通道 UV 的实际范围 —— 判"横线/全黑"的根因。 */
@@ -249,23 +251,48 @@ public final class DistortionPass {
      *
      * <p>超出 [0,1] 的顶点由片元着色器画黑（原厂 fs 原文），那是眼镜的圆形视野边界。
      */
+    /**
+     * 烘焙一个顶点的 R/G/B 三套采样 UV —— <b>原厂两步链路的直译</b>。
+     *
+     * <h3>第一步：getUV 生成 aTexCoord（量级 ±3.4，左右眼参数不同）</h3>
+     * 见 {@link Cv10GridUv}，已用 2178 个实抓顶点对拍到 1.3e-06。
+     *
+     * <h3>第二步：顶点着色器过 uMovMatrix 做透视除</h3>
+     * <pre>
+     *   proj = mix(uMovMatrix*v, uMovMatrix2*v, aGridPosition.x)   // v=(uv,-1,1)
+     *   oTexCoord = proj.xy / proj.z
+     * </pre>
+     *
+     * <h3>第三步：单眼缩到半宽</h3>
+     * 原厂把左右眼并排放在同一张 2× 宽的眼缓冲里，所以每只眼只占纹理的一半：
+     * <pre>
+     *   左眼：uv.x' = uv.x * 0.5
+     *   右眼：uv.x' = uv.x * 0.5 + 0.5
+     * </pre>
+     * 本项目每眼单独一张正方 FBO（对齐原厂 2048²overscan），故不需要这一步；
+     * 但 {@link #setSbsTarget(boolean)} 打开时按原厂语义缩到半宽。
+     */
     private void bakeUv(int vi, int col, int row) {
-        /* 网格是左右眼各一份：左眼画面板左半、右眼画右半。
-         * 本项目本 pass 单眼渲染，固定取左眼分支；如需右眼由调用方传 mEyeRight 控制。 */
         Cv10GridUv.uv(col, row, mEyeRight, sUv);
 
-        float[] g = new float[2];
+        float[] g = sTmpG;
+        float[] r = sTmpR;
+        float[] b = sTmpB;
         float[] m = Cv10Pipeline.MOV_MATRIX;
         float mixF = col / (float) SEG;
         Cv10GridUv.movMatrix(m, m, sUv[2], sUv[3], mixF, g);
-        float[] r = new float[2];
-        float[] b = new float[2];
         Cv10GridUv.movMatrix(m, m, sUv[0], sUv[1], mixF, r);
         Cv10GridUv.movMatrix(m, m, sUv[4], sUv[5], mixF, b);
 
-        /* 强度插值：s=0 → 恒等网格（逐位等同旧路径）；s=1 → 完整原厂畸变。
-         * overscan 补偿：渲染视场放大 k 倍时，采样坐标同步放大 1/k 以外的部分
-         * 由渲染侧负责，这里只保证 s=1 时与原厂逐位一致。 */
+        /* 单眼并排（原厂语义）：每眼占纹理一半 */
+        if (mSbsTarget) {
+            float off = mEyeRight ? 0.5f : 0f;
+            g[0] = g[0] * 0.5f + off;
+            r[0] = r[0] * 0.5f + off;
+            b[0] = b[0] * 0.5f + off;
+        }
+
+        /* 强度插值：0 = 恒等网格（逐位等同旧路径），1 = 完整原厂畸变 */
         float[] ident = { col / (float) SEG, row / (float) SEG };
         float t = mStrength;
         float[] gr = lerp(ident, r, t);
@@ -277,20 +304,61 @@ public final class DistortionPass {
         mUVB.put(vi * 2, gb[0]);  mUVB.put(vi * 2 + 1, gb[1]);
     }
 
-    /** true = 用右眼参数组。单眼面板预览默认 false（左眼）。 */
+    /** true = 右眼参数组（getUV 的 flag 分支）。 */
     private volatile boolean mEyeRight;
 
-    public void setEyeRight(boolean right) { mEyeRight = right; }
+    public void setEyeRight(boolean right) {
+        if (mEyeRight == right) {
+            return;
+        }
+        mEyeRight = right;
+        mRebakePending = true;
+    }
+
     public boolean eyeRight() { return mEyeRight; }
 
-    /** 复用缓冲（GL 线程高频调用，避免每次分配）。 */
+    /** true = UV 按"左右眼并排在同一张纹理"缩到半宽（原厂 SBS 布局）。 */
+    private volatile boolean mSbsTarget;
+
+    public void setSbsTarget(boolean on) {
+        if (mSbsTarget == on) {
+            return;
+        }
+        mSbsTarget = on;
+        mRebakePending = true;
+    }
+
+    /** 需要重烘焙（GL 线程消费）。 */
+    public boolean consumeRebake() {
+        if (!mRebakePending) {
+            return false;
+        }
+        mRebakePending = false;
+        return true;
+    }
+
+    private volatile boolean mRebakePending;
+
     private final float[] sUv = new float[6];
+    private final float[] sTmpG = new float[2];
+    private final float[] sTmpR = new float[2];
+    private final float[] sTmpB = new float[2];
 
     private static float[] lerp(float[] a, float[] b, float t) {
         return new float[] { a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t };
     }
 
     /** 绘制整面板畸变。@param tex GL_TEXTURE_2D 眼缓冲 */
+    /** 上屏区域（默认整幅；双通道时每眼各调一次并指定左右半幅）。 */
+    private int mVpX, mVpY, mVpW, mVpH;
+
+    public void setViewport(int x, int y, int w, int h) {
+        mVpX = x;
+        mVpY = y;
+        mVpW = w;
+        mVpH = h;
+    }
+
     public void draw(int tex, int w, int h) {
         if (!ready()) return;
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
@@ -302,7 +370,7 @@ public final class DistortionPass {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
         GLES20.glUniform1i(mUTex, 0);
-        GLES20.glViewport(0, 0, w, h);
+        GLES20.glViewport(mVpX, mVpY, mVpW > 0 ? mVpW : w, mVpH > 0 ? mVpH : h);
         GLES20.glVertexAttribPointer(mA, 2, GLES20.GL_FLOAT, false, 0, mPos);
         GLES20.glEnableVertexAttribArray(mA);
         GLES20.glVertexAttribPointer(mUVRl, 2, GLES20.GL_FLOAT, false, 0, mUVR);

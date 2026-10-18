@@ -82,7 +82,11 @@ public class DeskPreviewActivity extends Activity {
         mono.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 mMono = !mMono;
-                if (mGl != null) mGl.setSingleEye(mMono);
+                if (mGl != null) {
+                    mGl.setSingleEye(mMono);
+                    mGl.setStereoRender(!mMono);   // 与启动时同一条规则，切换必须同步
+                    mGl.setSbs3d(false);
+                }
                 toast(mMono ? "预览: 单眼平铺" : "预览: 双目 SBS-B(横屏看)");
             }
         });
@@ -177,8 +181,26 @@ public class DeskPreviewActivity extends Activity {
         });
         mGl.setMode(2);            // SBS-B 同眼镜
         mGl.set3dof(true);
-        mGl.setSingleEye(mMono);
-        mGl.setFovY(95f);          // 预览视口横纵比与眼镜不同, 拉宽看全场景
+        /* ★ 2026-10-18 修：以前从未调 setSbs3d()，mSbs3d 恒为 false，
+         *   双目模式下两只眼都按"整幅"取景 → 看起来只有一张画面、没有立体。
+         *
+         *   注意区分两个概念（这也是之前踩坑的地方）：
+         *     setSbs3d        = "素材本身是左右半幅"（视频源语义），会让人误以为要减半
+         *     setStereoRender = "要渲两只眼"（立体渲染语义）
+         *   3D 桌面的素材不是 SBS，所以双目只开 setStereoRender，不能开 setSbs3d
+         *   —— 否则巨幕按半宽取景，画面会被压成窄条。 */
+        mGl.setStereoRender(!mMono);
+        mGl.setSbs3d(false);
+        /* ★ 手机预览没有眼镜那块物理面板，不能做 ±90 面板补偿。
+         *   真实眼镜（GlassPresentation 路径）保持默认 true。 */
+        mGl.setPanelRoll(false);
+        /* ★ 2026-10-18：畸变开时每眼是**正方形**眼缓冲，FOV 必须是原厂那个
+         *   47.5°（projM[0]==projM[5]==2.272673 反解），宽高一起算。
+         *   以前这里写死 95° 是为了"在长条预览视口里看全"，但正方视口下
+         *   95° 会把场景放得过大、巨幕撑满上下 —— 就是预览里"画面过大/偏扁"的来源。
+         *   非畸变路径仍按原逻辑用 95°。 */
+        mGl.setFovY(95f);          // 非畸变默认
+        mGl.setDistFovY(47.5f);    // 畸变（正方眼缓冲）专用
         // P3 迭代四: K2 WALL_Z 预览佐证——renderer mDist/mScreenDeg 是构造期快照,
         // 按世界尺寸不变语义(DeskScene.wallScreenDeg)下发, 与巨幕路径同源
         mGl.setScreenParams(com.vrglass.glasstheater.VrGlRenderer.wallZ(),

@@ -32,6 +32,18 @@ public class VrGlRenderer {
 
     /* 预览 FOV 覆盖(默认 78=glasses 标定值;preview 视口横纵比不同, 拉宽看全场景) */
     private volatile float mFovY = -1f;
+
+    /* ★ 畸变通道专用 FOV：每眼是正方形眼缓冲，必须用原厂正方形视场
+     *   （projM[0]==projM[5]==2.272673 反解出 47.5°）。
+     *   不能复用 mFovY —— 预览为了"长条视口看全"会把它设成 95°，
+     *   正方视口下 95° 会把场景放得过大、巨幕撑满上下。 */
+    private volatile float mDistFovY = 47.5f;
+
+    public void setDistFovY(float deg) { mDistFovY = deg; mFrameDirty = true; kick(); }
+    public float distFovY() { return mDistFovY; }
+
+    /** 原厂正方视场角（projM[0]==projM[5]==2.272673 -> 2*atan(1/2.272673)）。 */
+    public static final float CV10_SQUARE_FOV = 47.5f;
     /* DES-VR01 K1(P3 显示批 B2): 眼镜渲染 FOV_Y 覆盖旋钮, 默认 -1=逐位同旧行为;
      *  55-78 可调, 广播口=VR_FOV(VdDiagReceiver);镜下收敛前不落盘。 */
     /* 原厂单眼视场 47.5°（正方）。设为覆盖值，使自研与眼镜同构。 */
@@ -88,9 +100,24 @@ public class VrGlRenderer {
     public static void setOverscan(float k) { OVERSCAN = k < 1f ? 1f : (k > 2f ? 2f : k); }
     public static float overscan() { return OVERSCAN; }
 
-    /** 按 overscan 放大后的渲染半角 tan（保持小角度处与 fovY 一致）。 */
+    /**
+     * 畸变通道的基准 FOV：<b>原厂正方形视场</b>，不是预览用的 mFovY。
+     *
+     * <p>依据：实抓 {@code projM[0] == projM[5] == 2.272673}，反解
+     * {@code fov = 2*atan(1/2.272673) = 47.5°}。每眼是正方形眼缓冲，
+     * 只有用这个角才与镜片的实际视场匹配。
+     *
+     * <p>预览为了在长条视口里看全场景会调 {@code setFovY(95)}；
+     * 正方视口下 95° 会把场景放得过大、巨幕撑满上下 —— 那是"预览画面过大"的来源。
+     */
+    private float distBaseFovY() {
+        return mDistFovY > 0f ? mDistFovY : CV10_SQUARE_FOV;
+    }
+
+    /** 按 overscan 放大后的渲染半角 tan（畸变通道走原厂正方 FOV）。 */
     private float renderTanHalf() {
-        return (float) Math.tan(Math.toRadians(fovY()) / 2.0) * OVERSCAN;
+        float base = (CV10_DISTORT_ON == 1) ? distBaseFovY() : fovY();
+        return (float) Math.tan(Math.toRadians(base) / 2.0) * OVERSCAN;
     }
 
     /** 按 overscan 放大后的等效 fovY（度），供 perspectiveM 用。 */
@@ -222,7 +249,27 @@ public class VrGlRenderer {
     private volatile float mDist = WALL_Z;     // 巨幕距离(米;初值同源 K2, setScreenParams 仍可覆写)
     private volatile float mScreenDeg =
             com.vrglass.glasstheater.desk.DeskScene.wallScreenDeg(WALL_Z);   // 与 K2 世界尺寸语义配对(3.0 时=62f 逐位同旧)
-    private volatile boolean mSbs3d;           // SBS 左右 3D 分目
+    private volatile boolean mSbs3d;           // 内容是 SBS 左右半幅（视频源语义）
+    /* ★ 2026-10-18 新增：左右眼各渲染一遍（立体渲染语义）。
+     *   与 mSbs3d 是两件事：mSbs3d 说的是"素材本身是左右半幅"，
+     *   mStereoRender 说的是"要渲两只眼"。3D 桌面的素材不是 SBS，
+     *   所以以前借用 mSbs3d 会导致巨幕按半宽取景 → 画面被压成窄条。 */
+    private volatile boolean mStereoRender;
+
+    /* ★ 面板物理旋转：SBS-B 面板是**装反的**（每只眼镜片相对水平转了 ±90 度），
+     *   所以真实眼镜必须做 ±90 补偿，否则整幅画面躺着。
+     *   但无眼镜的手机预览里没有这块物理面板，补了反而会转倒 ——
+     *   实测症状：预览里巨幕缩成一根竖条（"5"和"00:06"竖着排）。
+     *
+     *   true  = 眼镜路径（默认，按物理面板补偿 ±90）
+     *   false = 预览路径（不做任何旋转，直接出正向画面） */
+    private volatile boolean mPanelRoll = true;
+
+    public void setPanelRoll(boolean on) { mPanelRoll = on; mFrameDirty = true; kick(); }
+    public boolean panelRoll() { return mPanelRoll; }
+
+    public void setStereoRender(boolean on) { mStereoRender = on; mFrameDirty = true; kick(); }
+    public boolean stereoRender() { return mStereoRender; }
     private final Object mPoseLock = new Object();
     private final float[] mQ = {0, 0, 0, 1};   // 显示位姿 x,y,z,w(回正后,IMU 世界系)
     private volatile long mPoseMs;             // 0=尚无数据
@@ -484,9 +531,8 @@ public class VrGlRenderer {
              *   这里 FBO 也取正方（边长 = min(W,H) 取偶），每眼各渲染一次。 */
             final int eyeSide = eyeSquareSide(W, H);
             final boolean cv10 = CV10_DISTORT_ON == 1 && ensureEyeFbo(eyeSide, eyeSide);
-            if (cv10) {
-                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFbo);
-            }
+            /* cv10 时每眼各渲染一次（双通道）：左眼写 mEyeFboL，右眼写 mEyeFboR。
+             * 下面 branch 里 cv10 && !mSingleEye 会分别绑一次并各画一遍场景。 */
 
             /* ATW: 开时先绑离屏 FBO, 并快照「渲染时姿态」(整帧画进 FBO, swap 前再重投影上屏) */
             boolean atw = ATW_ON == 1;
@@ -511,7 +557,7 @@ public class VrGlRenderer {
 
             GLES20.glUniform4f(uCrop, cx0, cy0, cx1, cy1);
             float midX = cx0 + (cx1 - cx0) * 0.5f;          // SBS 3D:左右半幅分界
-            int eyeW = mSbs3d ? Math.max(1, vw2 / 2) : vw2; // SBS 时单眼内容宽=整幅一半(修正宽高比)
+            int eyeW = mSbs3d ? Math.max(1, vw2 / 2) : vw2; // 仅"素材是 SBS"时才减半；立体渲染不减半
             /* DEV-DISTORT H4: distgrid=镜上对照网格诊断态(独占画面, 不走任何常规绘制);
              * 关(默认)时本分支短路, 下方路径与旧版逐位一致。 */
             if (LensWarp.grid()) {
@@ -519,8 +565,8 @@ public class VrGlRenderer {
             } else if (m3dof) {
                 /* SBS 双视口,左右眼同姿(3DoF);roll 对齐面板几何(SBS-B: 左+90/右-90)。
                  * SBS 3D:左眼取左半幅、右眼取右半幅(uCrop 半窗),宽高比按单眼内容算 */
-                int rL = ((mode == 1) ? -90 : 90) + rotX;
-                int rR = ((mode == 1) ? 90 : -90) + rotX;
+                int rL = mPanelRoll ? (((mode == 1) ? -90 : 90) + rotX) : rotX;
+                int rR = mPanelRoll ? (((mode == 1) ? 90 : -90) + rotX) : rotX;
                 if (mSingleEye) {
                     /* 预览模式(无眼镜自测):整屏单眼, 无物理旋转 */
                     if (mScene != null) {
@@ -531,6 +577,51 @@ public class VrGlRenderer {
                     }
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
                             xform, cx0, cy0, cx1, cy1, 0, 0, mRW, mRH, vw2, vh2b, rotX, 0f);
+                } else if (cv10 && (mStereoRender || !mSingleEye)) {
+                    /* ★ 双通道：每眼各渲染一次进自己的正方 FBO，再各自畸变上屏。
+                     *   不能像非畸变路径那样把两只眼画进同一张纹理的左右半幅 ——
+                     *   那样每眼只有半宽，过畸变后会被横向压扁（实测症状：画面缩成圆团）。 */
+                    float[] V = snapshotView();
+                    if (mScene != null) {
+                        com.vrglass.glasstheater.desk.DeskScene sc = mScene;
+                        sc.setHeadPose(snapshotQ());
+                        /* 左眼 */
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboL);
+                        GLES20.glViewport(0, 0, mRW, mRH);
+                        GLES20.glClearColor(0f, 0f, 0f, 1f);
+                        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                        /* ★ 每眼是独立的正方 FBO，不做 SBS-B 面板的 ±90 物理旋转补偿。
+                         *   套用 rL/rR 会把 16:9 内容转成 9:16 —— 实测症状就是
+                         *   巨幕缩成一根竖条（"5"和"00:06"竖着排）。 */
+                        sc.setBootRoll(rL);
+                        drawSceneEye(sc, V, 0, 0, mRW, mRH, rL);
+                        drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
+                                xform, cx0, cy0, midX, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rL, 0f);
+                        /* 右眼 */
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboR);
+                        GLES20.glViewport(0, 0, mRW, mRH);
+                        GLES20.glClearColor(0f, 0f, 0f, 1f);
+                        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                        sc.setBootRoll(rR);
+                        drawSceneEye(sc, V, 0, 0, mRW, mRH, rR);
+                        drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
+                                xform, midX, cy0, cx1, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rR, 0f);
+                    } else {
+                        /* 纯视频、无场景：两眼各画一遍面板 */
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboL);
+                        GLES20.glViewport(0, 0, mRW, mRH);
+                        GLES20.glClearColor(0f, 0f, 0f, 1f);
+                        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                        drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
+                                xform, cx0, cy0, midX, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rL, 0f);
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboR);
+                        GLES20.glViewport(0, 0, mRW, mRH);
+                        GLES20.glClearColor(0f, 0f, 0f, 1f);
+                        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                        drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
+                                xform, midX, cy0, cx1, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rR, 0f);
+                    }
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
                 } else {
                 if (mScene != null) {
                     com.vrglass.glasstheater.desk.DeskScene sc = mScene;
@@ -558,8 +649,8 @@ public class VrGlRenderer {
             } else if (mode == 0) {
                 drawViewport(aPos, uXform, 0, 0, mRW, mRH, vw2, vh2b, rotX, mFill, mScale);
             } else {
-                int rL = ((mode == 1) ? -90 : 90) + rotX;
-                int rR = ((mode == 1) ? 90 : -90) + rotX;
+                int rL = mPanelRoll ? (((mode == 1) ? -90 : 90) + rotX) : rotX;
+                int rR = mPanelRoll ? (((mode == 1) ? 90 : -90) + rotX) : rotX;
                 if (mSbs3d) {
                     GLES20.glUniform4f(uCrop, cx0, cy0, midX, cy1);
                     drawViewport(aPos, uXform, 0, 0, mRW / 2, mRH, eyeW, vh2b, rL, mFill, mScale);
@@ -570,10 +661,36 @@ public class VrGlRenderer {
                     drawViewport(aPos, uXform, mRW / 2, 0, mRW / 2, mRH, vw2, vh2b, rR, mFill, mScale);
                 }
             }
-            /* CV10 畸变分支: 解绑 FBO, 用 32×32 畸变网格把眼缓冲上屏(原厂 getUV 复刻) */
+            /* CV10 畸变分支: 解绑 FBO, 用 32×32 畸变网格把眼缓冲上屏(原厂 getUV 复刻)
+             *
+             * ★ 双通道：每眼各有一张正方眼缓冲，各自畸变一次、各占屏幕左右半幅。
+             *   这与原厂一致（原厂 2048x2048 每眼、面板 SBS 对半），
+             *   而不是把两只眼塞进一张纹理再整体畸变 —— 那样每眼只有半宽，会被横向压扁。 */
             if (cv10) {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-                drawCv10Distort(W, H);      /* 上屏用的是 surface 尺寸, 不是 FBO 尺寸 */
+                if (mSingleEye) {
+                    mDistPass.setEyeRight(false);
+                    mDistPass.setSbsTarget(false);
+                    mDistPass.setViewport(0, 0, W, H);
+                    drawCv10Distort(W, H);
+                } else {
+                    /* ★ 每眼占屏幕半幅的**内接正方**：眼缓冲是正方形，若把它铺满
+                     *   374x720 这种竖长半幅，圆形视野会被拉成竖椭圆（实测症状）。
+                     *   取半幅的边长作为正方边长并垂直居中，圆才还是圆。 */
+                    int halfW = W / 2;
+                    int side = Math.min(halfW, H);
+                    int oy = (H - side) / 2;
+                    /* 左眼 → 屏幕左半 */
+                    mDistPass.setEyeRight(false);
+                    mDistPass.setSbsTarget(false);
+                    mDistPass.setViewport((halfW - side) / 2, oy, side, side);
+                    drawCv10Distort(side, side, mEyeTexL);
+                    /* 右眼 → 屏幕右半 */
+                    mDistPass.setEyeRight(true);
+                    mDistPass.setSbsTarget(false);
+                    mDistPass.setViewport(halfW + (halfW - side) / 2, oy, side, side);
+                    drawCv10Distort(side, side, mEyeTexR);
+                }
             }
 
             /* ATW: swap 前解绑 FBO, 用「最新姿态」相对「渲染时姿态」的差旋转重投影上屏 */
@@ -588,7 +705,7 @@ public class VrGlRenderer {
                 if (gm != 0) {
                     if (gm == 2 && cv10) {
                         // 经畸变: 先在离屏 FBO 里画原始网格, 再走同一条畸变上屏 → 可看畸变对网格的作用
-                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFbo);
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboL);
                         drawGrid(eyeSide, eyeSide);
                         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
                         drawCv10Distort(W, H);
@@ -631,9 +748,9 @@ public class VrGlRenderer {
         mProgAtw = 0; mAtwFbo = 0; mAtwTex = 0;
         /* CV10 畸变分支资源 */
         if (mDistPass != null) mDistPass.release();
-        if (mEyeFbo != 0) GLES20.glDeleteFramebuffers(1, new int[]{mEyeFbo}, 0);
-        if (mEyeTex != 0) GLES20.glDeleteTextures(1, new int[]{mEyeTex}, 0);
-        mEyeFbo = 0; mEyeTex = 0; mDistBuiltAspect = -1f;
+        if (mEyeFboL != 0) GLES20.glDeleteFramebuffers(2, new int[]{mEyeFboL, mEyeFboR}, 0);
+        if (mEyeTexL != 0) GLES20.glDeleteTextures(2, new int[]{mEyeTexL, mEyeTexR}, 0);
+        mEyeFboL = mEyeFboR = 0; mEyeTexL = mEyeTexR = 0; mDistBuiltAspect = -1f;
         GLES20.glDeleteTextures(1, tex, 0);
         EGL14.eglMakeCurrent(disp, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
         EGL14.eglDestroySurface(disp, eglOut);
@@ -688,6 +805,18 @@ public class VrGlRenderer {
         float halfW = d * (float) Math.tan(Math.toRadians(mScreenDeg) / 2f) * Math.max(0.2f, mScale);
         float aspect = contH > 0 ? contW / (float) contH : 16f / 9f;
         float halfH = halfW / aspect;
+        /* 畸变通道：巨幕按"被原厂 47.5 正方视场包住"定尺寸。
+         *   实测 mScreenDeg=62、d=3 -> halfW=1.8026m，而 47.5 视场在 3m 处
+         *   只看到 1.3200m 半宽 —— 巨幕超出视野 37%，这就是"画面过大、撑满上下"。
+         *   非畸变路径逐位不变。 */
+        if (CV10_DISTORT_ON == 1) {
+            float visHalf = d * (float) Math.tan(Math.toRadians(distBaseFovY()) / 2.0) / OVERSCAN;
+            if (halfW > visHalf) {
+                float kk = visHalf / halfW;
+                halfW = visHalf;
+                halfH *= kk;
+            }
+        }
 
         float[] V = rotMatFromQuat(new float[]{-G[0], -G[1], -G[2], G[3]});  // R(G)ᵀ
         float[] proj = buildProj(vpw, vph);          // ★ 原厂正方视场(详见 buildProj 注释)
@@ -757,7 +886,8 @@ public class VrGlRenderer {
     private FloatBuffer mGridVerts;
 
     private com.vrglass.glasstheater.distort.DistortionPass mDistPass;
-    private int mEyeFbo, mEyeTex, mEyeW, mEyeH;
+    /* 双通道：左右眼各一张正方眼缓冲（对齐原厂 2048²/眼） */
+    private int mEyeFboL, mEyeFboR, mEyeTexL, mEyeTexR, mEyeW, mEyeH;
     private float mDistBuiltAspect = -1f;
     private float mDistBuiltStrength = -1f;
 
@@ -981,19 +1111,54 @@ public class VrGlRenderer {
     /** 懒建眼缓冲(正方形, RGBA8888) + 畸变 pass; 尺寸不变则复用。仅 GL 线程。 */
     private boolean ensureEyeFbo(int w, int h) {
         if (w <= 0 || h <= 0) return false;
-        if (mEyeFbo != 0 && mEyeW == w && mEyeH == h) {
+        if (mEyeFboL != 0 && mEyeW == w && mEyeH == h) {
             syncDistParams(w / (float) h);
             return true;
         }
-        if (mEyeFbo != 0) {
-            GLES20.glDeleteFramebuffers(1, new int[]{mEyeFbo}, 0);
-            GLES20.glDeleteTextures(1, new int[]{mEyeTex}, 0);
-            mEyeFbo = 0; mEyeTex = 0;
+        if (mEyeFboL != 0) {
+            GLES20.glDeleteFramebuffers(2, new int[]{mEyeFboL, mEyeFboR}, 0);
+            GLES20.glDeleteTextures(2, new int[]{mEyeTexL, mEyeTexR}, 0);
+            mEyeFboL = mEyeFboR = 0;
+            mEyeTexL = mEyeTexR = 0;
         }
-        int[] t = new int[1];
-        GLES20.glGenTextures(1, t, 0);
-        mEyeTex = t[0];
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mEyeTex);
+        int[] t = new int[2];
+        GLES20.glGenTextures(2, t, 0);
+        mEyeTexL = t[0];
+        mEyeTexR = t[1];
+        for (int tex : t) {
+            setupEyeTexture(tex, w, h);
+        }
+        int[] fb = new int[2];
+        GLES20.glGenFramebuffers(2, fb, 0);
+        mEyeFboL = fb[0];
+        mEyeFboR = fb[1];
+        for (int i = 0; i < 2; i++) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fb[i]);
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                    GLES20.GL_TEXTURE_2D, t[i], 0);
+            int st = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
+            if (st != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                android.util.Log.w(TAG, "CV10 眼缓冲 FBO[" + i + "] 不完整 0x" + Integer.toHexString(st));
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                GLES20.glDeleteFramebuffers(2, fb, 0);
+                GLES20.glDeleteTextures(2, t, 0);
+                mEyeFboL = mEyeFboR = 0;
+                mEyeTexL = mEyeTexR = 0;
+                return false;
+            }
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        mEyeW = w; mEyeH = h;
+        if (mDistPass == null) mDistPass = new com.vrglass.glasstheater.distort.DistortionPass();
+        mDistBuiltAspect = -1f;
+        syncDistParams(w / (float) h);
+        android.util.Log.i(TAG, "CV10 双通道眼缓冲就绪 " + w + "x" + h + " (L/R 各一张)");
+        return true;
+    }
+
+    /** 建一张眼纹理（CLAMP + 线性过滤 + RGBA8888）。 */
+    private void setupEyeTexture(int tex, int w, int h) {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
         /* ★ 2026-10-18 复盘：REPEAT 实测是错误的 —— 顶部出现一块"从底部滚上来"的画面，
@@ -1008,27 +1173,6 @@ public class VrGlRenderer {
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
                 GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
-        int[] fb = new int[1];
-        GLES20.glGenFramebuffers(1, fb, 0);
-        mEyeFbo = fb[0];
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFbo);
-        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
-                GLES20.GL_TEXTURE_2D, mEyeTex, 0);
-        int st = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-        if (st != GLES20.GL_FRAMEBUFFER_COMPLETE) {
-            android.util.Log.w(TAG, "CV10 眼缓冲 FBO 不完整 0x" + Integer.toHexString(st));
-            GLES20.glDeleteFramebuffers(1, fb, 0);
-            GLES20.glDeleteTextures(1, t, 0);
-            mEyeFbo = 0; mEyeTex = 0;
-            return false;
-        }
-        mEyeW = w; mEyeH = h;
-        if (mDistPass == null) mDistPass = new com.vrglass.glasstheater.distort.DistortionPass();
-        mDistBuiltAspect = -1f;
-        syncDistParams(w / (float) h);
-        android.util.Log.i(TAG, "CV10 畸变眼缓冲就绪 " + w + "x" + h);
-        return true;
     }
 
     /** 参数(宽高比/强度)变化时重烘焙网格。 */
@@ -1044,8 +1188,17 @@ public class VrGlRenderer {
     }
 
     private void drawCv10Distort(int W, int H) {
-        if (mDistPass == null || !mDistPass.ready() || mEyeTex == 0) return;
-        mDistPass.draw(mEyeTex, W, H);
+        drawCv10Distort(W, H, mEyeTexL);
+    }
+
+    /** 指定眼纹理上屏（双通道时左右眼各调一次）。 */
+    private void drawCv10Distort(int W, int H, int tex) {
+        if (mDistPass == null || !mDistPass.ready() || tex == 0) return;
+        if (mDistPass.consumeRebake()) {
+            mDistPass.setStrength(cv10Strength());
+            mDistPass.rebake(W / (float) H);
+        }
+        mDistPass.draw(tex, W, H);
     }
 
     /**

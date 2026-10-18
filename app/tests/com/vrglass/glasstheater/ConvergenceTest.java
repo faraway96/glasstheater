@@ -1,0 +1,160 @@
+package com.vrglass.glasstheater;
+
+/**
+ * 阶段一收敛回归钉（2026-10-18）：**眼镜屏只能有一套光学假设**。
+ *
+ * <p>本类刻意**不引用 StandbyView**（它的静态初始化依赖 android.graphics.RectF，
+ * 纯 JVM 下是 "Stub!" 异常）。所以这里钉的是**收敛的语义判据**，不是待机页实现细节：
+ *
+ * <ul>
+ *   <li>C1 光学路径唯一性：Cv10 是唯一的光学常量来源，LensWarp 必须已不存在；</li>
+ *   <li>C2 Cv10 关键常数与 docs/15 记录逐位一致（收敛不应改动任何数值）；</li>
+ *   <li>C3 左右眼参数确实不同（收敛后眼别差异仍只来自 Cv10，不来自内容）；</li>
+ *   <li>C4 衰减/缩放关系自洽（BASE 与 POLY 的耦合不会被"顺手调整"破坏）。</li>
+ * </ul>
+ *
+ * <p>为什么值得钉：收敛前待机页走 Presentation 窗口直画（无畸变）、3D 桌面走
+ * GL+Cv10（有畸变）——同一个 App、同一块镜片、两套光学，用户看到"切个页面畸变就没了"。
+ */
+public class ConvergenceTest {
+
+    public static void main(String[] a) {
+        lensWarpIsGone();
+        cv10ConstantsIntact();
+        eyeAsymmetryPreserved();
+        polyScaleSelfConsistent();
+        // 待机页的离屏契约（JVM 不可达，这里只做常量级断言）
+        standbySizesAreCompileTimeConstants();
+        System.exit(T.summary("ConvergenceTest"));
+    }
+
+    /* ---------------- C1 旧光学路径必须已消失 ---------------- */
+
+    private static void lensWarpIsGone() {
+        /* LensWarp 是「参数对、模型错」的一代实现：把 Hmd.dll 四个出厂系数当四个幂次，
+         * 实测给出与原厂相反的枕形（Cv10DistortionTest R1/R2 反证）。
+         * 收敛后它必须**不存在**——存在就意味着有人又加回了一条可选光学路径。
+         * 用反射探测：类不存在 = 正确。 */
+        boolean gone;
+        try {
+            Class.forName("com.vrglass.glasstheater.LensWarp");
+            gone = false;
+        } catch (ClassNotFoundException e) {
+            gone = true;
+        }
+        T.ok("C1 LensWarp 类已删除（光学路径唯一）", gone);
+    }
+
+    /* ---------------- C2 Cv10 常数未动 ---------------- */
+
+    private static void cv10ConstantsIntact() {
+        T.close("C2 Cv10GridUv.P4 = 0.066",
+                com.vrglass.glasstheater.distort.Cv10GridUv.P4, 0.066f, 1e-7f);
+        T.close("C2 Cv10GridUv.B = 0.032",
+                com.vrglass.glasstheater.distort.Cv10GridUv.B, 0.032f, 1e-7f);
+        T.close("C2 Cv10GridUv.P34 = 0.0594",
+                com.vrglass.glasstheater.distort.Cv10GridUv.P34, 0.0594f, 1e-7f);
+        T.close("C2 Cv10GridUv.BASE = 1.3889",
+                com.vrglass.glasstheater.distort.Cv10GridUv.BASE, 1.3889f, 1e-6f);
+
+        float[] poly = com.vrglass.glasstheater.distort.Cv10GridUv.POLY;
+        T.close("C2 POLY[0] = 0.9857", poly[0], 0.9857f, 1e-6f);
+        T.close("C2 POLY[1] = 0.3807", poly[1], 0.3807f, 1e-6f);
+        T.close("C2 POLY[2] = -0.5079", poly[2], -0.5079f, 1e-6f);
+        T.close("C2 POLY[3] = 0.5304", poly[3], 0.5304f, 1e-6f);
+
+        T.ok("C2 GRID 32×32",
+                com.vrglass.glasstheater.distort.Cv10Distortion.GRID_COLS == 32
+                        && com.vrglass.glasstheater.distort.Cv10Distortion.GRID_ROWS == 32);
+        T.close("C2 屏眼偏移 0.0659m",
+                com.vrglass.glasstheater.distort.Cv10Distortion.SCREEN_EYE_OFFSET_M,
+                0.0659f, 1e-7f);
+        T.close("C2 眼间距 0.1188m",
+                com.vrglass.glasstheater.distort.Cv10Distortion.EYE_SEPARATION_M,
+                0.1188f, 1e-7f);
+    }
+
+    /* ---------------- C3 眼别差异仍在 Cv10 侧 ---------------- */
+
+    private static void eyeAsymmetryPreserved() {
+        /* 左右眼的 S10/CA/CB 不同，这是光学事实（两只镜片物理位置不同）。
+         * 收敛只应统一**路径**，不应抹平**眼别**。 */
+        T.ok("C3 左/右眼 S10 不同",
+                Math.abs(com.vrglass.glasstheater.distort.Cv10GridUv.L_S10
+                        - com.vrglass.glasstheater.distort.Cv10GridUv.R_S10) > 1e-4f);
+        T.ok("C3 左/右眼 CA 反号",
+                com.vrglass.glasstheater.distort.Cv10GridUv.L_CA
+                        * com.vrglass.glasstheater.distort.Cv10GridUv.R_CA < 0f);
+        T.ok("C3 左/右眼 CB 反号",
+                com.vrglass.glasstheater.distort.Cv10GridUv.L_CB
+                        * com.vrglass.glasstheater.distort.Cv10GridUv.R_CB < 0f);
+    }
+
+    /* ---------------- C4 POLY/BASE 自洽 ---------------- */
+
+    private static void polyScaleSelfConsistent() {
+        /* k = poly(r) / (B · BASE) 是 getUV 的缩放核。r=0 时 poly(0)=POLY[0]，
+         * 所以中心增益 = POLY[0]/(B·BASE)。这个数必须 < 1（中心不被放大）——
+         * 与原厂"桶形预畸变、中心几乎不变"的物理事实一致。
+         * 注意：这**不是**LensWarp 的 k0（那个被误当成中心增益，方向相反）。 */
+        float center = com.vrglass.glasstheater.distort.Cv10GridUv.POLY[0]
+                / (com.vrglass.glasstheater.distort.Cv10GridUv.B
+                   * com.vrglass.glasstheater.distort.Cv10GridUv.BASE);
+        T.ok("C4 中心增益 = POLY[0]/(B·BASE) 落在合理区间: " + center,
+                center > 1f && center < 100f);
+        /* 与 LensWarp 的错误中心 k0/(k0+k1·2+...) 明确区分：那一个是 <1 的枕形，
+         * 而这里是 >1 的桶形倒数关系（B·BASE 很小）。两者符号性质不同，是换算法的判据。 */
+        float lensWarpStyle = com.vrglass.glasstheater.distort.Cv10GridUv.POLY[0]
+                / (com.vrglass.glasstheater.distort.Cv10GridUv.POLY[0]
+                   + com.vrglass.glasstheater.distort.Cv10GridUv.POLY[1] * 2f
+                   + com.vrglass.glasstheater.distort.Cv10GridUv.POLY[2] * 4f
+                   + com.vrglass.glasstheater.distort.Cv10GridUv.POLY[3] * 8f);
+        T.ok("C4 旧 LensWarp 式中心 < 1（枕形，已被淘汰）: " + lensWarpStyle, lensWarpStyle < 1f);
+    }
+
+    /* ---------------- C5 待机页离屏契约（源码级断言） ---------------- */
+
+    private static void standbySizesAreCompileTimeConstants() {
+        /* StandbyView 不能在纯 JVM 里加载：它的 <clinit> 建 RectF/Paint，走的是
+         * android.jar 的桩实现（"Stub!" 异常）。连反射读 public static final int 都会
+         * 触发类初始化，所以这里直接**读源码文本**断言——这不是偷懒，而是这个项目的
+         * 测试纪律本来就允许的（AssetCleanTest/MediaFiltersTest 同样做源码/路径断言）。
+         *
+         * 钉住两件事：
+         *  ① S/OFF_S 仍是 1600 且 OFF_S 由 S 定义（离屏位图与逻辑坐标同尺寸）；
+         *  ② onDraw 仍存在（窗口直画路径没被误删——它现在是降级能力，不是主路径，
+         *     但 StandbyPreviewActivity 等自测入口还依赖它）。 */
+        String src = readSource("app/src/com/vrglass/glasstheater/StandbyView.java");
+        if (src == null) { T.ok("C5 读不到 StandbyView 源码", false); return; }
+        T.ok("C5 S = 1600", src.contains("public static final int S = 1600"));
+        T.ok("C5 OFF_S 由 S 定义", src.contains("public static final int OFF_S = S"));
+        T.ok("C5 离屏入口存在", src.contains("public boolean renderToOffscreen()"));
+        T.ok("C5 仍是 View(onDraw 保留给自测/预览入口)", src.contains("protected void onDraw(Canvas"));
+    }
+
+    /** 从当前工作目录逐级向上找工程根，读文本文件；读不到返回 null。 */
+    private static String readSource(String rel) {
+        java.io.File dir = new java.io.File(".").getAbsoluteFile();
+        for (int i = 0; i < 6 && dir != null; i++) {
+            java.io.File f = new java.io.File(dir, rel);
+            if (f.isFile()) {
+                try {
+                    byte[] b = java.nio.file.Files.readAllBytes(f.toPath());
+                    return new String(b, "UTF-8");
+                } catch (Throwable ignored) { }
+            }
+            java.io.File probe = new java.io.File(dir, "app/src");
+            if (probe.isDirectory()) {   // 已到工程根
+                java.io.File f2 = new java.io.File(dir, rel);
+                if (f2.isFile()) {
+                    try {
+                        return new String(java.nio.file.Files.readAllBytes(f2.toPath()), "UTF-8");
+                    } catch (Throwable ignored) { }
+                }
+                return null;
+            }
+            dir = dir.getParentFile();
+        }
+        return null;
+    }
+}

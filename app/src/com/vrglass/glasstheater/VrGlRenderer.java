@@ -26,6 +26,38 @@ public class VrGlRenderer {
     private volatile com.vrglass.glasstheater.desk.DeskScene mScene;
     public void setScene(com.vrglass.glasstheater.desk.DeskScene s) { mScene = s; kick(); }
 
+    /* ================================================================
+     * ★ 2026-10-18 阶段一②：2D 待机页作为「纹理源」汇入 GL 管线
+     *
+     * 背景：2D 待机页(StandbyView)原本是在 Presentation 窗口里直接 onDraw 上屏，
+     *   完全绕过本渲染器 —— 于是它没有畸变、没有姿态、没有 FOV 模型，和 3D 桌面
+     *   是两套光学假设。收敛目标：把它当一块纹理喂进来，走与桌面**完全相同**的
+     *   Cv10 畸变与上屏路径。
+     *
+     * 语义开关 mStandbyTex：非 0 时，本渲染器忽略视频/场景输入，改为每帧把这块
+     *   2D 纹理按「正方形眼缓冲」铺满，再走既有 cv10 分支畸变上屏。
+     *   为 0 时（默认）逐位同旧行为，任何既有路径零影响。
+     *
+     * 为什么要两块纹理：Cv10 是**每眼一张正方眼缓冲**（对齐原厂 2048²/眼）。
+     *   待机页左右眼内容 zwar 相同，但若共用一张纹理重复采样，色散/权重按眼别不同的
+     *   部分（DISP_R/DISP_B、L/R 各自的 S10/CA/CB）会失去意义。所以按眼各传一块。
+     * ================================================================ */
+    private volatile int mStandbyTexL, mStandbyTexR;
+    private volatile boolean mStandbyDirty;
+    /** 待机页纹理就绪标志：置位后本渲染器切到「待机页模式」 */
+    private volatile boolean mStandbyOn;
+
+    /** 上传待机页两眼的位图并切到待机页模式（主线程调；纹理创建在 GL 线程做）。 */
+    public void setStandbyBitmaps(android.graphics.Bitmap left, android.graphics.Bitmap right) {
+        mStandbyPendingL = left;
+        mStandbyPendingR = right;
+        mStandbyDirty = true;
+        mStandbyOn = true;
+        mFrameDirty = true;
+        kick();
+    }
+    private volatile android.graphics.Bitmap mStandbyPendingL, mStandbyPendingR;
+
     /* 预览模式(无眼镜自测):整屏单眼渲染, 关闭=原双目半屏(glasses 真实路径) */
     private volatile boolean mSingleEye;
     public void setSingleEye(boolean b) { mSingleEye = b; kick(); }
@@ -558,9 +590,59 @@ public class VrGlRenderer {
             GLES20.glUniform4f(uCrop, cx0, cy0, cx1, cy1);
             float midX = cx0 + (cx1 - cx0) * 0.5f;          // SBS 3D:左右半幅分界
             int eyeW = mSbs3d ? Math.max(1, vw2 / 2) : vw2; // 仅"素材是 SBS"时才减半；立体渲染不减半
+            /* ★ 2026-10-18 阶段一②：待机页纹理源优先。
+             *   它必须排在 m3dof 之前 —— 待机页是 2D 平面内容，没有场景/姿态语义，
+             *   一旦落到 m3dof 分支就会被当作视频墙去建 3D quad（几何错）。
+             *   这里只负责"把纹理铺满正方眼缓冲"，之后的畸变上屏与 3D 桌面
+             *   **完全共用** cv10 那一段（每眼一张 FBO → DistortionPass）。 */
+            final boolean standby = mStandbyOn && (mStandbyTexL != 0 || mStandbyDirty);
+            if (standby) {
+                uploadStandbyIfDirty();
+                if (mStandbyTexL == 0) {
+                    /* 纹理还没建好(首帧)；先清黑，下一帧再来 */
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                    EGL14.eglSwapBuffers(disp, eglOut);
+                    continue;
+                }
+                /* 与 cv10 分支同形：每眼各画进自己的正方 FBO */
+                if (cv10) {
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboL);
+                    GLES20.glViewport(0, 0, mRW, mRH);
+                    GLES20.glClearColor(0f, 0f, 0f, 1f);
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    drawStandbyIntoEye(mStandbyTexL);
+
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboR);
+                    GLES20.glViewport(0, 0, mRW, mRH);
+                    GLES20.glClearColor(0f, 0f, 0f, 1f);
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    drawStandbyIntoEye(mStandbyTexR);
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+
+                    /* 畸变上屏：与 3D 桌面同一段代码、同一个 DistortionPass */
+                    int halfW = W / 2;
+                    int side = Math.min(halfW, H);
+                    int oy = (H - side) / 2;
+                    mDistPass.setEyeRight(false);
+                    mDistPass.setSbsTarget(false);
+                    mDistPass.setViewport((halfW - side) / 2, oy, side, side);
+                    drawCv10Distort(side, side, mEyeTexL);
+                    mDistPass.setEyeRight(true);
+                    mDistPass.setSbsTarget(false);
+                    mDistPass.setViewport(halfW + (halfW - side) / 2, oy, side, side);
+                    drawCv10Distort(side, side, mEyeTexR);
+                } else {
+                    /* 畸变关：直接左右半屏各铺一张(与"原始画面"语义一致) */
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+                    GLES20.glViewport(0, 0, W / 2, H);
+                    drawStandbyIntoEye(mStandbyTexL);
+                    GLES20.glViewport(W / 2, 0, W / 2, H);
+                    drawStandbyIntoEye(mStandbyTexR);
+                }
+            }
             /* ★ 2026-10-18 阶段一收敛：原 LensWarp.grid() 的 distgrid 独占分支已删。
              *   等效能力保留在 CV10_GRID（模式 1=原始格 / 2=经畸变格），见下方叠加段。 */
-            if (m3dof) {
+            else if (m3dof) {
                 /* SBS 双视口,左右眼同姿(3DoF);roll 对齐面板几何(SBS-B: 左+90/右-90)。
                  * SBS 3D:左眼取左半幅、右眼取右半幅(uCrop 半窗),宽高比按单眼内容算 */
                 int rL = mPanelRoll ? (((mode == 1) ? -90 : 90) + rotX) : rotX;
@@ -1060,6 +1142,114 @@ public class VrGlRenderer {
         syncDistParams(w / (float) h);
         android.util.Log.i(TAG, "CV10 双通道眼缓冲就绪 " + w + "x" + h + " (L/R 各一张)");
         return true;
+    }
+
+    /* ================================================================
+     * ★ 2026-10-18 阶段一②：待机页纹理上传与绘制（仅 GL 线程）
+     * ================================================================ */
+
+    /**
+     * 把待机页两眼位图上传成纹理。仅 GL 线程调用。
+     *
+     * <p>用 {@code glTexSubImage2D} 而非 {@code glTexImage2D}：待机页每秒重建一次，
+     * 尺寸恒定，重复 {@code glTexImage2D} 每次都会重新分配显存（1Hz × 2 张 1600²
+     * ARGB 会持续抖动并可能触发 GC/驱动重分配）。首次 {@code glTexImage2D} 分配，
+     * 之后只 {@code glTexSubImage2D} 覆盖内容。
+     *
+     * @return true=纹理已就绪
+     */
+    private boolean uploadStandbyIfDirty() {
+        if (!mStandbyDirty) return mStandbyTexL != 0 && mStandbyTexR != 0;
+        android.graphics.Bitmap bl = mStandbyPendingL;
+        android.graphics.Bitmap br = mStandbyPendingR;
+        if (bl == null || br == null || bl.isRecycled() || br.isRecycled()) return false;
+        mStandbyDirty = false;
+
+        int w = bl.getWidth(), h = bl.getHeight();
+        if (br.getWidth() != w || br.getHeight() != h) {
+            android.util.Log.w(TAG, "待机页两眼底图尺寸不一致, 放弃上传");
+            return false;
+        }
+        if (mStandbyTexL == 0) {
+            int[] t = new int[2];
+            GLES20.glGenTextures(2, t, 0);
+            mStandbyTexL = t[0];
+            mStandbyTexR = t[1];
+            for (int tex : t) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,
+                        GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,
+                        GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,
+                        GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,
+                        GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+            }
+            mStandbyTexW = w;
+            mStandbyTexH = h;
+            android.util.Log.i(TAG, "待机页纹理就绪 " + w + "x" + h + " (L/R)");
+        } else if (mStandbyTexW != w || mStandbyTexH != h) {
+            /* 尺寸变了(如面板切换)→ 重新分配 */
+            for (int tex : new int[]{mStandbyTexL, mStandbyTexR}) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
+                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                        GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+            }
+            mStandbyTexW = w;
+            mStandbyTexH = h;
+        }
+        android.opengl.GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bl);
+        android.opengl.GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, br);
+        return true;
+    }
+    private int mStandbyTexW, mStandbyTexH;
+
+    /**
+     * 把待机页纹理铺满一个正方眼缓冲。仅 GL 线程。
+     *
+     * <p>★ 这里**不做任何旋转**：±90 面板补偿由 mPanelRoll + rL/rR 在畸变上屏的
+     * 视口阶段统一施加（和 3D 桌面同一条）。此处再转一次就是双重旋转。
+     */
+    private void drawStandbyIntoEye(int tex) {
+        if (mProgStandby == 0) {
+            mProgStandby = buildStandbyProgram();
+            if (mProgStandby == 0) return;
+            mSbPos = GLES20.glGetAttribLocation(mProgStandby, "aPos");
+            mSbTex = GLES20.glGetUniformLocation(mProgStandby, "uTex");
+            mSbVerts.position(0);
+            mSbVerts.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1});
+            mSbVerts.position(0);
+        }
+        GLES20.glUseProgram(mProgStandby);
+        GLES20.glDisable(GLES20.GL_BLEND);
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
+        GLES20.glUniform1i(mSbTex, 0);
+        mSbVerts.position(0);
+        GLES20.glVertexAttribPointer(mSbPos, 2, GLES20.GL_FLOAT, false, 0, mSbVerts);
+        GLES20.glEnableVertexAttribArray(mSbPos);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+    }
+    private int mProgStandby, mSbPos, mSbTex;
+    /** 全屏 quad（NDC）+ 对应 UV。GL 线程首用时填充。 */
+    private final FloatBuffer mSbVerts = ByteBuffer.allocateDirect(16 * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer();
+
+    /** 待机页全屏 quad 着色器（2D 纹理 → 眼缓冲，UV 恒等）。 */
+    private static int buildStandbyProgram() {
+        String vs = "attribute vec2 aPos;\n"
+                + "varying vec2 vTC;\n"
+                + "void main(){ gl_Position = vec4(aPos, 0.0, 1.0);"
+                + " vTC = aPos * 0.5 + 0.5; }";
+        String fs = "precision mediump float;\n"
+                + "uniform sampler2D uTex;\n"
+                + "varying vec2 vTC;\n"
+                + "void main(){ gl_FragColor = texture2D(uTex, vTC); }";
+        return buildLinkedProgram(vs, fs);
     }
 
     /** 建一张眼纹理（CLAMP + 线性过滤 + RGBA8888）。 */

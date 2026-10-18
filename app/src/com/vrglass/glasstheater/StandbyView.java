@@ -1,8 +1,10 @@
 package com.vrglass.glasstheater;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -418,6 +420,86 @@ public class StandbyView extends View {
         drawContent(c);
         c.restore();
     }
+
+    /* ================= 阶段一②：离屏渲染入口(GLES 管线共用) =================
+     *
+     * 背景：本类原先是「Presentation 窗口里直接 onDraw 上屏」，绕过了整个 GL 管线
+     *   —— 它没有畸变、没有姿态、没有 FOV 模型，和 3D 桌面/播放页是两套光学假设。
+     *   收敛目标：把本类的内容画进一块 Bitmap，交给 VrGlRenderer 当纹理源，
+     *   于是待机页与 3D 桌面走**同一条** Cv10 畸变路径。
+     *
+     * 设计取舍（为什么是 Bitmap 而不是 GL FBO）：
+     *   · 本类的绘制全部是 android.graphics.Canvas(文字/圆角/渐变/图片)，无法直接
+     *     在 GL 里重画；用 Canvas→Bitmap→glTexImage2D 是唯一的零改绘方案。
+     *   · 每眼一块 S×S(1600²) 位图，共 2 块。按 CONTENT_SCALE 缩放后内容占比不变，
+     *     与原先「Presentation 里画 ±90° 旋转半屏」的观感等价。
+     *   · 复用周期由调用方决定：时钟每秒变 → 每秒重画一次(与原来 1Hz 重绘同级成本)。
+     */
+
+    /** 离屏渲染目标尺寸(单眼)。1600² 与原 Presentation 内容区一致。 */
+    public static final int OFF_S = S;
+
+    private Bitmap mOffL, mOffR;
+    private Canvas mOffCL, mOffCR;
+
+    /** 懒建两块离屏位图(ARGB8888；失败返回 false，调用方回落原路径)。 */
+    private boolean ensureOffscreen() {
+        if (mOffL != null && mOffR != null) return true;
+        try {
+            mOffL = Bitmap.createBitmap(OFF_S, OFF_S, Bitmap.Config.ARGB_8888);
+            mOffR = Bitmap.createBitmap(OFF_S, OFF_S, Bitmap.Config.ARGB_8888);
+            mOffCL = new Canvas(mOffL);
+            mOffCR = new Canvas(mOffR);
+            return true;
+        } catch (Throwable t) {
+            android.util.Log.w("StandbyView", "离屏位图创建失败, 回落窗口直画: " + t);
+            mOffL = mOffR = null;
+            mOffCL = mOffCR = null;
+            return false;
+        }
+    }
+
+    /**
+     * 把当前内容画进两块离屏位图（左/右眼各一块，均为 S×S 正向内容）。
+     *
+     * <p>★ 这里**不做 ±90° 旋转**：原 onDraw 的 ±90 是给"SBS-B 面板物理装反"做的窗口级
+     * 补偿；在 GL 管线里那件事由 VrGlRenderer.mPanelRoll+rL/rR 统一负责。
+     * 若这里也转一次，会变成双重旋转（实测过的「巨幕缩成竖条」就是这个）。
+     *
+     * @return true=两块钱位图已更新，调用方可上传纹理
+     */
+    public boolean renderToOffscreen() {
+        if (!ensureOffscreen()) return false;
+        long t0 = android.os.SystemClock.uptimeMillis();
+        try {
+            drawOneEye(mOffCL);
+            drawOneEye(mOffCR);
+        } catch (Throwable t) {
+            android.util.Log.w("StandbyView", "离屏绘制异常: " + t);
+            return false;
+        }
+        mOffDrawMs = android.os.SystemClock.uptimeMillis() - t0;
+        return true;
+    }
+
+    /** 单眼内容(整块 S×S 铺满，不含任何旋转/半区偏移)。 */
+    private void drawOneEye(Canvas c) {
+        c.save();
+        c.drawColor(GT_BG, PorterDuff.Mode.SRC);
+        float k = (float) OFF_S / (float) S;
+        c.scale(k, k);
+        drawContent(c);
+        c.restore();
+    }
+
+    /** 最近一次离屏绘制耗时 ms(诊断只读;1Hz 重建时确认没有可察觉的抖动)。 */
+    private volatile long mOffDrawMs;
+    public long offscreenDrawMs() { return mOffDrawMs; }
+
+    /** 左/右眼离屏位图(未创建返回 null)。调用方**不得**回收，本类持有。 */
+    public Bitmap offscreenL() { return mOffL; }
+    public Bitmap offscreenR() { return mOffR; }
+
 
     /** 绘制顺序即 DES-04 §4.3:覆盖层态整屏重画(两态互斥,无双份成本叠加) */
     private void drawContent(Canvas c) {

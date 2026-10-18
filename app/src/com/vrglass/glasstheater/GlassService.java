@@ -288,6 +288,8 @@ public class GlassService extends Service {
     };
 
     private TestPadView mTestPad;
+    /** 阶段一②：待机页离屏推送节流(指针高频更新源，~60Hz 与原来 View 重绘同级) */
+    private long mLastStandbyPushMs;
     private com.vrglass.glasstheater.desk.DeskMedia mDeskMedia;
     private com.vrglass.glasstheater.desk.DeskScene mDeskScene;
     private ImuReader mImu;
@@ -1041,6 +1043,16 @@ public class GlassService extends Service {
             // DEV-VD: 上镜态 2D 桌面被 VD 呈现覆盖,暂停其位姿重绘(§8.2: 合成器只画 VD 纹理)
             mStandby.setPtrPressed(pressing);
             mStandby.setPointer(mPtrX, mPtrY, ctrlOnline());   // V3-PAD §3.4: 原读点替换
+            /* ★ 2026-10-18 阶段一②：指针是**高频**更新源(触摸/陀螺 ~60-200Hz)，
+             * 以前靠 View.invalidate() 由窗口合成器上屏；现在待机页只是离屏画布，
+             * 必须跟着重画+上传，否则指针会"只有 1Hz 时钟在动、光标卡住"。
+             * 节流到 ~60Hz(16ms) 与原来 View 重绘节奏同级，避免每帧 1600² 上传把
+             * CPU/带宽打满。 */
+            long nowP = android.os.SystemClock.uptimeMillis();
+            if (nowP - mLastStandbyPushMs >= 16) {
+                mLastStandbyPushMs = nowP;
+                pushStandbyToGl();
+            }
         }
         if (mVdPres != null && mVd != null) {
             mVd.onPointer(mPtrX, mPtrY);   // DEV-VD: VD 光标跟随(§8.3 Y−350 映射在会话内)
@@ -1693,8 +1705,46 @@ public class GlassService extends Service {
         } else if (!blePermOk() || !c) {
             mStandby.setStatusLine(computeGuideTip(c), StandbyView.STATUS_GUIDE);
         } else {
-            mStandby.setStatusLine("眼镜已连接 · " + padSegment()   // V3-PAD §6-5: 手柄段随类型
+            mStandby.setStatusLine("眼镜已连接 · " + padSegment()   // V3-PAD §6-5: 高度段随类型
                     + " · " + (sDeskMode ? "VR 模式" : "标准模式"), StandbyView.STATUS_STATE);
+        }
+        /* ★ 2026-10-18 阶段一②：数据更新后把待机页**离屏渲一遍**并推给 GL 渲染器。
+         * 这是本批的关键接线点 —— 以前 mStandby 是窗口里的 View，改完数据靠
+         * invalidate() 由系统窗口合成器上屏；现在它只是数据源+离屏画布，
+         * 必须显式重画并上传纹理，否则改变不会出现在眼镜上。
+         * 频率=本方法既有调用频率(reconcile 的 1Hz + 事件驱动单帧)，与原来同级。 */
+        pushStandbyToGl();
+    }
+
+    /** 待机页离屏推送互斥（调用方可能来自主线程 1Hz 定时、触摸回调、或 BLE 姿态回调）。 */
+    private final Object mStandbyPushLock = new Object();
+
+    /**
+     * 把待机页渲进离屏位图并交给 GL 渲染器（阶段一②③）。
+     *
+     * <p>两个调用源频率不同、线程也不同：
+     * <ul>
+     *   <li>1Hz 时钟/事件 — 主线程（reconcile）；</li>
+     *   <li>指针 ~60Hz — 触摸回调或 BLE/IMU 回调线程。</li>
+     * </ul>
+     * 二者都会写同一对 Bitmap，必须串行化：Bitmap 的 Canvas 绘制不是线程安全的，
+     * 撕裂事小、驱动层崩溃事大。锁内只做"画 + 交引用"，GL 线程拿的是同一对
+     * Bitmap，读的时候由渲染器自己的 mStandbyDirty 标志保证不会读到半张。
+     */
+    private void pushStandbyToGl() {
+        StandbyView sv = mStandby;
+        if (sv == null) return;
+        synchronized (mStandbyPushLock) {
+            try {
+                if (!sv.renderToOffscreen()) return;
+                GlassPresentation gp = mDeskPres;
+                if (gp == null && mIdle instanceof GlassPresentation) {
+                    gp = (GlassPresentation) mIdle;
+                }
+                if (gp != null) gp.setStandbyBitmaps(sv.offscreenL(), sv.offscreenR());
+            } catch (Throwable t) {
+                android.util.Log.w("GlassService", "待机页推 GL 失败: " + t);
+            }
         }
     }
 
@@ -2372,6 +2422,17 @@ public class GlassService extends Service {
         }
     }
 
+    /**
+     * 待机屏上屏入口（阶段一③ 后只有一条路）。
+     *
+     * <p>只发 4s 稳定窗；窗过后由 {@link #showGlScene} 按 sDeskMode 选**场景来源**
+     * （DeskScene 或待机页纹理），承载与光学始终是 GlassPresentation + VrGlRenderer。
+     *
+     * <p>★ 2026-10-18：原来的「窗口直画 Presentation + StandbyView」整条分支已删除。
+     * 那种画法绕过 GL，没有畸变/姿态/FOV 模型，等于同一块镜片两套光学假设；
+     * 现在待机页和 3D 桌面走同一条 Cv10 路径。GL 起不来就是真空档——
+     * 不为此保留一条"看起来能用、其实光学不对"的旁路。
+     */
     private void showIdle(Display glass) {
         if (!displayAttachable(glass)) {   // 热修: 就绪门(热插拔竞态, 见上注)
             if (mIdleRetryCount < 15) {
@@ -2387,56 +2448,25 @@ public class GlassService extends Service {
             return;
         }
         mIdleRetryCount = 0;
-        if (sDeskMode) {
-            // 热插拔稳定窗(2026-10-08 实测: 眼镜 DP 屏挂载后 1.1s 内上 GL 桌面伴随
-            // system_server 重启) → 延迟 4s 且复验仍在屏才上桌; 2D 待机页不受此限
-            // FIX-01②: handoff(2D 待机在屏)也允许进入稳定窗——待机保持上屏到桌面首帧再撤
-            if (!mDeskSettlePosted
-                    && (mIdle == null || !(mIdle instanceof GlassPresentation))) {
-                postDeskSettle();
-            }
-            return;
-        }
-        try {
-            Presentation p = new Presentation(this, glass);
-            FrameLayout root = new FrameLayout(this);
-            mStandby = new StandbyView(this);
-            feedStandbyData();   // DEV-DESK2D: 扫库/历史/应用清单/亮度一次性喂给(DES-04 §6.2,不随 1Hz 刷新)
-            mTestPad = new TestPadView(this);
-            mTestPad.setVisibility(View.GONE);
-            root.addView(mStandby, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-            root.addView(mTestPad, new FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-            p.setContentView(root, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            p.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT);
-            p.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            if (Build.VERSION.SDK_INT >= 28) {
-                try {
-                    p.getWindow().getAttributes().layoutInDisplayCutoutMode =
-                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-                } catch (Throwable ignored) { }
-            }
-            p.getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_FULLSCREEN);
-            p.show();
-            mIdle = p;
-            mTestMode = mWantTest;   /* 命令/交互请求的测试模式在重建后保留 */
-            java.util.Arrays.fill(mCounts, 0);
-            java.util.Arrays.fill(mPressed, false);
-            mVrOwned = true;
-            ensureCtrlBound();   // V3-PAD: 原直启点收口(T1=原 VrController.start 行为逐位一致)
-            updateStandbyInfo();
-            android.util.Log.i("GlassService", "showIdle: 2D 待机上屏(就绪门通过)");
-        } catch (Throwable t) {
-            android.util.Log.e("GlassService", "showIdle 失败", t);
-            mIdle = null;
+        /* ★★ 2026-10-18 阶段一③：两分支合一。
+         *
+         * 以前这里是：
+         *   if (sDeskMode) { 4s 稳定窗 → GL 桌面 Presentation }
+         *   else           { new Presentation + StandbyView(窗口直画，绕过 GL) }
+         * 两条分支的差别是「同一个眼镜屏用两套光学假设」。现在统一走
+         * GlassPresentation + VrGlRenderer：sDeskMode 只决定**场景来源**
+         * （DeskScene 还是待机页纹理），光学/畸变/面板几何只有一套。
+         *
+         * 4s 热插拔稳定窗仍然保留并作用于**两种模式**：2026-10-08 实测眼镜 DP 屏
+         * 挂载后 1.1s 内上 GL 会伴随 system_server 重启（用户已复验该问题消失，
+         * 但稳定窗成本低、风险面大，保留）。2D 待机也不再豁免——因为它现在也走 GL 了。
+         * FIX-01②: handoff(待机在屏)也允许进入稳定窗——旧画面保持到新首帧再撤。 */
+        if (!mDeskSettlePosted
+                && (mIdle == null || !(mIdle instanceof GlassPresentation))) {
+            postDeskSettle();
         }
     }
+
 
     /** §9.7 桌面 4s 稳定窗(FIX-01② 自 showIdle 原样抽取: 时序/复验条件零改动, 仍 4000ms)。
      *  失败回退分支区分 handoff: 2D 待机还在屏时不重复建待机(零空档优先)。 */
@@ -2446,19 +2476,76 @@ public class GlassService extends Service {
             if (!sUp) return;   // REV-01a P0-3 顺手收口: 服务已销毁(如划掉 FGS 卡片)不得复活桌面
             mDeskSettlePosted = false;
             Display g = findGlass();
-            if (g != null && !mTheaterActive && sDeskMode && mDeskPres == null
-                    && (mIdle == null || !(mIdle instanceof GlassPresentation))) {
-                try {
-                    showDesk(g);
-                    return;
-                } catch (Throwable t) {
-                    android.util.Log.e("GlassService",
-                            "showDesk 失败" + (mIdle != null
-                                    ? ", handoff 保持 2D 待机(零空档)" : ", 回退 2D 待机页"), t);
-                }
-                if (mIdle == null) showIdle(g);
+            if (g == null || mTheaterActive || mDeskPres != null) return;
+            if (mIdle instanceof GlassPresentation) return;   // 已经是 GL 呈现, 无需再建
+            /* ★ 2026-10-18 阶段一③：稳定窗过后按 sDeskMode 选**场景来源**，
+             *   但承载始终是 GlassPresentation + VrGlRenderer（光学只有一套）。
+             *     sDeskMode=true  → 场景 = DeskScene(3D 桌面)
+             *     sDeskMode=false → 场景 = 待机页纹理(2D 桌面, 走同一条 Cv10 畸变)
+             *   以前 false 分支根本不进这里（2D 待机在窗口里自画），所以眼镜屏
+             *   一直有两套光学假设。 */
+            try {
+                showGlScene(g, sDeskMode);
+            } catch (Throwable t) {
+                /* 不兜底：GL 起不来就是真空档。reconcile 下一秒会再试一次，
+                 * 保留一条"看起来能用、其实光学不对"的窗口旁路只会掩盖问题。 */
+                android.util.Log.e("GlassService",
+                        "showGlScene 失败" + (mIdle != null ? ", handoff 保持旧画面(零空档)" : ""), t);
             }
         }}, 4000);
+    }
+
+    /**
+     * 上 GL 场景（阶段一③ 统一入口）。两种模式只差**场景来源**，承载/光学完全一致。
+     *
+     * @param desk true=3D 桌面(DeskScene)；false=2D 待机页(纹理源)
+     */
+    private void showGlScene(Display glass, boolean desk) {
+        if (desk) {
+            showDesk(glass);
+            return;
+        }
+        showGlStandby(glass);
+    }
+
+    /**
+     * 2D 待机页经 GL 管线上屏（阶段一②③ 主路径）。
+     *
+     * <p>与 {@link #showDesk} 同构：都是 GlassPresentation + VrGlRenderer，
+     * 差别只在喂进去的东西 —— 桌面喂 DeskScene，这里喂待机页纹理。
+     * 这样待机页与 3D 桌面/播放页共用同一条 Cv10 畸变与面板几何。
+     *
+     * <p>待机页 View 仍然存在，但**不再自己上屏**：它只做两件事——
+     * ① 作为数据容器（时钟/媒体/应用/指针状态）；② 提供离屏画布。
+     */
+    private void showGlStandby(Display glass) {
+        if (mStandby == null) {
+            mStandby = new StandbyView(this);
+            feedStandbyData();
+        }
+        if (mTestPad == null) {
+            mTestPad = new TestPadView(this);
+            mTestPad.setVisibility(View.GONE);
+        }
+        final StandbyView standbyView = mStandby;
+        GlassPresentation p = new GlassPresentation(this, glass,
+                new GlassPresentation.SurfaceCb() {
+                    @Override public void onGlassSurface(Surface s) { }
+                });
+        p.setSbsMode(2);          // SBS-B, 与桌面/播放同款
+        p.set3dof(false);         // 待机页是 2D 平面，无姿态语义
+        p.setSbs3d(false);
+        p.show();
+        mIdle = p;
+        mTestMode = mWantTest;
+        java.util.Arrays.fill(mCounts, 0);
+        java.util.Arrays.fill(mPressed, false);
+        mVrOwned = true;
+        ensureCtrlBound();
+        updateStandbyInfo();
+        /* 首帧握手完成后由 GL 自己每帧上传；这里先推一版让画面立刻有内容 */
+        pushStandbyToGl();
+        android.util.Log.i("GlassService", "showGlStandby: 2D 待机经 GL 管线上屏(Cv10 共用)");
     }
 
     /** FIX-01②: 首帧观察器——桌面 Presentation 创建后 200ms 轮询 isFirstFrameDone,

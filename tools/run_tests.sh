@@ -35,6 +35,7 @@ for T in com.vrglass.glasstheater.AttitudeSolverTest \
          com.vrglass.glasstheater.GyroGripFrameTest \
          com.vrglass.glasstheater.GyroAxisRotTest \
          com.vrglass.glasstheater.GyroSensorOrderTest \
+         com.vrglass.glasstheater.ConvergenceTest \
          com.vrglass.glasstheater.GazeShaperTest \
          com.vrglass.glasstheater.Ffb4FrameParserTest \
          com.vrglass.glasstheater.ImuReaderPlausibleTest \

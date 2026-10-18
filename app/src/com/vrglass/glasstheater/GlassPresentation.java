@@ -146,6 +146,14 @@ public class GlassPresentation extends Presentation {
         if (mGl != null) mGl.setScreenParams(distM, horizDeg);
     }
 
+    /* ---- 2026-10-18 阶段一②：2D 待机页作为纹理源汇入 GL 管线 ---- */
+
+    /** 上传待机页两眼位图（走 Cv10 畸变上屏，与 3D 桌面同一路径）。 */
+    public void setStandbyBitmaps(android.graphics.Bitmap left, android.graphics.Bitmap right) {
+        if (mGl != null) mGl.setStandbyBitmaps(left, right);
+    }
+
+
     public void setScale(float f) {
         if (mGl != null) mGl.setScale(f);
     }

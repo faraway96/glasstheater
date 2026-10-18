@@ -42,39 +42,16 @@ public class DiagnosticsActivity extends Activity {
                         android.widget.Toast.LENGTH_LONG).show();
             }
         });
-        // ---- DEV-KNOB: 调参 A/B 旋钮(ImuReader 静态旋钮全局生效,含眼镜端桌面/播放链) ----
-        mStPred = (android.widget.TextView) findViewById(R.id.knob_predict_state);
-        mStSink = (android.widget.TextView) findViewById(R.id.knob_sink_state);
-        refreshKnobCaptions();
         bindTuneCard();
-        findViewById(R.id.knob_predict).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                // 开↔关切换: 关→恢复最近一次非 0 设定;开→归零(与旧版逐位一致)
-                ImuReader.setPredictMs(ImuReader.predictMs() > 0 ? 0 : ImuReader.predictLast());
-                refreshKnobCaptions();
-                toast("头动外推 " + (ImuReader.predictMs() > 0 ? "开 " : "关 ")
-                        + ImuReader.knobState());
-            }
-        });
-        findViewById(R.id.knob_sink).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                ImuReader.setSinkIntervalMs(ImuReader.sinkIntervalMs() <= 5 ? 10 : 5);
-                refreshKnobCaptions();
-                toast("姿态推送 " + ImuReader.knobState());
-            }
-        });
-        findViewById(R.id.knob_framesnap).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                android.util.Log.i("GlassService", "framesnap(诊断页) " + VrGlRenderer.statFrameSplit());
-                toast("帧计时已 dump: logcat 过滤 framesnap");
-            }
-        });
         /* ★ 2026-10-18 阶段一收敛：本页原「畸变预校正 / 镜上对照网格 / 色散」三行
          *   属于 LensWarp 那一代，已随 LensWarp 一并删除，**不重绑到 Cv10**。
          *   Cv10 是已验证的原厂算法，保持干净的固定参数；调试它请用 adb：
          *     CV10D_ON / CV10D_OFF / CV10D_GRID --ei mode 0|1|2
          *     CV10D_STRENGTH --ef s / CV10D_OVERSCAN --ef k
-         *   2026-10-18 追加：ATW 开关也已删除（理由见 VrGlRenderer 里的说明）。 */
+         *   2026-10-18 追加：ATW 开关也已删除（理由见 VrGlRenderer 里的说明）。
+         *   2026-10-18 追加：整张「调参 A/B」卡片（头动外推 / 姿态推送频率 / 帧计时快照）
+         *   已删除 —— 三项的结论都已定档（外推 8ms、推送 200Hz），留着只是让人以为
+         *   这些是可以调的参数。现在它们是常量。 */
         // ---- DES-07 §7.2/§7.3(P2): XR 状态卡 1 行(点按=xrstate 取证 dump 到 logcat) ----
         final android.widget.TextView stXr =
                 (android.widget.TextView) findViewById(R.id.diag_xrstate_text);
@@ -86,8 +63,6 @@ public class DiagnosticsActivity extends Activity {
             }
         });
     }
-
-    private android.widget.TextView mStPred, mStSink;   // mStDistort/mStDispersion/mStAtw 已随 LensWarp/ATW 删除
 
     /* ==================== DES-09 批次 A: XR 运行环境只读自检 ====================
      * 本批**零写入**(写面属批次 B, 未获批准): 只发 `cmd appops get` 等纯读命令。
@@ -250,16 +225,6 @@ public class DiagnosticsActivity extends Activity {
         super.onPause();
     }
 
-
-    /** 旋钮行副标题回显当前值(进页/每次点按刷新) */
-    private void refreshKnobCaptions() {
-        if (mStPred != null) mStPred.setText("当前: "
-                + (ImuReader.predictMs() > 0 ? "开 " + ImuReader.predictMs() + "ms" : "关")
-                + " · 点按切换开/关");
-        if (mStSink != null) mStSink.setText("当前: "
-                + (1000 / ImuReader.sinkIntervalMs()) + "Hz("
-                + ImuReader.sinkIntervalMs() + "ms) · 点按切换");
-    }
 
     /* ---- DES-VR01(P3 迭代五/五追加): 眼镜画面调优滑块——FOV 55-78 拖动即时生效(静态旋钮逐帧读),
      *  巨幕距离 2.0-6.0(0.5 步进)松手下发(applywallz→在屏 Presentation+命中代理);

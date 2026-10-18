@@ -1944,35 +1944,9 @@ public class GlassService extends Service {
             else if ("caloff".equals(cmd)) { VrController.CAL_LOG = false; toast("标定日志: 关"); }
             else if ("rawon".equals(cmd)) { VrController.LOG_RAW = true; toast("原始帧日志: 开"); }
             else if ("rawoff".equals(cmd)) { VrController.LOG_RAW = false; toast("原始帧日志: 关"); }
-            /* ---- DEV-KNOB: A/B 对比旋钮(cmd 总线;诊断中心同名控件同源,ImuReader 静态旋钮全局生效) ---- */
-            else if ("predoff".equals(cmd)) {          // 头动外推关(与旧版逐位一致)
-                ImuReader.setPredictMs(0);
-                toast("头动外推: 关" + ImuReader.knobState());
-            }
-            else if ("pred8".equals(cmd)) {            // 头动外推默认值 8ms
-                ImuReader.setPredictMs(8);
-                toast("头动外推: 开 8ms" + ImuReader.knobState());
-            }
-            else if ("pred16".equals(cmd)) {           // 头动外推上限 16ms
-                ImuReader.setPredictMs(16);
-                toast("头动外推: 开 16ms" + ImuReader.knobState());
-            }
-            else if ("hz200".equals(cmd)) {            // 姿态推送 200Hz(新默认)
-                ImuReader.setSinkIntervalMs(5);
-                toast("姿态推送: 200Hz" + ImuReader.knobState());
-            }
-            else if ("hz100".equals(cmd)) {            // 姿态推送 100Hz(旧值,A/B 用)
-                ImuReader.setSinkIntervalMs(10);
-                toast("姿态推送: 100Hz" + ImuReader.knobState());
-            }
-            else if ("framesnap".equals(cmd)) {        // 帧计时拆分快照(logcat 过滤 GlassService)
-                ImuReader.Stats st = mImu != null ? mImu.stats() : null;
-                String line = VrGlRenderer.statFrameSplit()
-                        + " IMU[" + (st != null ? "帧=" + st.frames + " 外推推送=" + st.preds + " " : "未启动 ")
-                        + ImuReader.knobState() + "]";
-                android.util.Log.i("GlassService", "framesnap " + line);
-                toast("帧计时已 dump: logcat 过滤 framesnap");
-            }
+            /* ★ 2026-10-18 收敛：DEV-KNOB 的六条 cmd 分支(predoff/pred8/pred16/hz200/hz100/
+             *   framesnap)**全部删除**，不保留任何别名。理由同 VdDiagReceiver 同址注释：
+             *   外推 8ms 与推送 200Hz 已是常量，帧计时拆分已整块删除。 */
             /* ★ 2026-10-18 阶段一收敛：LensWarp 的六条旋钮命令
              *   (diston / distoff / distgrid / distk / distc / distreset) 全部删除，
              *   **不转发到 Cv10**——Cv10 是已验证的原厂算法（getUV 闭式解，
@@ -2378,8 +2352,8 @@ public class GlassService extends Service {
                         + " invert=" + PTR_INVERT_X + "/" + PTR_INVERT_Y + " K=" + PTR_K
                         + " proj=" + (mProjTan ? "tan(f=" + PointerProjector.FOCAL_PX + ")"
                                               : "lin(K=" + PTR_K + ")"),   // DEV-POINT: 投影模型 A/B
-                "deskdiag ④IMU " + imu + " " + ImuReader.knobState()   // DEV-KNOB: 旋钮态随 dump 一并可见
-                        + " 外推推送=" + (st != null ? st.preds : 0),
+                "deskdiag ④IMU " + imu
+                        + " 外推=" + ImuReader.predictMs() + "ms 推送=" + ImuReader.sinkIntervalMs() + "ms",
                 "deskdiag 环境 scene=" + (mDeskScene != null) + " idle=" + (mIdle != null)
                         + " deskPres=" + (mDeskPres != null) + " playing=" + mTheaterActive
                         + " deskMode=" + sDeskMode + " screenOff=" + ModePrefs.screenOff(this)

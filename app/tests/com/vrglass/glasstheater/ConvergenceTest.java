@@ -23,6 +23,7 @@ public class ConvergenceTest {
         atwIsGone();
         testCardIsGone();
         noCrossDeviceQuatMixing();
+        tuningKnobsAreGone();
         cv10ConstantsIntact();
         eyeAsymmetryPreserved();
         polyScaleSelfConsistent();
@@ -96,6 +97,42 @@ public class ConvergenceTest {
         T.ok("C7 sensorQuatToXYZW 仍在", hasMethod(
                 "com.vrglass.glasstheater.PhoneGazeSource", "sensorQuatToXYZW",
                 float[].class, float[].class));
+    }
+
+    /* ---------------- C8 假自由度必须已消失 ---------------- */
+
+    private static void tuningKnobsAreGone() {
+        /* 「调参 A/B」卡片三行（头动外推 / 姿态推送频率 / 帧计时快照）已整张删除。
+         * 它们的 A/B 结论早定档（外推 8ms、推送 200Hz），留着旋钮只会让人以为
+         * 这些是可调参数。删法必须彻底：**不可调 + 无出口 + 无计数**。
+         *
+         * 断言三件事：
+         *  ① setter 不存在 —— 没有代码能把定档值改掉；
+         *  ② broadcast / cmd 出口不存在 —— 没有外部入口能改；
+         *  ③ 帧计时拆分接口不存在 —— 连测量口径都拿不到了。 */
+        T.ok("C8 ImuReader.setPredictMs 已删除", !hasMethod(
+                "com.vrglass.glasstheater.ImuReader", "setPredictMs", int.class));
+        T.ok("C8 ImuReader.setSinkIntervalMs 已删除", !hasMethod(
+                "com.vrglass.glasstheater.ImuReader", "setSinkIntervalMs", int.class));
+        T.ok("C8 ImuReader.predictLast 已删除（A/B 切回语义随之消失）", !hasMethod(
+                "com.vrglass.glasstheater.ImuReader", "predictLast"));
+        T.ok("C8 ImuReader.knobState 已删除", !hasMethod(
+                "com.vrglass.glasstheater.ImuReader", "knobState"));
+        T.ok("C8 VrGlRenderer.statFrameSplit 已删除", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "statFrameSplit"));
+        T.ok("C8 VrGlRenderer.statSlowDrawFrames 已删除", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "statSlowDrawFrames"));
+        T.ok("C8 VrGlRenderer.statSlowSwapFrames 已删除", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "statSlowSwapFrames"));
+        /* 但"总帧数/总慢帧数"是 DEV-T1 的通用指标，不是调参旋钮，必须留着
+         * （ControllerTestActivity 的 GL 帧行还在用） */
+        T.ok("C8 statFrames 仍在（通用指标，非旋钮）", hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "statFrames"));
+        T.ok("C8 statSlowFrames 仍在（通用指标，非旋钮）", hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "statSlowFrames"));
+        /* 定档值本身不能被动：外推仍是 8ms、推送仍是 5ms */
+        T.ok("C8 外推定档 8ms", com.vrglass.glasstheater.ImuReader.predictMs() == 8);
+        T.ok("C8 推送定档 5ms(200Hz)", com.vrglass.glasstheater.ImuReader.sinkIntervalMs() == 5);
     }
 
     private static boolean classExists(String n) {

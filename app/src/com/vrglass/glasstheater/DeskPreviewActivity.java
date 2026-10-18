@@ -210,10 +210,13 @@ public class DeskPreviewActivity extends Activity {
         mScene.setBatteryHud("预览 📱 " + phoneBattery() + "% · " + GAZE_NAMES[mGazeMode]);
         loadApps();
         mGl.setScene(mScene);
-        // DEV-DESK3D: 预算自测钩子(渲染器 KNOB 帧计数只读快照, 15s 一条进 logcat;仅预览 harness)
+        // DEV-DESK3D: 预算自测钩子(渲染器帧计数只读快照, 15s 一条进 logcat;仅预览 harness)。
+        // 只报总帧数与 >11ms 慢帧数——原先的「渲染段/swap 段拆分」是 KNOB 调参期的东西，已删。
         mUi.postDelayed(new Runnable() { @Override public void run() {
             if (mGl == null) return;
-            android.util.Log.i(TAG, "DEV-DESK3D " + VrGlRenderer.statFrameSplit());
+            long total = VrGlRenderer.statFrames(), slow = VrGlRenderer.statSlowFrames();
+            android.util.Log.i(TAG, "DEV-DESK3D 帧=总" + total + " 慢" + slow
+                    + "(" + (total > 0 ? (slow * 100 / total) : 0) + "%)");
             mUi.postDelayed(this, 15000);
         }}, 15000);
         if (mGaze != null && mGazeMode != GAZE_OFF) mGaze.recenter();   // 重建 GL 后从恒等起(确定性)

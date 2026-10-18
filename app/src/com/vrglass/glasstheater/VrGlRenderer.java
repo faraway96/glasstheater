@@ -370,15 +370,6 @@ public class VrGlRenderer {
     private static volatile long sFramesRendered;            // 已渲染帧数(全实例累计)
     private static volatile long sFramesSlow;                // 单帧耗时 >11ms 的慢帧数
 
-    /* ---- DEV-KNOB 帧计时拆分(EXP-04 定位 MTP 瓶颈): 把 DEV-T1 的总慢帧拆成两段分别计数+最大值。
-     *   渲染段=帧起点(fStartNs,含 updateTexImage+draw 调用)→swap 前; swap 段=eglSwapBuffers 阻塞
-     *   (通常=等 vsync/缓冲背压)。渲染段超限=CPU/GPU 绘制瓶颈; swap 段超限=present 阻塞。
-     *   GL 线程单写者,volatile 仅保证跨线程读可见;渲染逻辑/总慢帧计数语义零改动。---- */
-    private static volatile long sFramesDrawSlow;            // 渲染段 >11ms 帧数
-    private static volatile long sFramesSwapSlow;            // swap 段 >11ms 帧数
-    private static volatile long sMaxDrawNs;                 // 渲染段单帧最大耗时
-    private static volatile long sMaxSwapNs;                 // swap 段单帧最大耗时
-
     /* FIX-01②: 首帧就绪标志(handoff 零空档切换判据)。只加标志位,渲染路径零改动;
      * 首次 eglSwapBuffers 成功后置位;每实例独立(start→新 loop 新标志)。§9.7 4s 稳定窗未触碰。 */
     private volatile boolean mFirstFrameDone;
@@ -391,24 +382,6 @@ public class VrGlRenderer {
 
     /** >11ms 慢帧数(诊断只读; 换算慢帧率请与 statFrames 同时刻取样) */
     public static long statSlowFrames() { return sFramesSlow; }
-
-    /* ---- DEV-KNOB: 帧计时拆分只读出口(cmd framesnap / 诊断中心用) ---- */
-    /** 渲染段(updateTexImage+draw)>11ms 帧数(诊断只读) */
-    public static long statSlowDrawFrames() { return sFramesDrawSlow; }
-    /** swap 段(eglSwapBuffers)>11ms 帧数(诊断只读; 大=present 阻塞等 vsync) */
-    public static long statSlowSwapFrames() { return sFramesSwapSlow; }
-    /** 渲染段单帧最大耗时 ms(诊断只读) */
-    public static float statMaxDrawMs() { return sMaxDrawNs / 1_000_000f; }
-    /** swap 段单帧最大耗时 ms(诊断只读) */
-    public static float statMaxSwapMs() { return sMaxSwapNs / 1_000_000f; }
-
-    /** 帧计时拆分一行快照(logcat/toast 用,只读;与 statFrames 同进程累计) */
-    public static String statFrameSplit() {
-        return "帧拆分 总=" + sFramesRendered + " 慢=" + sFramesSlow
-                + " 渲染段慢=" + sFramesDrawSlow + " swap段慢=" + sFramesSwapSlow
-                + String.format(" max渲染=%.1fms maxSwap=%.1fms",
-                        sMaxDrawNs / 1_000_000f, sMaxSwapNs / 1_000_000f);
-    }
 
     private void loop() {
         /* DEV-T1(R3): EGL 初始化失败路径逐级释放已分配资源并记日志后退出(原五处静默裸退);
@@ -786,16 +759,7 @@ public class VrGlRenderer {
                 }
             }
 
-            /* DEV-KNOB: swap 段计时起点=渲染段终点(渲染段含 fStartNs 起的 updateTexImage+draw 全程) */
-            long swap0Ns = android.os.SystemClock.elapsedRealtimeNanos();
             EGL14.eglSwapBuffers(disp, eglOut);
-            long swap1Ns = android.os.SystemClock.elapsedRealtimeNanos();
-            long drawNs = swap0Ns - fStartNs;   // 渲染段
-            long swapNs = swap1Ns - swap0Ns;    // swap 段(present 阻塞)
-            if (drawNs > SLOW_FRAME_NS) sFramesDrawSlow++;   // >11ms=绘制侧瓶颈(CPU/GPU)
-            if (swapNs > SLOW_FRAME_NS) sFramesSwapSlow++;   // >11ms=present 阻塞(vsync/背压)
-            if (drawNs > sMaxDrawNs) sMaxDrawNs = drawNs;    // GL 线程单写者,volatile 供跨线程读
-            if (swapNs > sMaxSwapNs) sMaxSwapNs = swapNs;
             if (!mFirstFrameDone) mFirstFrameDone = true;   // FIX-01②: 首帧已上屏(仅标志位写入)
             if (android.os.SystemClock.elapsedRealtimeNanos() - fStartNs > SLOW_FRAME_NS) {
                 sFramesSlow++;                       // DEV-T1: >11ms 慢帧计数(含 swap 等 vsync 阻塞;语义不动)
@@ -1049,7 +1013,7 @@ public class VrGlRenderer {
      *      cv10 已上屏的结果整帧重投影到一张空 FBO 上，得到黑屏。
      *      也就是说它不是「另一个可选优化」，而是「一个会破坏主路径的开关」。
      *   ③ 它的价值已被别处覆盖。ATW 要补的是「渲染开始→光子到达」的头动延迟，
-     *      而这个项目实际用的是 ImuReader 的**陀螺外推**（sPredictMs，默认 8ms，
+     *      而这个项目实际用的是 ImuReader 的**陀螺外推**（PREDICT_MS，固定 8ms，
      *      在姿态源头就把时间轴前移），比在最后一级做重投影更简单也更少副作用。
      *      ATW 属于「同一问题两套解法」，且是较差的那一套。
      *

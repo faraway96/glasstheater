@@ -44,46 +44,34 @@ public class ImuReader {
         public volatile String phase = "idle";
         public volatile boolean running;
         public volatile int hz, frames, errs, other;   // other=非ReportID1状态包(2/3/6),不算错
-        public volatile int preds;                     // DEV-KNOB: 实际执行了外推的推送次数(0=从未外推,验证开关生效用)
+        public volatile int preds;                     // 实际执行了外推的推送次数(静止保护跳过的不计)
         public volatile float ax, ay, az, gx, gy, gz, mx, my, mz;
         public volatile String ifaceDesc = "-";
     }
 
-    /* ---- DEV-KNOB: 头动陀螺外推旋钮 ----
+    /* ---- 头动陀螺外推（常量，不可调） ----
      * 背景(EXP-04): 头动姿态零预测外推,转头画面滞后/畸变感。渲染消费的姿态=最近一次
      * Mahony 输出,从采样到上镜的管线延迟(USB到达+节流+1帧渲染+显示)全靠"旧姿态"硬扛。
      * 方案: IMU 线程推送前,用最新陀螺角速度(体轴系,与解算器同源同镜像约定)把显示位姿
-     * Q 沿 ω 方向前推 predictMs(右乘 Δq,推导: Q=conj(P0)⊗P 且 Ṗ=½P⊗ω_body
-     * ⟹ Q̇=½Q⊗ω_body,体轴系右乘)。等价于把姿态时间轴整体前移 predictMs,
+     * Q 沿 ω 方向前推 PREDICT_MS(右乘 Δq,推导: Q=conj(P0)⊗P 且 Ṗ=½P⊗ω_body
+     * ⟹ Q̇=½Q⊗ω_body,体轴系右乘)。等价于把姿态时间轴整体前移 PREDICT_MS,
      * 每次推送同一偏移→无跳变无断档。
-     * 安全: ①旋钮 0=完全跳过外推代码路径,与旧行为逐位一致;②静止保护: 陀螺模长低于
-     * GYRO_REST_RADPS 不外推(噪声量级 0.0017~0.012 rad/s,阈值 0.02 在其上、慢转其下);
-     * ③全程 try/catch,任何异常保持原姿态(自动退化为无外推,绝不黑屏/跳变)。 */
+     * 安全: ①静止保护: 陀螺模长低于 GYRO_REST_RADPS 不外推(噪声量级 0.0017~0.012 rad/s,
+     * 阈值 0.02 在其上、慢转其下);②全程 try/catch,任何异常保持原姿态
+     * (自动退化为无外推,绝不黑屏/跳变)。
+     *
+     * ★ 2026-10-18 收敛：这两项原来是 DEV-KNOB 的 A/B 旋钮(setPredictMs/setSinkIntervalMs
+     *   + 诊断页三行卡片 + 6 条 broadcast + 6 条 cmd)。A/B 结论已定档，旋钮退化为
+     *   "让人以为能调、调了却没人再验证"的假自由度，连同诊断页卡片一起删除，
+     *   改回 private 常量。留 public 只读 getter 供 deskdiag/日志回显当前定档值。 */
     private static final float GYRO_REST_RADPS = 0.02f;   // 静止保护阈值(rad/s ≈1.15°/s)
-    private static volatile int sPredictMs = 8;           // 外推毫秒(0=关;默认 8ms≈1帧@90Hz 减去流水线富余)
-    private static volatile int sPredictLast = 8;         // 最近一次非 0 设定(A/B 切回用,诊断页恢复值)
-    private static volatile int sSinkIntervalMs = 5;      // 姿态推送最小间隔 ms(5≈200Hz;10=旧 100Hz,A/B 用)
+    private static final int PREDICT_MS = 8;              // 外推 8ms ≈1帧@90Hz 减去流水线富余
+    private static final int SINK_INTERVAL_MS = 5;        // 姿态推送最小间隔 5ms ≈200Hz
 
-    /** 设头动外推毫秒(0=关;钳位 0..16)。任意线程可调,IMU 线程 volatile 读 */
-    public static void setPredictMs(int ms) {
-        int v = ms < 0 ? 0 : (ms > 16 ? 16 : ms);
-        sPredictMs = v;
-        if (v > 0) sPredictLast = v;
-    }
-    public static int predictMs() { return sPredictMs; }
-    /** 最近一次非 0 外推设定(诊断页 A/B 开关恢复用,只读) */
-    public static int predictLast() { return sPredictLast; }
-
-    /** 设姿态推送最小间隔 ms(默认 5=200Hz;旧值 10=100Hz)。钳位 1..50 */
-    public static void setSinkIntervalMs(int ms) {
-        sSinkIntervalMs = ms < 1 ? 1 : (ms > 50 ? 50 : ms);
-    }
-    public static int sinkIntervalMs() { return sSinkIntervalMs; }
-
-    /** 旋钮状态一行(诊断 dump/logcat 用,只读) */
-    public static String knobState() {
-        return "外推=" + sPredictMs + "ms 推送=" + sSinkIntervalMs + "ms(" + (1000 / sSinkIntervalMs) + "Hz)";
-    }
+    /** 当前头动外推毫秒(常量,仅回显用;曾是可调旋钮,已定档) */
+    public static int predictMs() { return PREDICT_MS; }
+    /** 当前姿态推送间隔 ms(常量,仅回显用;曾是可调旋钮,已定档) */
+    public static int sinkIntervalMs() { return SINK_INTERVAL_MS; }
 
     private final Stats mStats = new Stats();
     private final AttitudeSolver mSolver = new AttitudeSolver();
@@ -406,21 +394,19 @@ public class ImuReader {
                 // docs/03 误记为 rad/s → 必须转 rad/s 再进滤波器,否则姿态角速度放大 57 倍
                 float mgx = gx * D2R, mgy = gy * D2R, mgz = gz * D2R;
                 mSolver.update(mgx, mgy, mgz, ax, ay, az, mx, my, mz, dt);
-                // DEV-KNOB: 外推用陀螺须与解算器实际积分值同约定——solver 内部 MIRROR 时 gy 取反
+                // 外推用陀螺须与解算器实际积分值同约定——solver 内部 MIRROR 时 gy 取反
                 // (此处再镜像一份专供外推,solver 入参保持原值不动,镜像开关行为零变化)
                 float egx = mgx, egy = mgy, egz = mgz;
                 if (AttitudeSolver.MIRROR != 0) egy = -egy;
                 mSolver.getPose(mPose);
                 mPoseMs = now;
-                int sinkIv = sSinkIntervalMs;                  // DEV-KNOB: 一次读快照,循环内稳定
-                if (mSink != null && now - lastSink >= sinkIv) {   // 默认 5ms≈200Hz(旧 10ms=100Hz)
+                if (mSink != null && now - lastSink >= SINK_INTERVAL_MS) {   // 5ms≈200Hz
                     lastSink = now;
                     synchronized (mPose) {
                         pose[0] = mPose[0]; pose[1] = mPose[1];
                         pose[2] = mPose[2]; pose[3] = mPose[3];
                     }
-                    int pms = sPredictMs;                      // DEV-KNOB: 0=关(完全不进外推,逐位同旧)
-                    if (pms > 0 && applyGyroExtrapolation(pose, egx, egy, egz, pms * 0.001f)) {
+                    if (applyGyroExtrapolation(pose, egx, egy, egz, PREDICT_MS * 0.001f)) {
                         mStats.preds++;
                     }
                     mSink.onPose(pose[0], pose[1], pose[2], pose[3]);
@@ -450,7 +436,8 @@ public class ImuReader {
                         mSolver.getEulerDeg(e);
                         log("流 " + mStats.hz + "Hz 帧=" + mStats.frames + " 错=" + mStats.errs
                                 + " 其他包=" + mStats.other + " 外推推送=" + mStats.preds
-                                + " [" + knobState() + "]"
+                                + " [外推=" + PREDICT_MS + "ms 推送=" + SINK_INTERVAL_MS
+                                + "ms(" + (1000 / SINK_INTERVAL_MS) + "Hz)]"
                                 + String.format(" yaw=%.0f pitch=%.0f roll=%.0f", e[0], e[1], e[2])
                                 + String.format(" |a|=%.2f |m|=%.0f",
                                         Math.sqrt(ax * ax + ay * ay + az * az),

@@ -76,6 +76,13 @@ extern int unlink(const char *path);
 #define GOT_GLVERTEXATTRIBP    0x0011ce3cu
 #define GOT_GLVIEWPORT         0x0011d01cu
 #define GOT_GLTEXIMAGE2D       0x0011ccd0u
+#define GOT_GLBINDFBO          0x0011cd04u
+#define GOT_GLFBOTEX2D         0x0011cd08u
+#define GOT_GLFBOTEXLAYER      0x0011cd1cu
+#define GOT_GLDRAWARRAYS       0x0011ce40u
+#define GOT_GLTEXIMAGE3D       0x0011d0e4u
+#define GOT_GLACTIVETEX        0x0011ce34u
+#define GOT_GLBINDTEX          0x0011ccc8u
 #define GOT_HELMET             0x0011d118u
 #define GOT_SETDIST            0x0011cf50u
 #define GOT_GLASSPARAMS        0x0011cf44u
@@ -827,6 +834,111 @@ static void my_teximage(unsigned target, int level, int ifmt, int w, int h,
     if (g_real_teximage) g_real_teximage(target, level, ifmt, w, h, border, fmt, type, pixels);
 }
 
+/* ---- 12. FBO 绑定：谁画到哪里（type=17） ---- */
+static void (*g_real_bindfbo)(unsigned target, unsigned fb);
+static void my_bindfbo(unsigned target, unsigned fb) {
+    unsigned char pay[56];
+    int i;
+    for (i = 0; i < 56; i++) pay[i] = 0;
+    copyu(pay + 0, (unsigned) target);
+    copyu(pay + 4, (unsigned) fb);
+    put_rec(17, pay);
+    if (g_real_bindfbo) g_real_bindfbo(target, fb);
+}
+
+/* ---- 13. FBO 挂纹理：2D 或 layer（type=18） ---- */
+static void (*g_real_fbotex2d)(unsigned target, unsigned att, unsigned textarget,
+                               unsigned tex, int level);
+static void (*g_real_fbotexlayer)(unsigned target, unsigned att, unsigned tex,
+                                  int level, int layer);
+
+static void log_fbotex(int isLayer, unsigned target, unsigned att, unsigned tex,
+                       int level, int layer) {
+    unsigned char pay[56];
+    int i;
+    for (i = 0; i < 56; i++) pay[i] = 0;
+    copyu(pay + 0, (unsigned) isLayer);
+    copyu(pay + 4, (unsigned) target);
+    copyu(pay + 8, (unsigned) att);
+    copyu(pay + 12, (unsigned) tex);
+    copyu(pay + 16, (unsigned) level);
+    copyu(pay + 20, (unsigned) layer);
+    put_rec(18, pay);
+}
+
+static void my_fbotex2d(unsigned target, unsigned att, unsigned textarget,
+                        unsigned tex, int level) {
+    log_fbotex(0, target, att, tex, level, -1);
+    if (g_real_fbotex2d) g_real_fbotex2d(target, att, textarget, tex, level);
+}
+
+static void my_fbotexlayer(unsigned target, unsigned att, unsigned tex,
+                           int level, int layer) {
+    log_fbotex(1, target, att, tex, level, layer);
+    if (g_real_fbotexlayer) g_real_fbotexlayer(target, att, tex, level, layer);
+}
+
+/* ---- 14. glDrawArrays 快照（type=19） ---- */
+static void (*g_real_drawarrays)(unsigned mode, int first, int count);
+static void my_drawarrays(unsigned mode, int first, int count) {
+    unsigned char pay[56];
+    int i;
+    for (i = 0; i < 56; i++) pay[i] = 0;
+    copyu(pay + 0, (unsigned) mode);
+    copyu(pay + 4, (unsigned) first);
+    copyu(pay + 8, (unsigned) count);
+    copyu(pay + 12, (unsigned) g_cur_prog);
+    put_rec(19, pay);
+    if (g_real_drawarrays) g_real_drawarrays(mode, first, count);
+}
+
+/* ---- 15. glTexImage3D：texture array 的层数（type=20） ---- */
+static void (*g_real_teximage3d)(unsigned target, int level, int ifmt,
+                                 int w, int h, int depth, int border,
+                                 unsigned fmt, unsigned type, const void *px);
+static void my_teximage3d(unsigned target, int level, int ifmt, int w, int h,
+                          int depth, int border, unsigned fmt, unsigned type,
+                          const void *px) {
+    unsigned char pay[56];
+    int i;
+    for (i = 0; i < 56; i++) pay[i] = 0;
+    copyu(pay + 0, (unsigned) target);
+    copyu(pay + 4, (unsigned) level);
+    copyu(pay + 8, (unsigned) w);
+    copyu(pay + 12, (unsigned) h);
+    copyu(pay + 16, (unsigned) depth);
+    copyu(pay + 20, (unsigned) ifmt);
+    put_rec(20, pay);
+    if (g_real_teximage3d) g_real_teximage3d(target, level, ifmt, w, h, depth,
+                                             border, fmt, type, px);
+}
+
+/* ---- 17. glBindTexture：哪张纹理被绑到哪个 target/unit（type=22） ---- */
+static void (*g_real_bindtex)(unsigned target, unsigned tex);
+static volatile unsigned g_cur_unit = 0;
+static void my_bindtex(unsigned target, unsigned tex) {
+    unsigned char pay[56];
+    int i;
+    for (i = 0; i < 56; i++) pay[i] = 0;
+    copyu(pay + 0, (unsigned) target);
+    copyu(pay + 4, (unsigned) tex);
+    copyu(pay + 8, (unsigned) g_cur_unit);
+    put_rec(22, pay);
+    if (g_real_bindtex) g_real_bindtex(target, tex);
+}
+
+/* ---- 16. glActiveTexture（type=21） ---- */
+static void (*g_real_activetex)(unsigned unit);
+static void my_activetex(unsigned unit) {
+    unsigned char pay[56];
+    int i;
+    g_cur_unit = unit;
+    for (i = 0; i < 56; i++) pay[i] = 0;
+    copyu(pay + 0, (unsigned) unit);
+    put_rec(21, pay);
+    if (g_real_activetex) g_real_activetex(unit);
+}
+
 static void (*g_real_vap)(unsigned index, int size, unsigned type,
                           unsigned char norm, int stride, const void *ptr);
 static volatile int g_vap_calls = 0;
@@ -984,6 +1096,48 @@ static int phdr_cb(struct dl_phdr_info *info, unsigned long size, void *data) {
     if (s) {
         g_real_teximage = (void (*)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *)) *s;
         *s = (void *) my_teximage;
+        g_found++;
+    }
+    s = slot_at(base, GOT_GLTEXIMAGE3D);
+    if (s) {
+        g_real_teximage3d = (void (*)(unsigned, int, int, int, int, int, int, unsigned, unsigned, const void *)) *s;
+        *s = (void *) my_teximage3d;
+        g_found++;
+    }
+    s = slot_at(base, GOT_GLBINDFBO);
+    if (s) {
+        g_real_bindfbo = (void (*)(unsigned, unsigned)) *s;
+        *s = (void *) my_bindfbo;
+        g_found++;
+    }
+    s = slot_at(base, GOT_GLFBOTEX2D);
+    if (s) {
+        g_real_fbotex2d = (void (*)(unsigned, unsigned, unsigned, unsigned, int)) *s;
+        *s = (void *) my_fbotex2d;
+        g_found++;
+    }
+    s = slot_at(base, GOT_GLFBOTEXLAYER);
+    if (s) {
+        g_real_fbotexlayer = (void (*)(unsigned, unsigned, unsigned, int, int)) *s;
+        *s = (void *) my_fbotexlayer;
+        g_found++;
+    }
+    s = slot_at(base, GOT_GLDRAWARRAYS);
+    if (s) {
+        g_real_drawarrays = (void (*)(unsigned, int, int)) *s;
+        *s = (void *) my_drawarrays;
+        g_found++;
+    }
+    s = slot_at(base, GOT_GLACTIVETEX);
+    if (s) {
+        g_real_activetex = (void (*)(unsigned)) *s;
+        *s = (void *) my_activetex;
+        g_found++;
+    }
+    s = slot_at(base, GOT_GLBINDTEX);
+    if (s) {
+        g_real_bindtex = (void (*)(unsigned, unsigned)) *s;
+        *s = (void *) my_bindtex;
         g_found++;
     }
     return 1;

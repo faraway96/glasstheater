@@ -604,19 +604,23 @@ public class VrGlRenderer {
                     EGL14.eglSwapBuffers(disp, eglOut);
                     continue;
                 }
+                /* 面板物理补偿角：与 m3dof 分支完全同一条规则（SBS-B 面板 ±90）。
+                 * mPanelRoll=false(手机预览)时为 0 —— 预览没有那块物理反装的面板。 */
+                final int sbRotL = mPanelRoll ? (((mode == 1) ? -90 : 90) + rotX) : rotX;
+                final int sbRotR = mPanelRoll ? (((mode == 1) ? 90 : -90) + rotX) : rotX;
                 /* 与 cv10 分支同形：每眼各画进自己的正方 FBO */
                 if (cv10) {
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboL);
                     GLES20.glViewport(0, 0, mRW, mRH);
                     GLES20.glClearColor(0f, 0f, 0f, 1f);
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-                    drawStandbyIntoEye(mStandbyTexL);
+                    drawStandbyIntoEye(mStandbyTexL, sbRotL);
 
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboR);
                     GLES20.glViewport(0, 0, mRW, mRH);
                     GLES20.glClearColor(0f, 0f, 0f, 1f);
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-                    drawStandbyIntoEye(mStandbyTexR);
+                    drawStandbyIntoEye(mStandbyTexR, sbRotR);
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
 
                     /* 畸变上屏：与 3D 桌面同一段代码、同一个 DistortionPass */
@@ -635,9 +639,9 @@ public class VrGlRenderer {
                     /* 畸变关：直接左右半屏各铺一张(与"原始画面"语义一致) */
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
                     GLES20.glViewport(0, 0, W / 2, H);
-                    drawStandbyIntoEye(mStandbyTexL);
+                    drawStandbyIntoEye(mStandbyTexL, sbRotL);
                     GLES20.glViewport(W / 2, 0, W / 2, H);
-                    drawStandbyIntoEye(mStandbyTexR);
+                    drawStandbyIntoEye(mStandbyTexR, sbRotR);
                 }
             }
             /* ★ 2026-10-18 阶段一收敛：原 LensWarp.grid() 的 distgrid 独占分支已删。
@@ -1201,24 +1205,33 @@ public class VrGlRenderer {
             mStandbyTexW = w;
             mStandbyTexH = h;
         }
+        /* ★★ 2026-10-18 修：GLUtils.texSubImage2D 作用于**当前绑定**的纹理。
+         * 以前这里连着调两次却没重新 bind —— 两张位图都进了最后绑定的那张
+         * （mStandbyTexR），左眼纹理自始至终是空的 ⇒ 实测「左眼全黑、右眼有画面」。
+         * 上传前必须逐张绑定。 */
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mStandbyTexL);
         android.opengl.GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, bl);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mStandbyTexR);
         android.opengl.GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, br);
         return true;
     }
     private int mStandbyTexW, mStandbyTexH;
 
     /**
-     * 把待机页纹理铺满一个正方眼缓冲。仅 GL 线程。
+     * 把待机页纹理铺满一个正方眼缓冲，并按需做面板旋转补偿。仅 GL 线程。
      *
-     * <p>★ 这里**不做任何旋转**：±90 面板补偿由 mPanelRoll + rL/rR 在畸变上屏的
-     * 视口阶段统一施加（和 3D 桌面同一条）。此处再转一次就是双重旋转。
+     * @param rotDeg 面板物理补偿角（眼镜 = ±90，手机预览 = 0）。
+     *               ★ 待机位图存的是**正向内容**（StandbyView.renderToOffscreen 刻意不转），
+     *               所以 ±90 必须在这里**恰好施加一次**。以前这一步由 StandbyView.onDraw
+     *               的 drawHalf 做——那条窗口直画路径已经删除，补偿也就跟着搬到这里。
      */
-    private void drawStandbyIntoEye(int tex) {
+    private void drawStandbyIntoEye(int tex, int rotDeg) {
         if (mProgStandby == 0) {
             mProgStandby = buildStandbyProgram();
             if (mProgStandby == 0) return;
             mSbPos = GLES20.glGetAttribLocation(mProgStandby, "aPos");
             mSbTex = GLES20.glGetUniformLocation(mProgStandby, "uTex");
+            mSbXform = GLES20.glGetUniformLocation(mProgStandby, "uXform");
             mSbVerts.position(0);
             mSbVerts.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1});
             mSbVerts.position(0);
@@ -1226,6 +1239,13 @@ public class VrGlRenderer {
         GLES20.glUseProgram(mProgStandby);
         GLES20.glDisable(GLES20.GL_BLEND);
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+        /* 顶点绕原点旋转即可（矩阵在顶点着色器里乘）：
+         *   rotDeg=0  → 恒等
+         *   rotDeg=±90→ 旋转（面板物理反装的补偿）
+         * 先按 rotDeg 建 4×4 旋转矩阵，再交给 uXform。 */
+        Matrix.setIdentityM(mSbM, 0);
+        if (rotDeg % 360 != 0) Matrix.rotateM(mSbM, 0, rotDeg, 0f, 0f, 1f);
+        if (mSbXform >= 0) GLES20.glUniformMatrix4fv(mSbXform, 1, false, mSbM, 0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
         GLES20.glUniform1i(mSbTex, 0);
@@ -1234,17 +1254,26 @@ public class VrGlRenderer {
         GLES20.glEnableVertexAttribArray(mSbPos);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
     }
-    private int mProgStandby, mSbPos, mSbTex;
+    private int mProgStandby, mSbPos, mSbTex, mSbXform;
+    private final float[] mSbM = new float[16];
     /** 全屏 quad（NDC）+ 对应 UV。GL 线程首用时填充。 */
     private final FloatBuffer mSbVerts = ByteBuffer.allocateDirect(16 * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
 
-    /** 待机页全屏 quad 着色器（2D 纹理 → 眼缓冲，UV 恒等）。 */
+    /**
+     * 待机页 quad 着色器（2D 纹理 → 眼缓冲 + 可选面板旋转）。
+     *
+     * <p>★ V 轴必须翻转：{@code GLUtils.texSubImage2D} 把 Bitmap 的**第 0 行（图像顶部）**
+     * 传到纹理 {@code v=0}，而 GL 约定 {@code v=0} 是**底部**。不翻转就得到上下颠倒的画面
+     * （实测：时钟 "5:17:45" 倒着显示）。所以 vTC.y = 0.5 − aPos.y/2。
+     * 这一步与面板旋转（uXform）无关，旋转只作用于 gl_Position。
+     */
     private static int buildStandbyProgram() {
         String vs = "attribute vec2 aPos;\n"
+                + "uniform mat4 uXform;\n"
                 + "varying vec2 vTC;\n"
-                + "void main(){ gl_Position = vec4(aPos, 0.0, 1.0);"
-                + " vTC = aPos * 0.5 + 0.5; }";
+                + "void main(){ gl_Position = uXform * vec4(aPos, 0.0, 1.0);"
+                + " vTC = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5); }";
         String fs = "precision mediump float;\n"
                 + "uniform sampler2D uTex;\n"
                 + "varying vec2 vTC;\n"
@@ -1287,15 +1316,42 @@ public class VrGlRenderer {
         drawCv10Distort(W, H, mEyeTexL);
     }
 
-    /** 指定眼纹理上屏（双通道时左右眼各调一次）。 */
+    /**
+     * 指定眼纹理上屏（双通道时左右眼各调一次）。
+     *
+     * <p>★ 2026-10-18 修：网格是**眼别相关**的（左/右眼 S10/CA/CB 不同、色散方向相反，
+     * 见 Cv10GridUv），而 {@code DistortionPass} 只有一份网格缓冲。原实现靠
+     * {@code consumeRebake()} 懒重烘 —— 但左右眼交替绘制时会出现：
+     * <pre>
+     *   帧 N: setEyeRight(false) [无变化, 不置脏] → 画左眼
+     *         setEyeRight(true)  [置脏]          → consumeRebake() 重烘成右眼 → 画右眼
+     *   帧 N+1: setEyeRight(false)[置脏] → consumeRebake() 重烘成左眼 → 画左眼
+     *         setEyeRight(true) [置脏]  → consumeRebake() 重烘成右眼 → 画右眼
+     * </pre>
+     * 表面看没问题，但**顺序一旦被别的调用插进来**（例如标定网格路径也调 draw），
+     * 或者某一帧某只眼被跳过，网格就会与当前眼别不匹配 → 一只眼黑/错位（实测现象）。
+     *
+     * <p>改法：绘制前**无条件**确认网格与当前眼别一致。rebake 本身是纯 CPU
+     * 网格重建（1089 顶点 × 3 通道），每次调用都在 GL 线程内完成，
+     * 代价远低于一次错眼渲染。用 mBakedEyeRight 记住"当前网格是给哪只眼烘的"，
+     * 一致就跳过，避免每帧无谓重算。 */
     private void drawCv10Distort(int W, int H, int tex) {
         if (mDistPass == null || !mDistPass.ready() || tex == 0) return;
+        boolean wantRight = mDistPass.eyeRight();
         if (mDistPass.consumeRebake()) {
             mDistPass.setStrength(cv10Strength());
             mDistPass.rebake(W / (float) H);
+            mBakedEyeRight = wantRight;
+        } else if (mBakedEyeRight != wantRight) {
+            /* 网格是按另一只眼烘的 —— 必须重烘，否则采样错位 */
+            mDistPass.setStrength(cv10Strength());
+            mDistPass.rebake(W / (float) H);
+            mBakedEyeRight = wantRight;
         }
         mDistPass.draw(tex, W, H);
     }
+    /** 当前畸变网格是按哪只眼烘焙的（true=右）。仅在 GL 线程读写。 */
+    private boolean mBakedEyeRight;
 
     /**
      * 畸变标定网格(GL 线程)。画等间距方格 + 中心十字 + 每 1/4 处加粗线。

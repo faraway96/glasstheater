@@ -6,6 +6,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -17,25 +20,43 @@ import java.util.Date;
 import java.util.Locale;
 
 /**
- * 无眼镜 2D 桌面预览 harness(DEV-V1UX P1-13 建,DEV-DESK2D 升级;自测用,不在产品路径):
- * 手机屏直接挂 StandbyView 喂假数据——四层 IA 版式/媒体卡/覆盖层翻页/亮度托盘/命中区域
- * 无需眼镜即可验证,验证组自动化经 adb am start + screencap 闭环。
- * 交互模拟(DEV-DESK2D):单指拖动=假指针(左半区=左眼坐标系);按下=确认 → 按 GlassService
- * dispatchStandbyRegions 同表分发:View 侧动作(托盘/覆盖层/翻页/闪烁)真执行,服务侧动作
- * (起播/投屏/启动应用/关屏)以 Toast 等价提示。
- * 零 GL 零动画帧循环:每秒一次 setClock(与线上待机页同频,复用 invalidate)。
+ * 无眼镜 2D 桌面预览 harness（自测用，不在产品路径）。
+ *
+ * <p>★★ 2026-10-18 阶段一收敛：本页此前把 {@link StandbyView} 直接挂进窗口，
+ * 由系统合成器原样上屏 —— 那是**第三种画法**：既不是眼镜的 GL 管线，也不是
+ * 3D 桌面预览的 VrGlRenderer，看到的是"没有畸变、没有面板补偿"的画面。
+ * 用这种画面调参数，等于拿一个不存在的输出形态当参照。
+ *
+ * <p>现在与 3D 桌面预览（{@link DeskPreviewActivity}）**完全同构**：
+ * <pre>
+ *   StandbyView ──离屏渲染──→ Bitmap ──→ VrGlRenderer ──→ Cv10 畸变 ──→ SurfaceView
+ * </pre>
+ * 也就是说：这里看到什么，眼镜上就是什么（差别仅在 mPanelRoll：
+ * 手机没有那块物理反装的面板，所以不做 ±90 补偿）。
+ *
+ * <p>保留的自测能力：假数据、指针拖动、命中区域分发（与
+ * {@code GlassService.dispatchStandbyRegions} 同表）。
  */
 public class StandbyPreviewActivity extends Activity {
     private StandbyView mView;
+    private VrGlRenderer mGl;
+    private SurfaceView mSv;
     private final Handler mUi = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat mFmt = new SimpleDateFormat("HH:mm:ss", Locale.CHINA);
     private final SimpleDateFormat mDateFmt = new SimpleDateFormat("M月d日 EEE", Locale.CHINA);
-    private int mBriPct = 100;   // 预览侧亮度回喂(线上由 GlassService.applyBrightness 回喂)
+    private int mBriPct = 100;
+    private Button mDistBtn;
+
+    /** 推送节流（~60Hz）：指针拖动时避免每事件都重画 1600² 位图。 */
+    private long mLastPushMs;
+    /** 待机页离屏推送互斥（主线程 tick + 触摸回调可能交错）。 */
+    private final Object mPushLock = new Object();
 
     private final Runnable mTick = new Runnable() {
         @Override public void run() {
             if (mView != null) {
                 mView.setClock(mFmt.format(new Date()), mDateFmt.format(new Date()));
+                pushToGl();
             }
             mUi.postDelayed(this, 1000);
         }
@@ -44,15 +65,22 @@ public class StandbyPreviewActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        // DEV-DESK2D: 锁横屏——SBS 双目左右排布与本机横屏面板一致
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        final FrameLayout root = new FrameLayout(this);
-        mView = new StandbyView(this);
-        root.addView(mView, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // 顶部控制条(参照 DeskPreviewActivity 形态)
+        FrameLayout root = new FrameLayout(this);
+        mSv = new SurfaceView(this);
+        root.addView(mSv, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        mSv.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder h) { }
+            @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int ht) {
+                startGl(h.getSurface());
+            }
+            @Override public void surfaceDestroyed(SurfaceHolder h) { stopGl(); }
+        });
+
+        // 顶部控制条（与 DeskPreviewActivity 同形）
         FrameLayout bar = new FrameLayout(this);
         Button exit = new Button(this);
         exit.setText("退出");
@@ -63,6 +91,20 @@ public class StandbyPreviewActivity extends Activity {
         bar.addView(exit, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.END));
+        mDistBtn = new Button(this);
+        mDistBtn.setAlpha(0.55f);
+        mDistBtn.setText("原厂畸变:" + (VrGlRenderer.cv10Distort() != 0 ? "开" : "关"));
+        mDistBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int on = VrGlRenderer.cv10Distort() == 0 ? 1 : 0;
+                VrGlRenderer.setCv10Distort(on);
+                ((Button) v).setText("原厂畸变:" + (on != 0 ? "开" : "关"));
+                toast(on != 0 ? "畸变: 开 (Cv10 原厂参数)" : "畸变: 关 (原始)");
+            }
+        });
+        bar.addView(mDistBtn, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START));
         root.addView(bar, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         setContentView(root);
@@ -73,12 +115,61 @@ public class StandbyPreviewActivity extends Activity {
                         | View.SYSTEM_UI_FLAG_FULLSCREEN
                         | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
 
+        mView = new StandbyView(this);
         feedFakeData();
         mUi.post(mTick);
     }
 
-    /** 假数据(DES-04 §4.2 O 样例 + §5「预览 harness 假数据增补」):媒体 8 条=2 页轨、
-     *  历史一条、应用 8 个=1 页覆盖层;与 GlassService 扫库/PlayHistory 数据形态同构 */
+    /* ---------------- GL 管线（与 DeskPreviewActivity / GlassService 同一条） ---------------- */
+
+    private void startGl(Surface out) {
+        stopGl();
+        mGl = new VrGlRenderer();
+        mGl.start(out, new VrGlRenderer.Host() {
+            @Override public void onInputSurface(Surface s) { }
+        });
+        mGl.setMode(2);            // SBS-B，同眼镜
+        mGl.set3dof(false);        // 待机页是 2D 平面，无姿态语义
+        mGl.setSbs3d(false);
+        mGl.setSingleEye(false);   // 左右半屏各一只眼
+        mGl.setStereoRender(true); // 两眼各画一遍（各自独立纹理）
+        /* ★ 手机预览没有眼镜那块物理反装面板 —— 不做 ±90 补偿。
+         * 真实眼镜路径（GlassService → GlassPresentation）保持默认 true。 */
+        mGl.setPanelRoll(false);
+        mGl.setFovY(95f);
+        mGl.setDistFovY(47.5f);    // 畸变时正方眼缓冲的原厂视场
+        mGl.setScreenParams(VrGlRenderer.wallZ(),
+                com.vrglass.glasstheater.desk.DeskScene.wallScreenDeg(
+                        VrGlRenderer.wallZ()));
+        pushToGl();
+    }
+
+    private void stopGl() {
+        if (mGl != null) {
+            mGl.stop();
+            mGl = null;
+        }
+    }
+
+    /** 把待机页离屏渲一遍并交给渲染器（与 GlassService.pushStandbyToGl 同构）。 */
+    private void pushToGl() {
+        StandbyView sv = mView;
+        if (sv == null || mGl == null) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - mLastPushMs < 16) return;   // ~60Hz
+        mLastPushMs = now;
+        synchronized (mPushLock) {
+            try {
+                if (!sv.renderToOffscreen()) return;
+                mGl.setStandbyBitmaps(sv.offscreenL(), sv.offscreenR());
+            } catch (Throwable t) {
+                android.util.Log.w("StandbyPreview", "推 GL 失败: " + t);
+            }
+        }
+    }
+
+    /* ---------------- 假数据（DES-04 §4.2 O 样例 + §5 增补） ---------------- */
+
     private void feedFakeData() {
         mView.setClock(mFmt.format(new Date()), mDateFmt.format(new Date()));
         mView.setModeLabel("进 VR 桌面");
@@ -99,7 +190,8 @@ public class StandbyPreviewActivity extends Activity {
         mView.setBrightnessPct(mBriPct);
     }
 
-    /** 单指拖动=假指针;按下=确认 → 命中区域表分发(与 GlassService.dispatchStandbyRegions 同表) */
+    /* ---------------- 交互（与 GlassService.dispatchStandbyRegions 同表） ---------------- */
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
         if (mView == null) return super.dispatchTouchEvent(e);
@@ -112,26 +204,48 @@ public class StandbyPreviewActivity extends Activity {
                     mView.setPtrPressed(true);
                     simulatePrimary(ct[0], ct[1]);
                 }
+                pushToGl();
             }
         } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
             mView.setPtrPressed(false);
+            pushToGl();
         }
         return super.dispatchTouchEvent(e);
     }
 
-    /** 命中区域表分发模拟:View 侧动作真执行,服务侧动作 Toast 等价(GlassService 同一 hit 入口) */
+    /**
+     * 屏幕坐标 → 待机页内容坐标（1600² 逻辑系）。
+     *
+     * <p>★ 收敛后这条变换**不再含 ±90 旋转**：待机页位图存的是正向内容，
+     * 面板补偿在 GL 侧做（本预览 mPanelRoll=false 故为 0）。所以这里只剩
+     * "半屏归属 + 等比缩放 + 居中偏移"三件事。
+     */
+    private float[] toContent(float sx, float sy) {
+        SurfaceView sv = mSv;
+        if (sv == null) return null;
+        int w = sv.getWidth(), h = sv.getHeight();
+        if (w <= 0 || h <= 0) return null;
+        boolean left = sx < w / 2f;
+        float cx = left ? w / 4f : w * 3f / 4f;
+        float cy = h / 2f;
+        float sz = Math.min(w / 2f, h) * StandbyView.CONTENT_SCALE;
+        float k = sz / (float) StandbyView.S;
+        float dx = (sx - cx) / k;
+        float dy = (sy - cy) / k;
+        return new float[]{dx + StandbyView.S / 2f, dy + StandbyView.S / 2f};
+    }
+
     private void simulatePrimary(float x, float y) {
         int r = mView.hit(x, y);
         if (r >= StandbyView.R_APP0 && r <= StandbyView.R_APP7) {
             mView.flashRegion(r);
-            String name = appName(r - StandbyView.R_APP0);
-            toast("命中:应用格「" + name + "」(线上=启动到手机)");
+            toast("命中:应用格「" + appName(r - StandbyView.R_APP0) + "」(线上=启动到手机)");
             return;
         }
         switch (r) {
             case StandbyView.R_TEST:
                 mView.flashRegion(r);
-                toast("命中:手柄格(线上=拉起手机端手柄页;眼镜端测试页仅诊断 cmd 可入)");
+                toast("命中:手柄格(线上=拉起手机端手柄页)");
                 break;
             case StandbyView.R_MODE:
                 mView.flashRegion(r);
@@ -151,20 +265,19 @@ public class StandbyPreviewActivity extends Activity {
             case StandbyView.R_BRI3:
                 mView.flashRegion(r);
                 mBriPct = new int[]{15, 40, 70, 100}[r - StandbyView.R_BRI0];
-                mView.setBrightnessPct(mBriPct);   // 线上=applyBrightness 回喂同款
-                toast("命中:亮度 " + mBriPct + "%(线上=screenBrightness)");
+                mView.setBrightnessPct(mBriPct);
+                toast("命中:亮度 " + mBriPct + "%");
                 break;
             case StandbyView.R_HIST:
                 mView.flashRegion(r);
-                toast("命中:继续观看卡(线上=续播流浪地球2)");
+                toast("命中:继续观看卡");
                 break;
             case StandbyView.R_MED0:
             case StandbyView.R_MED1:
             case StandbyView.R_MED2:
             case StandbyView.R_MED3:
                 mView.flashRegion(r);
-                toast("命中:媒体卡 " + (r - StandbyView.R_MED0)
-                        + "(线上=从该卡起播)");
+                toast("命中:媒体卡 " + (r - StandbyView.R_MED0));
                 break;
             case StandbyView.R_PGL:
                 mView.pageStep(-1);
@@ -174,27 +287,26 @@ public class StandbyPreviewActivity extends Activity {
                 break;
             case StandbyView.R_MIRROR:
                 mView.flashRegion(r);
-                mView.setStatusLine("投屏请求已发:解锁手机点「开始投屏」", StandbyView.STATUS_GUIDE);
-                toast("命中:手机投眼镜(线上=置标志+heads-up)");
+                mView.setStatusLine("投屏请求已发:解锁手机点「开始投屏」",
+                        StandbyView.STATUS_GUIDE);
+                toast("命中:手机投眼镜");
                 break;
             case StandbyView.R_APPS:
                 mView.toggleAppOverlay();
                 toast(mView.isAppOverlayOpen() ? "覆盖层已开(返回键关闭)" : "覆盖层已关");
                 break;
             default:
-                break;   // R_NONE
+                break;
         }
     }
 
-    /** 返回键=关最上层浮层(DES-04 §2,与线上 GlassService bit5 分支同语义);无浮层才退出 */
     @Override
     public void onBackPressed() {
-        if (mView != null && mView.dismissTop()) return;
+        if (mView != null && mView.dismissTop()) { pushToGl(); return; }
         super.onBackPressed();
     }
 
     private String appName(int cardIdx) {
-        // 预览侧名字回查(线上 GlassService 直接持有 LauncherApps 清单)
         String[] names = {"华为视频", "浏览器", "设置", "相册", "音乐", "日历", "邮件", "计算器"};
         return cardIdx >= 0 && cardIdx < names.length ? names[cardIdx] : "?";
     }
@@ -204,27 +316,10 @@ public class StandbyPreviewActivity extends Activity {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
-    /** 逆变换(view 相对坐标):half 中心 ±90° 旋转 + CONTENT_SCALE 缩放 → 1600 内容坐标 */
-    private float[] toContent(float sx, float sy) {
-        int w = mView.getWidth(), h = mView.getHeight();
-        if (w <= 0 || h <= 0) return null;
-        float vx = sx - mView.getLeft(), vy = sy - mView.getTop();   // 窗口坐标 → view 相对
-        boolean left = vx < w / 2f;
-        float cx = left ? w / 4f : w * 3f / 4f;
-        float cy = h / 2f;
-        float rot = left ? -90f : 90f;                     // drawHalf 的旋转角
-        float sz = Math.min(w / 2f, h) * StandbyView.CONTENT_SCALE;
-        float k = sz / (float) StandbyView.S;
-        double rad = Math.toRadians(-rot);                 // 逆旋转
-        float dx = vx - cx, dy = vy - cy;
-        float rx = (float) (dx * Math.cos(rad) - dy * Math.sin(rad));
-        float ry = (float) (dx * Math.sin(rad) + dy * Math.cos(rad));
-        return new float[]{rx / k + StandbyView.S / 2f, ry / k + StandbyView.S / 2f};
-    }
-
     @Override
     protected void onDestroy() {
         mUi.removeCallbacks(mTick);
+        stopGl();
         super.onDestroy();
     }
 }

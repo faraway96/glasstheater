@@ -215,7 +215,8 @@ public class DeskPreviewActivity extends Activity {
         mUi.postDelayed(new Runnable() { @Override public void run() {
             if (mGl == null) return;
             long total = VrGlRenderer.statFrames(), slow = VrGlRenderer.statSlowFrames();
-            android.util.Log.i(TAG, "DEV-DESK3D 帧=总" + total + " 慢" + slow
+            android.util.Log.i(TAG, "DEV-DESK3D 畸变=" + (VrGlRenderer.cv10Distort() != 0 ? "开" : "关")
+                    + " 帧=总" + total + " 慢" + slow
                     + "(" + (total > 0 ? (slow * 100 / total) : 0) + "%)");
             mUi.postDelayed(this, 15000);
         }}, 15000);

@@ -308,6 +308,13 @@ public class DiagnosticsActivity extends Activity {
     }
 
     private String fovLabel() {
+        /* ★ 原厂畸变在线时本滑块**不参与渲染**：Cv10 走 distBaseFovY()（47.5° 原厂正方视场
+         *   × overscan 1.28 = 58.78° 渲染、网格压回后可见仍 47.5°），与 FOV_Y_OVERRIDE 无关。
+         *   此前这里照样显示 fovYOverride()，是个**读数错误的活控件**——拖了没反应还显示在变。
+         *   不接进 Cv10（否则破坏"已验证的原厂固定参数"），只把真相标在标签上。 */
+        if (VrGlRenderer.cv10Distort() != 0) {
+            return "视场角 FOV: 47.5°(原厂畸变固定 · 本滑杆不生效)";
+        }
         float o = VrGlRenderer.fovYOverride();
         return "视场角 FOV: " + fovCur() + "°" + (o > 0f ? "" : "(默认)");
     }

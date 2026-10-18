@@ -377,6 +377,30 @@ public class VrGlRenderer {
     /** 首帧是否已上屏( handoff 判据;false=GL 未出帧,撤旧 Presentation 会露空档 ) */
     public boolean isFirstFrameDone() { return mFirstFrameDone; }
 
+    /* 最近一帧的实际渲染参数(perfdump 只读出口;判断 A/B 时是否真的走了不同尺寸) */
+    private static volatile int sLastW, sLastH, sLastEyeSide;
+    public static int statLastW() { return sLastW; }
+    public static int statLastH() { return sLastH; }
+    /** 最近一帧的正方眼缓冲边长(0=未走 Cv10 分支) */
+    public static int statLastEyeSide() { return sLastEyeSide; }
+
+    /* ---- 渲染段耗时遥测(2026-10-18) ----
+     * 为什么需要：锁 60fps 时"帧率"永远是 60.1，开关畸变看不出差别 —— 帧预算有余量。
+     * 真正要回答的是"每帧 CPU/GPU 干了多少活"，那只体现在**单帧渲染段耗时**上。
+     * 这里只累计 CPU 侧从帧起点到 eglSwapBuffers 之前的时间(GL 调用同步返回, 含
+     * 驱动排队, 但不是 GPU 完成时刻)。是**只读遥测**, 不参与任何渲染决策。
+     * GL 线程单写者, volatile 仅保证跨线程读可见。 */
+    private static volatile long sDrawNsSum;    // 渲染段累计纳秒
+    private static volatile long sDrawNsCount;  // 参与累计的帧数
+    public static long statDrawFrames() { return sDrawNsCount; }
+    /** 渲染段累计纳秒(perfdump 高精度差值用;两次采样作差再除以帧数差 = 该区间真实均值) */
+    public static long statDrawNsSum() { return sDrawNsSum; }
+    /** 渲染段平均耗时 ms(perfdump 用;两次采样取差值即可排除启动期离群) */
+    public static float statDrawAvgMs() {
+        long n = sDrawNsCount;
+        return n > 0 ? sDrawNsSum / (float) n / 1_000_000f : 0f;
+    }
+
     /** 已渲染总帧数(诊断只读; 自进程起含全部渲染器实例) */
     public static long statFrames() { return sFramesRendered; }
 
@@ -536,6 +560,10 @@ public class VrGlRenderer {
              *   这里 FBO 也取正方（边长 = min(W,H) 取偶），每眼各渲染一次。 */
             final int eyeSide = eyeSquareSide(W, H);
             final boolean cv10 = CV10_DISTORT_ON == 1 && ensureEyeFbo(eyeSide, eyeSide);
+            /* perfdump 只读快照: A/B 时必须能看到尺寸真的变了, 而不是靠"应该是" */
+            if (sLastW != W || sLastH != H || sLastEyeSide != (cv10 ? eyeSide : 0)) {
+                sLastW = W; sLastH = H; sLastEyeSide = cv10 ? eyeSide : 0;
+            }
             /* cv10 时每眼各渲染一次（双通道）：左眼写 mEyeFboL，右眼写 mEyeFboR。
              * 下面 branch 里 cv10 && !mSingleEye 会分别绑一次并各画一遍场景。 */
 
@@ -778,6 +806,12 @@ public class VrGlRenderer {
                 }
             }
 
+            /* 渲染段遥测：帧起点 → swap 之前(不含 vsync 等待)。
+             * eglSwapBuffers 会阻塞等 vsync, 把"我们干了多少活"淹没掉, 所以必须在这之前取。 */
+            long drawNs = android.os.SystemClock.elapsedRealtimeNanos() - fStartNs;
+            sDrawNsSum += drawNs;
+            sDrawNsCount++;
+
             EGL14.eglSwapBuffers(disp, eglOut);
             if (!mFirstFrameDone) mFirstFrameDone = true;   // FIX-01②: 首帧已上屏(仅标志位写入)
             if (android.os.SystemClock.elapsedRealtimeNanos() - fStartNs > SLOW_FRAME_NS) {
@@ -918,9 +952,14 @@ public class VrGlRenderer {
      * CV10 原厂畸变分支(docs/12_原厂畸变移植分支.md)
      * 与旧的 LensWarp 完全独立: 作用于**整面板**(3200×1600), 算法来自原厂 getUV 的复刻。
      * 形态: 场景先渲染到离屏眼缓冲(FBO, 面板比例) → 32×32 畸变网格上屏。
-     * 默认 0 = 关(逐位同旧); 1 = 开。
+     *
+     * ★ 2026-10-18 定档：**默认 1 = 开**。
+     *   此前默认 0（移植期"先保证不影响旧行为"的保守选择，从 e5057a2 引入起未变）。
+     *   现在畸变是产品意图，不是实验分支 —— 眼镜看到的必须是经镜片预校正的画面，
+     *   否则用户看到的是"透过鱼眼镜头看平面图"。关闭能力保留（CV10D_OFF），
+     *   但它是**回退/对照**手段，不是默认态。
      * ================================================================ */
-    private static volatile int CV10_DISTORT_ON = 0;
+    private static volatile int CV10_DISTORT_ON = 1;
     public static void setCv10Distort(int on) { CV10_DISTORT_ON = on == 0 ? 0 : 1; }
     public static int cv10Distort() { return CV10_DISTORT_ON; }
     /** 畸变强度 0..1.5(镜下 A/B 扫参; 1=全量原厂)。 */

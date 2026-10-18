@@ -35,6 +35,22 @@ public class VdDiagReceiver extends BroadcastReceiver {
          *   DIST_RESET/DIST_K/DIST_C 六个动作**全部删除**，不转发到 Cv10。
          *   Cv10 是已验证的原厂算法（getUV 闭式解），保持自己的稳定开关面 CV10D_*，
          *   不做旧旋钮的兼容层。下面 CV10D_* 是本文件既有实现，未改动。 ---- */
+        if ("com.vrglass.glasstheater.PERFDUMP".equals(a)) {
+            /* 性能采样出口：一条日志同时给出「当前畸变态 + 累计帧数 + 慢帧数」。
+             * 采样协议：先 perfdump，等 N 秒，再 perfdump，两次差值 / 经过时间 = 实际帧率。
+             * 只看 logcat 过滤 perfdump。 */
+            long total = VrGlRenderer.statFrames(), slow = VrGlRenderer.statSlowFrames();
+            long drawn = VrGlRenderer.statDrawFrames();
+            android.util.Log.i("VdDiag", "perfdump 畸变="
+                    + (VrGlRenderer.cv10Distort() != 0 ? "开" : "关")
+                    + " 帧=" + total + " 慢=" + slow
+                    + " 慢率=" + (total > 0 ? (slow * 10000 / total / 100f) : 0f) + "%"
+                    + " 绘制帧=" + drawn
+                    + String.format(" 渲染段均=%.4fms", VrGlRenderer.statDrawAvgMs())
+                    + " 渲染段累计ns=" + VrGlRenderer.statDrawNsSum()
+                    + " 屏=" + VrGlRenderer.statLastW() + "x" + VrGlRenderer.statLastH()
+                    + " eyeSide=" + VrGlRenderer.statLastEyeSide());
+        }
         if ("com.vrglass.glasstheater.CV10D_ON".equals(a)) {
             VrGlRenderer.setCv10Distort(1);
             android.util.Log.i("VdDiag", "CV10 畸变开 strength=" + VrGlRenderer.cv10Strength());

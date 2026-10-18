@@ -1925,40 +1925,11 @@ public class GlassService extends Service {
                 android.util.Log.i("GlassService", "framesnap " + line);
                 toast("帧计时已 dump: logcat 过滤 framesnap");
             }
-            /* ---- DEV-DISTORT: 畸变预校正开关与标定旋钮(LensWarp 静态宿主三方同源;
-             *   adb 侧另有 VdDiagReceiver 同名 broadcast——本机 ROM 禁 shell 直启 service) ---- */
-            else if ("diston".equals(cmd)) {           // 预校正开(3D 场景走 warp mesh)
-                LensWarp.setEnabled(true);
-                toast("畸变预校正: 开 " + LensWarp.state());
-            }
-            else if ("distoff".equals(cmd)) {          // 预校正关(渲染路径与旧版逐位一致)
-                LensWarp.setEnabled(false);
-                toast("畸变预校正: 关 " + LensWarp.state());
-            }
-            else if ("distgrid".equals(cmd)) {         // 镜上对照网格开/关(诊断/自标定)
-                LensWarp.setGrid(!LensWarp.grid());
-                toast("畸变网格: " + (LensWarp.grid() ? "开(上=原始 下=校正)" : "关")
-                        + " " + LensWarp.state());
-            }
-            else if (cmd.startsWith("distk ")) {       // distk k0,k1,k2,k3(径向多项式系数)
-                try {
-                    String[] p = cmd.substring(6).trim().split("[,， ]+");
-                    LensWarp.setK(clampF(p[0], -4f, 4f), clampF(p[1], -4f, 4f),
-                            clampF(p[2], -4f, 4f), clampF(p[3], -4f, 4f));
-                    toast("畸变 k 已设 " + LensWarp.state());
-                } catch (Exception e) { toast("用法: distk k0,k1,k2,k3"); }
-            }
-            else if (cmd.startsWith("distc ")) {       // distc cx,cy(畸变中心 ndc 偏移)
-                try {
-                    String[] p = cmd.substring(6).trim().split("[,， ]+");
-                    LensWarp.setCenter(clampF(p[0], -0.5f, 0.5f), clampF(p[1], -0.5f, 0.5f));
-                    toast("畸变中心已设 " + LensWarp.state());
-                } catch (Exception e) { toast("用法: distc cx,cy"); }
-            }
-            else if ("distreset".equals(cmd)) {        // 恢复 Hmd.dll 出厂四参数
-                LensWarp.resetFactory();
-                toast("畸变参数: 出厂值 " + LensWarp.state());
-            }
+            /* ★ 2026-10-18 阶段一收敛：LensWarp 的六条旋钮命令
+             *   (diston / distoff / distgrid / distk / distc / distreset) 全部删除，
+             *   **不转发到 Cv10**——Cv10 是已验证的原厂算法（getUV 闭式解，
+             *   拟合残差 1.27e-06），它有自己的稳定开关面 CV10D_*（VdDiagReceiver），
+             *   不该变成旧旋钮的兼容层。旧名字一律失效，想开畸变请用 CV10D_ON。 */
             /* ---- DEV-POINT: 指针投影 A/B(KNOB 批 predon/predoff 同款互补分支)。
              *  tan=新切线透视+头系参考(默认);lin=旧线性角度+世界系+桌面射线恒等(改造前逐位)。 ---- */
             else if ("projtan".equals(cmd)) {

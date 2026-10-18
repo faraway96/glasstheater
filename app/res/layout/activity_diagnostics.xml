@@ -373,6 +373,22 @@
             <TextView style="@style/GT.Caption"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:layout_marginTop="2dp" android:text="0.50–1.00 · 0.02 步进 · 拖动即时生效"/>
+            <!-- 瞳距 IPD: 眼镜硬件既定事实 §一.3 = 63mm(硬件定死, 开=固定 0.063 平移, 不可调值) -->
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/tune_ipd">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="瞳距立体视差 开/关"/>
+                    <TextView style="@style/GT.Caption"
+                        android:id="@+id/tune_ipd_state"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="关(默认) · 固定 63mm 瞳距 · 点按切换"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
             <TextView style="@style/GT.Body"
                 android:id="@+id/tune_reset"
                 android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -395,55 +411,26 @@
             android:orientation="vertical"
             android:background="@drawable/bg_card">
 
-            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/distort_toggle">
+            <!-- 色散(色差)预校正: 眼镜硬件既定事实 §四 色散系数, R/G/B 三通道采样 -->
+
+            <!-- ATW 异步时间扭曲: swap 前用最新姿态重投影, 补偿转头滞后(默认关, 实验性) -->
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/distort_atw">
                 <LinearLayout
                     android:layout_width="0dp" android:layout_height="wrap_content"
                     android:layout_weight="1" android:orientation="vertical">
                     <TextView style="@style/GT.Body"
                         android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:text="畸变预校正 开/关"/>
+                        android:text="ATW 异步时间扭曲 开/关"/>
                     <TextView style="@style/GT.Caption"
-                        android:id="@+id/distort_state"
+                        android:id="@+id/distort_atw_state"
                         android:layout_width="match_parent" android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="3D 场景 warp mesh · 点按切换 · 关=原路径"/>
+                        android:text="FBO 两段式重投影 · 默认关 · 实验性"/>
                 </LinearLayout>
                 <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
             </LinearLayout>
 
             <View style="@style/GT.Hairline"/>
-
-            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/distort_grid">
-                <LinearLayout
-                    android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:orientation="vertical">
-                    <TextView style="@style/GT.Body"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:text="镜上对照网格"/>
-                    <TextView style="@style/GT.Caption"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="上=原始 下=预扭曲 · 戴镜拍照评估残留"/>
-                </LinearLayout>
-                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
-            </LinearLayout>
-
-            <View style="@style/GT.Hairline"/>
-
-            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/distort_reset">
-                <LinearLayout
-                    android:layout_width="0dp" android:layout_height="wrap_content"
-                    android:layout_weight="1" android:orientation="vertical">
-                    <TextView style="@style/GT.Body"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:text="恢复出厂参数"/>
-                    <TextView style="@style/GT.Caption"
-                        android:layout_width="match_parent" android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="Hmd.dll 四参数 k=0.9857,0.3807,-0.5079,0.5304"/>
-                </LinearLayout>
-                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
-            </LinearLayout>
         </LinearLayout>
 
         <TextView style="@style/GT.SectionHeader"

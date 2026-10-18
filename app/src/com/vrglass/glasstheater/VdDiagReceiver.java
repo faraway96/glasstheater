@@ -45,18 +45,13 @@ public class VdDiagReceiver extends BroadcastReceiver {
             android.util.Log.i("VdDiag", "broadcast framesnap " + VrGlRenderer.statFrameSplit()
                     + " " + ImuReader.knobState());
         }
-        /* ---- DEV-DISTORT: 畸变预校正 shell 出口(本机 ROM 禁 shell 直启 service,
-         *   broadcast 是 adb 唯一通道)。四个开关态=无参白名单+幂等;两个标定口带 float extras,
-         *   严格钳位(k∈[-4,4] c∈[-0.5,0.5])+日志——KNOB「无参」纪律的记录在案例外,
-         *   动机=镜下自标定须逐轮改 k(报告§5),攻击面=仅数值参数,风险可控。 ---- */
-        else if ("com.vrglass.glasstheater.DIST_ON".equals(a)) {
-            LensWarp.setEnabled(true);
-            android.util.Log.i("VdDiag", "broadcast: 畸变预校正开 " + LensWarp.state());
-        } else if ("com.vrglass.glasstheater.DIST_OFF".equals(a)) {
-            LensWarp.setEnabled(false);
-            android.util.Log.i("VdDiag", "broadcast: 畸变预校正关 " + LensWarp.state());
-        /* ---- CV10 原厂畸变分支(docs/12): 与 LensWarp 完全独立的另一条路径 ---- */
-        } else if ("com.vrglass.glasstheater.CV10D_ON".equals(a)) {
+        /* ---- 畸变 shell 出口(本机 ROM 禁 shell 直启 service, broadcast 是 adb 唯一通道)。
+         *
+         * ★ 2026-10-18 阶段一收敛：LensWarp 那一代的 DIST_ON/DIST_OFF/DIST_GRID/
+         *   DIST_RESET/DIST_K/DIST_C 六个动作**全部删除**，不转发到 Cv10。
+         *   Cv10 是已验证的原厂算法（getUV 闭式解），保持自己的稳定开关面 CV10D_*，
+         *   不做旧旋钮的兼容层。下面 CV10D_* 是本文件既有实现，未改动。 ---- */
+        if ("com.vrglass.glasstheater.CV10D_ON".equals(a)) {
             VrGlRenderer.setCv10Distort(1);
             android.util.Log.i("VdDiag", "CV10 畸变开 strength=" + VrGlRenderer.cv10Strength());
         } else if ("com.vrglass.glasstheater.CV10D_OFF".equals(a)) {
@@ -82,42 +77,17 @@ public class VdDiagReceiver extends BroadcastReceiver {
             } catch (Exception e) {
                 android.util.Log.w("VdDiag", "CV10D_STRENGTH extras 非法, 忽略");
             }
-        } else if ("com.vrglass.glasstheater.DIST_GRID".equals(a)) {
-            LensWarp.setGrid(!LensWarp.grid());
-            android.util.Log.i("VdDiag", "broadcast: 畸变网格"
-                    + (LensWarp.grid() ? "开" : "关") + " " + LensWarp.state());
-        } else if ("com.vrglass.glasstheater.DIST_RESET".equals(a)) {
-            LensWarp.resetFactory();
-            android.util.Log.i("VdDiag", "broadcast: 畸变参数出厂值 " + LensWarp.state());
-        } else if ("com.vrglass.glasstheater.DIST_K".equals(a)) {
-            try {
-                LensWarp.setK(clamp(i.getFloatExtra("k0", 0.9857f), -4f, 4f),
-                        clamp(i.getFloatExtra("k1", 0.3807f), -4f, 4f),
-                        clamp(i.getFloatExtra("k2", -0.5079f), -4f, 4f),
-                        clamp(i.getFloatExtra("k3", 0.5304f), -4f, 4f));
-                android.util.Log.i("VdDiag", "broadcast: 畸变 k 已设 " + LensWarp.state());
-            } catch (Exception e) {
-                android.util.Log.w("VdDiag", "DIST_K extras 非法, 忽略");
-            }
-        } else if ("com.vrglass.glasstheater.DIST_C".equals(a)) {
-            try {
-                LensWarp.setCenter(clamp(i.getFloatExtra("cx", 0f), -0.5f, 0.5f),
-                        clamp(i.getFloatExtra("cy", 0f), -0.5f, 0.5f));
-                android.util.Log.i("VdDiag", "broadcast: 畸变中心已设 " + LensWarp.state());
-            } catch (Exception e) {
-                android.util.Log.w("VdDiag", "DIST_C extras 非法, 忽略");
-            }
         }
-        /* ---- DES-VR01(P3 显示批 B2): K1/K2 旋钮 shell 出口(带 float extras, DIST_K 同款
-         *   钳位纪律)。K1: VR_FOV --ef deg 55..78(≤0=恢复默认);K2: WALL_Z --ef m 2.0..6.0。
-         *   ⚠ K1 改动必须与 K5 distgrid(DIST_GRID) 绑定验证(DES-VR01 §5-3 红线)。 ---- */
+        /* ---- DES-VR01(P3 显示批 B2): K1/K2 旋钮 shell 出口(带 float extras, 严格钳位)。
+         *   K1: VR_FOV --ef deg 55..78(≤0=恢复默认);K2: WALL_Z --ef m 2.0~6.0。
+         *   ⚠ K1 改动须与 CV10D_GRID --ei mode 2 绑定验证直线度(DES-VR01 §5-3 红线)。 ---- */
         else if ("com.vrglass.glasstheater.VR_FOV".equals(a)) {
             try {
                 float deg = clamp(i.getFloatExtra("deg", -1f), -1f, 78f);
                 if (deg < 55f) deg = -1f;   // ≤55(含缺省/负值)=恢复旧默认
                 VrGlRenderer.setFovYOverride(deg);
                 android.util.Log.i("VdDiag", "broadcast: FOV_Y_OVERRIDE="
-                        + VrGlRenderer.fovYOverride() + " (同步跑 DIST_GRID 复核直线度!)");
+                        + VrGlRenderer.fovYOverride() + " (同步跑 CV10D_GRID mode=2 复核直线度!)");
             } catch (Exception e) {
                 android.util.Log.w("VdDiag", "VR_FOV extras 非法, 忽略");
             }

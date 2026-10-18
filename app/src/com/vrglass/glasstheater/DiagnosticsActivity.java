@@ -70,30 +70,23 @@ public class DiagnosticsActivity extends Activity {
                 toast("帧计时已 dump: logcat 过滤 framesnap");
             }
         });
-        // ---- DEV-DISTORT: 畸变预校正(与 cmd 总线/broadcast 同源 LensWarp 静态宿主) ----
-        mStDistort = (android.widget.TextView) findViewById(R.id.distort_state);
-        findViewById(R.id.distort_toggle).setOnClickListener(new View.OnClickListener() {
+        /* ★ 2026-10-18 阶段一收敛：本页原「畸变预校正 / 镜上对照网格 / 色散」三行
+         *   属于 LensWarp 那一代，已随 LensWarp 一并删除，**不重绑到 Cv10**。
+         *   Cv10 是已验证的原厂算法，保持干净的固定参数；调试它请用 adb：
+         *     CV10D_ON / CV10D_OFF / CV10D_GRID --ei mode 0|1|2
+         *     CV10D_STRENGTH --ef s / CV10D_OVERSCAN --ef k
+         *   本页只留 ATW（它不是光学参数，是时序补偿，仍属实验性开关）。 */
+        // ATW 异步时间扭曲开关: FBO 两段式重投影(实验性, 默认关)
+        mStAtw = (android.widget.TextView) findViewById(R.id.distort_atw_state);
+        findViewById(R.id.distort_atw).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                LensWarp.setEnabled(!LensWarp.enabled());
-                refreshDistortCaption();
-                toast("畸变预校正 " + (LensWarp.enabled() ? "开" : "关") + " " + LensWarp.state());
+                VrGlRenderer.setAtw(VrGlRenderer.atw() == 0 ? 1 : 0);
+                refreshAtwCaption();
+                toast("ATW 异步时间扭曲 " + (VrGlRenderer.atw() == 1 ? "开" : "关")
+                        + " (需重启眼镜画面生效)");
             }
         });
-        findViewById(R.id.distort_grid).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                LensWarp.setGrid(!LensWarp.grid());
-                refreshDistortCaption();
-                toast("畸变网格 " + (LensWarp.grid() ? "开(上=原始 下=校正)" : "关"));
-            }
-        });
-        findViewById(R.id.distort_reset).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                LensWarp.resetFactory();
-                refreshDistortCaption();
-                toast("畸变参数: 出厂值 " + LensWarp.state());
-            }
-        });
-        refreshDistortCaption();
+        refreshAtwCaption();
         // ---- DES-07 §7.2/§7.3(P2): XR 状态卡 1 行(点按=xrstate 取证 dump 到 logcat) ----
         final android.widget.TextView stXr =
                 (android.widget.TextView) findViewById(R.id.diag_xrstate_text);
@@ -106,7 +99,7 @@ public class DiagnosticsActivity extends Activity {
         });
     }
 
-    private android.widget.TextView mStPred, mStSink, mStDistort;
+    private android.widget.TextView mStPred, mStSink, mStAtw;   // mStDistort/mStDispersion 随 LensWarp 删除
 
     /* ==================== DES-09 批次 A: XR 运行环境只读自检 ====================
      * 本批**零写入**(写面属批次 B, 未获批准): 只发 `cmd appops get` 等纯读命令。
@@ -270,9 +263,9 @@ public class DiagnosticsActivity extends Activity {
     }
 
 
-    /** DEV-DISTORT: 畸变状态行回显(进页/每次点按刷新)。 */
-    private void refreshDistortCaption() {
-        if (mStDistort != null) mStDistort.setText(LensWarp.state() + " · 点按切换开/关");
+    private void refreshAtwCaption() {
+        if (mStAtw != null) mStAtw.setText(
+                "FBO 两段式重投影 · 当前 " + (VrGlRenderer.atw() == 1 ? "开" : "关(默认)"));
     }
 
     /** 旋钮行副标题回显当前值(进页/每次点按刷新) */
@@ -331,10 +324,21 @@ public class DiagnosticsActivity extends Activity {
                 ConfigStore.journalContentScale(StandbyView.CONTENT_SCALE);   // 松手落盘留痕
             }
         });
+        // 瞳距 IPD: 硬件定死 63mm, 开=固定 0.063(不可调值), 关=零视差(眼镜硬件既定事实 §一.3)
+        final android.widget.TextView ipdSt = (android.widget.TextView) findViewById(R.id.tune_ipd_state);
+        ipdSt.setText(ipdLabel());
+        findViewById(R.id.tune_ipd).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                VrGlRenderer.setIpd(VrGlRenderer.ipd() > 0f ? 0f : 0.063f);
+                ipdSt.setText(ipdLabel());
+                toast(VrGlRenderer.ipd() > 0f ? "瞳距立体视差: 开(63mm)" : "瞳距立体视差: 关");
+            }
+        });
         findViewById(R.id.tune_reset).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 VrGlRenderer.setFovYOverride(-1f);
                 VrGlRenderer.setWallZ(4.5f);
+                VrGlRenderer.setIpd(0f);
                 GlassService.applyWallZ(DiagnosticsActivity.this);
                 StandbyView.CONTENT_SCALE = 0.72f;
                 ConfigStore.journalContentScale(0.72f);
@@ -344,7 +348,8 @@ public class DiagnosticsActivity extends Activity {
                 fovSt.setText(fovLabel());
                 wallSt.setText(wallLabel());
                 csSt.setText(csLabel());
-                toast("已恢复默认: FOV 78° · 4.5m · 内容 0.72");
+                ipdSt.setText(ipdLabel());
+                toast("已恢复默认: FOV 78° · 4.5m · 内容 0.72 · IPD 关");
             }
         });
     }
@@ -367,6 +372,12 @@ public class DiagnosticsActivity extends Activity {
     private String wallLabel() {
         float z = VrGlRenderer.wallZ();
         return "巨幕距离: " + z + "m" + (Math.abs(z - 4.5f) < 0.01f ? "(默认)" : "");
+    }
+
+    private String ipdLabel() {
+        float i = VrGlRenderer.ipd();
+        return i > 0f ? "开 · 固定 63mm 瞳距 · 点按切换"
+                : "关(默认) · 固定 63mm 瞳距 · 点按切换";
     }
 
     private void toast(String s) {

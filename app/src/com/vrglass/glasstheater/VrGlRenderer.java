@@ -558,11 +558,9 @@ public class VrGlRenderer {
             GLES20.glUniform4f(uCrop, cx0, cy0, cx1, cy1);
             float midX = cx0 + (cx1 - cx0) * 0.5f;          // SBS 3D:左右半幅分界
             int eyeW = mSbs3d ? Math.max(1, vw2 / 2) : vw2; // 仅"素材是 SBS"时才减半；立体渲染不减半
-            /* DEV-DISTORT H4: distgrid=镜上对照网格诊断态(独占画面, 不走任何常规绘制);
-             * 关(默认)时本分支短路, 下方路径与旧版逐位一致。 */
-            if (LensWarp.grid()) {
-                drawDistGrid(mRW, mRH);
-            } else if (m3dof) {
+            /* ★ 2026-10-18 阶段一收敛：原 LensWarp.grid() 的 distgrid 独占分支已删。
+             *   等效能力保留在 CV10_GRID（模式 1=原始格 / 2=经畸变格），见下方叠加段。 */
+            if (m3dof) {
                 /* SBS 双视口,左右眼同姿(3DoF);roll 对齐面板几何(SBS-B: 左+90/右-90)。
                  * SBS 3D:左眼取左半幅、右眼取右半幅(uCrop 半窗),宽高比按单眼内容算 */
                 int rL = mPanelRoll ? (((mode == 1) ? -90 : 90) + rotX) : rotX;
@@ -737,10 +735,7 @@ public class VrGlRenderer {
         mInput = null;
         GLES20.glDeleteProgram(prog);
         GLES20.glDeleteProgram(prog3);
-        /* DEV-DISTORT H5: 懒建的 warp/网格 program 随 context 销毁(off 时为 0, 空操作) */
-        if (mProgWarp > 0) GLES20.glDeleteProgram(mProgWarp);
-        if (mProgGrid > 0) GLES20.glDeleteProgram(mProgGrid);
-        mProgWarp = 0; mProgGrid = 0;
+        /* (2026-10-18 阶段一收敛：mProgWarp / mProgGrid 随 LensWarp 一并删除，此处无需释放) */
         /* ATW 资源随 context 销毁 */
         if (mProgAtw > 0) GLES20.glDeleteProgram(mProgAtw);
         if (mAtwFbo != 0) GLES20.glDeleteFramebuffers(1, new int[]{mAtwFbo}, 0);
@@ -766,13 +761,17 @@ public class VrGlRenderer {
     private void drawEye3d(int prog, int aPos, int aUV, int uMVP, int uST, int uCrop, int uTex,
             float[] xform, float cx0, float cy0, float cx1, float cy1,
             int vx, int vy, int vpw, int vph, int contW, int contH, int rollImg, float eyeX) {
-        /* DEV-DISTORT H2: 畸变预校正开且 3D 场景在线 → 换 warp mesh 路径(华为同款思路);
-         * off(默认)或纯视频路径(mScene==null)走下方原代码, 与旧版逐位一致。
-         * warp 只动「采哪里的纹」, MVP/roll/FOV/轴系与原路径同一公式(H3 镜像), 投影零改动。 */
-        if (mScene != null && LensWarp.enabled() && ensureWarpRes()) {
-            drawEye3dWarp(xform, cx0, cy0, cx1, cy1, vx, vy, vpw, vph, contW, contH, rollImg, eyeX);
-            return;
-        }
+        /* ★ 2026-10-18 阶段一收敛：旧 LensWarp 的 warp-mesh 旁路已删除。
+         *   曾在此处 if (mScene != null && LensWarp.enabled()) → drawEye3dWarp(...)。
+         *   删除理由（不是"看起来重复"，是它被证明是错的）：
+         *     · LensWarp 用自拟径向多项式 s(r)=k0+k1r²+k2r⁴+k3r⁶，把 Hmd.dll 的四个
+         *       出厂系数直接当四个幂次用，精确幂次**从未还原**（LensWarp 类注释原文
+         *       "精确幂次未还原（EXP-04 诚实声明）"）；
+         *     · Cv10DistortionTest R1/R2 实测反证其方向相反：它给出枕形，而原厂是桶形；
+         *     · 同一组系数已被 Cv10GridUv 用**闭式解**正确还原（拟合残差 1.27e-06，
+         *       零自由参数，见 docs/15），Cv10 是严格超集。
+         *   所以 LensWarp 是"参数对、模型错"的一代实现，留着只会让人误以为有两条可选
+         *   光学路径。光学处理从此只有 Cv10Pipeline 一条。 */
         GLES20.glUseProgram(prog);
         // P3 迭代五修复: drawSceneEye 里 ViewPanel(OES 面板)会把 unit0 的 OES 绑定改成
         // 设置面板纹理, 本方法原先依赖 init 期遗留绑定 → 海报墙显示设置内容(插镜实锤)。
@@ -913,23 +912,11 @@ public class VrGlRenderer {
     private final float[] mAtwLatestQ = new float[4];   // 上屏时最新姿态(swap 前快照)
     private final float[] mAtwDeltaQ = new float[4];    // delta = conj(render) * latest
 
-    /* ---- DEV-DISTORT H1: 镜片畸变预校正 GL 资源(懒建, 首次 diston 才编译/烘焙; off=全 null 零开销) ----
-     * 网格静态烘焙一次(33×25 段, EXP-04 §3-A 建议 32×24 足够), 每帧只更新 4 个 uniform,
-     * 零逐帧堆分配(位姿/MVP 全部走预分配 scratch)。draw call 与 quad 路径 1:1(每眼仍 1 次)。 */
-    private int mProgWarp;                 // 0=未建
-    private int mWPos, mWMVP, mWST, mWCrop, mWTex, mWQuad, mWNdc, mWK, mWC, mWS, mWD, mWDOn;
-    private FloatBuffer mMeshPos;          // 单位平面网格顶点[-1,1]²(z=0), 静态
-    private java.nio.ShortBuffer mMeshIdx; // 三角形索引, 静态
-    private int mMeshIdxCount;
-    /* 网格对照诊断(distgrid)资源, 同样懒建 */
-    private int mProgGrid;
-    private int mGPos, mGWK, mGWC, mGWS, mGColor, mGYOff, mGFlag;
-    private FloatBuffer mGridBuf;
-    private int mGridVertCount;
-    /* warp 路径预分配 scratch(避免每帧堆分配; 仅 GL 线程触碰) */
-    private final float[] mSq = new float[4], mSqn = new float[4], mSV = new float[16],
-            mSProj = new float[16], mSRcam = new float[16], mSVeye = new float[16],
-            mSmvp = new float[16];
+    /* (2026-10-18 阶段一收敛：LensWarp 的 warp-mesh 与 distgrid 资源字段已删
+     *  —— mProgWarp、mW 系列 uniform、mMeshPos、mMeshIdx、mProgGrid、mG 系列 uniform、
+     *  mGridBuf、mGridVertCount，以及只服务于它们的 scratch
+     *  mSq、mSqn、mSV、mSProj、mSRcam、mSVeye、mSmvp。
+     *  诊断网格能力保留：CV10_GRID + mGridProg、mGridPos、mGridColor、mGridVerts。) */
 
     /** 哈密顿积 (x,y,z,w) */
     private static float[] quatMul(float[] a, float[] b, float[] out) {
@@ -970,108 +957,27 @@ public class VrGlRenderer {
     }
 
     /* ================================================================
-     * DEV-DISTORT H3: 镜片畸变预校正 warp mesh(华为同款思路, EXP-04 §3 路线A)
-     * 模型: s(r)=k0+k1·r²+k2·r⁴+k3·r⁶(LensWarp 注释与报告§2);顶点着色器把采样 UV 按
-     * s(r)/s(R) 预扭曲(R=巨幕角点 NDC 半径, 角点钉住→不扩 FOV/不动投影矩阵, 红线合规)。
-     * 网格静态烘焙一次;每帧仅 4 组 uniform;零逐帧堆分配;每眼仍 1 次 draw call。
+     * ★ 2026-10-18 阶段一收敛：旧 LensWarp 的 warp-mesh 实现已整体删除。
+     *
+     * 删掉的东西（原 976-1078 行，约 100 行）：
+     *   drawEye3dWarp() / ensureWarpRes() / buildWarpMesh() / buildWarpProgram()
+     *   + WARP_SEG_X/Y、mProgWarp、mW* uniform、mMeshPos/mMeshIdx 等字段。
+     *
+     * 为什么删而不是留作 A/B：
+     *   · LensWarp 把 Hmd.dll 的四个出厂系数直接当四个幂次用，精确幂次从未还原
+     *     （LensWarp 类注释原文「精确幂次未还原（EXP-04 诚实声明）」）；
+     *   · Cv10DistortionTest R1/R2 实测反证：它给出枕形，原厂是桶形，方向相反；
+     *   · 同一组系数已被 Cv10GridUv 以**闭式解**正确还原（拟合残差 1.27e-06，
+     *     零自由参数，docs/15），Cv10 是严格超集。
+     *   ⇒ LensWarp 是「参数对、模型错」的一代实现。留两条可选光学路径只会让人
+     *     误以为它们等价。光学处理从此只有 Cv10Pipeline 一条。
+     *
+     * 保留的等效能力（未损失任何诊断面）：
+     *   · 畸变开关     → CV10_DISTORT_ON（cv10d_on/off）
+     *   · 标定网格     → CV10_GRID 模式 1(原始)/2(经畸变)（cv10d_grid --ei mode N）
+     *   · 强度扫参     → CV10_STRENGTH（cv10d_strength --ef s）
+     *   · 采样余量     → OVERSCAN（cv10d_overscan --ef k）
      * ================================================================ */
-    private static final int WARP_SEG_X = 32, WARP_SEG_Y = 24;
-
-    /** warp 版单眼巨幕——位姿/MVP 逐行镜像 drawEye3d(两处同源, 勿单边修改);
-     * 差异仅: progWarp + 静态 33×25 网格 + 着色器内 UV 预扭曲。 */
-    private void drawEye3dWarp(float[] xform, float cx0, float cy0, float cx1, float cy1,
-            int vx, int vy, int vpw, int vph, int contW, int contH, int rollImg, float eyeX) {
-        GLES20.glUseProgram(mProgWarp);
-        // P3 迭代五: 同 drawEye3d——场景面板抢占 unit0 OES 绑定后墙须显式回绑媒体纹理
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, mMediaOesTex);
-        GLES20.glUniformMatrix4fv(mWST, 1, false, xform, 0);
-        GLES20.glUniform4f(mWCrop, cx0, cy0, cx1, cy1);
-        GLES20.glUniform1i(mWTex, 0);
-
-        synchronized (mPoseLock) { System.arraycopy(mQ, 0, mSq, 0, 4); }
-        /* G=Q 直用约定与 drawEye3d 同(2026-10-06 实测定案, 详见其注释) */
-        mSqn[0] = -mSq[0]; mSqn[1] = -mSq[1]; mSqn[2] = -mSq[2]; mSqn[3] = mSq[3];
-        rotMatFromQuat(mSqn, mSV);                                   // R(G)ᵀ
-
-        float d = mDist;
-        float scale = Math.max(0.2f, mScale);
-        float halfW = d * (float) Math.tan(Math.toRadians(mScreenDeg) / 2f) * scale;
-        float aspect = contH > 0 ? contW / (float) contH : 16f / 9f;
-        float halfH = halfW / aspect;
-
-        /* ★ 与主路径同源的正方视场投影(见 buildProj 注释); 下面 nX/nY 的推导依赖
-         *   「NDC x/y 都按 fovY 的半角 tan 归一」, 正方视场下该项对两轴一致。 */
-        System.arraycopy(buildProj(vpw, vph), 0, mSProj, 0, 16);
-        Matrix.setIdentityM(mSRcam, 0);
-        /* IPD 立体视差(与 drawEye3d 同源): eyeX=0 时为单位平移, 逐位同旧。 */
-        Matrix.translateM(mSRcam, 0, eyeX, 0f, 0f);
-        Matrix.rotateM(mSRcam, 0, rollImg, 0, 0, 1);
-        Matrix.multiplyMM(mSVeye, 0, mSRcam, 0, mSV, 0);
-        Matrix.multiplyMM(mSmvp, 0, mSProj, 0, mSVeye, 0);
-        GLES20.glUniformMatrix4fv(mWMVP, 1, false, mSmvp, 0);
-
-        /* 巨幕角点在该眼视口 NDC 的半径(与 d 无关: 分子分母同含 d;随 scale/aspect/FOV 变) */
-        float t = (float) Math.tan(Math.toRadians(fovY()) / 2f);
-        float tanH = (float) Math.tan(Math.toRadians(mScreenDeg) / 2f) * scale;
-        /* 正方视场: NDC 两轴同一尺度 → nX/nY 都只除以 t */
-        float aspX = SQUARE_FOV ? 1.0f : (vpw / (float) vph);
-        float nX = tanH / (t * aspX);
-        float nY = tanH / (t * aspect);
-        float k0 = LensWarp.k0(), k1 = LensWarp.k1(), k2 = LensWarp.k2(), k3 = LensWarp.k3();
-        float r2c = nX * nX + nY * nY;
-        float denom = k0 + k1 * r2c + k2 * r2c * r2c + k3 * r2c * r2c * r2c;
-        float ws = Math.abs(denom) > 1e-4f ? 1f / denom : 1f;   // 退化参数保护
-        GLES20.glUniform3f(mWQuad, halfW, halfH, -d);
-        GLES20.glUniform2f(mWNdc, nX, nY);
-        GLES20.glUniform4f(mWK, k0, k1, k2, k3);
-        GLES20.glUniform2f(mWC, LensWarp.cx(), LensWarp.cy());
-        GLES20.glUniform1f(mWS, ws);
-        /* 色散(docs/眼镜硬件既定事实-可移植参数.md §四): 默认关 → uWDOn=0, 单通道同旧 */
-        GLES20.glUniform4f(mWD, LensWarp.d0(), LensWarp.d1(), LensWarp.d2(), LensWarp.d3());
-        GLES20.glUniform1f(mWDOn, LensWarp.dispersion() ? 1f : 0f);
-
-        int[] vpW = squareViewport(vx, vy, vpw, vph);      // ★ 与主路径同一收口
-        GLES20.glViewport(vpW[0], vpW[1], vpW[2], vpW[3]);
-        mMeshPos.position(0);
-        GLES20.glVertexAttribPointer(mWPos, 3, GLES20.GL_FLOAT, false, 0, mMeshPos);
-        GLES20.glEnableVertexAttribArray(mWPos);
-        mMeshIdx.position(0);
-        GLES20.glDrawElements(GLES20.GL_TRIANGLES, mMeshIdxCount, GLES20.GL_UNSIGNED_SHORT, mMeshIdx);
-    }
-
-    /** 懒建 warp 资源(仅 GL 线程调用);失败置 -1 哨兵不再重试(渲染不中断, 回落原路径)。 */
-    private boolean ensureWarpRes() {
-        if (mProgWarp != 0) return mProgWarp > 0;
-        int p = buildWarpProgram();
-        if (p == 0) { mProgWarp = -1; return false; }
-        mWPos = GLES20.glGetAttribLocation(p, "aPos3");
-        mWMVP = GLES20.glGetUniformLocation(p, "uMVP");
-        mWST = GLES20.glGetUniformLocation(p, "uST");
-        mWCrop = GLES20.glGetUniformLocation(p, "uCrop");
-        mWTex = GLES20.glGetUniformLocation(p, "uTex");
-        mWQuad = GLES20.glGetUniformLocation(p, "uQuad");
-        mWNdc = GLES20.glGetUniformLocation(p, "uNdc");
-        mWK = GLES20.glGetUniformLocation(p, "uWK");
-        mWC = GLES20.glGetUniformLocation(p, "uWC");
-        mWS = GLES20.glGetUniformLocation(p, "uWS");
-        mWD = GLES20.glGetUniformLocation(p, "uWD");
-        mWDOn = GLES20.glGetUniformLocation(p, "uWDOn");
-        buildWarpMesh();
-        if (mWPos < 0 || mWMVP < 0 || mWST < 0 || mWCrop < 0 || mWTex < 0
-                || mWQuad < 0 || mWNdc < 0 || mWK < 0 || mWC < 0 || mWS < 0
-                || mWD < 0 || mWDOn < 0
-                || mMeshIdxCount == 0) {
-            GLES20.glDeleteProgram(p);
-            android.util.Log.w(TAG, "DEV-DISTORT warp 资源构建失败, 回落原路径");
-            mProgWarp = -1;
-            return false;
-        }
-        mProgWarp = p;
-        android.util.Log.i(TAG, "DEV-DISTORT warp mesh 就绪 " + WARP_SEG_X + "x" + WARP_SEG_Y
-                + " 段 k=" + LensWarp.state());
-        return true;
-    }
 
     /* ================================================================
      * ATW(异步时间扭曲)应用侧等效复刻 —— 原厂 libvrsdk.so GLSL 明文逆向
@@ -1377,152 +1283,7 @@ public class VrGlRenderer {
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
     }
 
-    /** warp 着色器: 位置=单位平面×巨幕尺寸(MVP 与 quad 路径同);采样 UV=径向多项式预扭曲。 */
-    private static int buildWarpProgram() {
-        String vs = "attribute vec3 aPos3;\n"
-                + "uniform mat4 uMVP;\n"
-                + "uniform mat4 uST;\n"
-                + "uniform vec4 uCrop;\n"
-                + "uniform vec3 uQuad;\n"      // (halfW, halfH, -d)
-                + "uniform vec2 uNdc;\n"       // 巨幕角点 NDC 半径
-                + "uniform vec4 uWK;\n"        // k0..k3
-                + "uniform vec2 uWC;\n"        // 畸变中心
-                + "uniform float uWS;\n"       // 1/poly(|uNdc|)
-                + "uniform vec4 uWD;\n"        // 色散 d0..d3 (R/B 在 G 两侧的增量)
-                + "uniform float uWDOn;\n"     // 色散开关 0/1
-                + "varying vec2 vTCr;\n"
-                + "varying vec2 vTCg;\n"
-                + "varying vec2 vTCb;\n"
-                + "void main(){"
-                + " gl_Position = uMVP * vec4(aPos3.x*uQuad.x, aPos3.y*uQuad.y, uQuad.z, 1.0);"
-                + " vec2 dvec = aPos3.xy*uNdc - uWC;"
-                + " float r2 = dot(dvec,dvec);"
-                + " float sg = (uWK.x + uWK.y*r2 + uWK.z*r2*r2 + uWK.w*r2*r2*r2) * uWS;"
-                + " float sd = uWDOn * (uWD.x + uWD.y*r2 + uWD.z*r2*r2 + uWD.w*r2*r2*r2);"
-                + " vec2 uvG = 0.5 + 0.5*(uWC + dvec*sg)/uNdc;"
-                + " vec2 uvR = 0.5 + 0.5*(uWC + dvec*(sg+sd))/uNdc;"
-                + " vec2 uvB = 0.5 + 0.5*(uWC + dvec*(sg-sd))/uNdc;"
-                + " vTCr = (uST * vec4(mix(uCrop.xy, uCrop.zw, uvR),0.0,1.0)).xy;"
-                + " vTCg = (uST * vec4(mix(uCrop.xy, uCrop.zw, uvG),0.0,1.0)).xy;"
-                + " vTCb = (uST * vec4(mix(uCrop.xy, uCrop.zw, uvB),0.0,1.0)).xy; }";
-        String fs = "#extension GL_OES_EGL_image_external : require\n"
-                + "precision mediump float;\n"
-                + "uniform samplerExternalOES uTex;\n"
-                + "varying vec2 vTCr;\n"
-                + "varying vec2 vTCg;\n"
-                + "varying vec2 vTCb;\n"
-                + "void main(){"
-                + " float r = texture2D(uTex, vTCr).r;"
-                + " float g = texture2D(uTex, vTCg).g;"
-                + " float b = texture2D(uTex, vTCb).b;"
-                + " gl_FragColor = vec4(r, g, b, 1.0); }";
-        return buildLinkedProgram(vs, fs);
-    }
 
-    /** 静态单位平面网格(33×25 顶点, 三角形索引), 进程内烘焙一次。 */
-    private void buildWarpMesh() {
-        int cols = WARP_SEG_X + 1, rows = WARP_SEG_Y + 1;
-        mMeshPos = ByteBuffer.allocateDirect(cols * rows * 3 * 4)
-                .order(ByteOrder.nativeOrder()).asFloatBuffer();
-        for (int j = 0; j < rows; j++) {
-            for (int i = 0; i < cols; i++) {
-                mMeshPos.put(i / (float) WARP_SEG_X * 2f - 1f);
-                mMeshPos.put(j / (float) WARP_SEG_Y * 2f - 1f);
-                mMeshPos.put(0f);
-            }
-        }
-        mMeshPos.position(0);
-        mMeshIdx = ByteBuffer.allocateDirect(WARP_SEG_X * WARP_SEG_Y * 6 * 2)
-                .order(ByteOrder.nativeOrder()).asShortBuffer();
-        for (int j = 0; j < WARP_SEG_Y; j++) {
-            for (int i = 0; i < WARP_SEG_X; i++) {
-                short a = (short) (j * cols + i);
-                short b = (short) (a + 1);
-                short c = (short) (a + cols);
-                short e = (short) (c + 1);
-                mMeshIdx.put(a).put(b).put(c).put(b).put(e).put(c);
-            }
-        }
-        mMeshIdx.position(0);
-        mMeshIdxCount = WARP_SEG_X * WARP_SEG_Y * 6;
-    }
-
-    /* ---- DEV-DISTORT H4: 镜上畸变对照网格(cmd distgrid;诊断态独占画面) ----
-     * 每眼上半=未校正原始格(镜下看是弯的), 下半=同模型预扭曲格(校正对了镜下是直的)。
-     * 径向模型/中心与渲染路径同参数; 归一化半径取整视口角 √2(诊断固定参考, 与渲染的内容角点
-     * 归一不同——全局径向缩放不影响直线度判断, 差异见报告§5)。 */
-    private void drawDistGrid(int W, int H) {
-        if (!ensureGridRes()) return;
-        GLES20.glUseProgram(mProgGrid);
-        float k0 = LensWarp.k0(), k1 = LensWarp.k1(), k2 = LensWarp.k2(), k3 = LensWarp.k3();
-        float denom = k0 + k1 * 2f + k2 * 4f + k3 * 8f;          // r²=2 (√2²)
-        float ws = Math.abs(denom) > 1e-4f ? 1f / denom : 1f;
-        GLES20.glUniform4f(mGWK, k0, k1, k2, k3);
-        GLES20.glUniform2f(mGWC, LensWarp.cx(), LensWarp.cy());
-        GLES20.glUniform1f(mGWS, ws);
-        GLES20.glUniform4f(mGColor, 1f, 1f, 1f, 1f);
-        mGridBuf.position(0);
-        GLES20.glVertexAttribPointer(mGPos, 2, GLES20.GL_FLOAT, false, 0, mGridBuf);
-        GLES20.glEnableVertexAttribArray(mGPos);
-        GLES20.glLineWidth(2f);
-        int hw = Math.max(1, W / 2);
-        for (int e = 0; e < 2; e++) {
-            GLES20.glViewport(e * hw, 0, hw, H);
-            GLES20.glUniform1f(mGYOff, 0.5f);                    // 上半: 原始
-            GLES20.glUniform1f(mGFlag, 0f);
-            GLES20.glDrawArrays(GLES20.GL_LINES, 0, mGridVertCount);
-            GLES20.glUniform1f(mGYOff, -0.5f);                   // 下半: 预扭曲
-            GLES20.glUniform1f(mGFlag, 1f);
-            GLES20.glDrawArrays(GLES20.GL_LINES, 0, mGridVertCount);
-        }
-    }
-
-    private boolean ensureGridRes() {
-        if (mProgGrid != 0) return mProgGrid > 0;
-        String vs = "attribute vec2 aP;\n"
-                + "uniform vec4 uWK;\n"
-                + "uniform vec2 uWC;\n"
-                + "uniform float uWS;\n"
-                + "uniform float uYOff;\n"     // +0.5 上半 / -0.5 下半
-                + "uniform float uFlag;\n"     // 0=原样 1=预扭曲
-                + "void main(){"
-                + " vec2 p = vec2(aP.x, aP.y*0.5 + uYOff);"
-                + " vec2 dvec = p - uWC;"
-                + " float r2 = dot(dvec,dvec);"
-                + " float s = (uWK.x + uWK.y*r2 + uWK.z*r2*r2 + uWK.w*r2*r2*r2) * uWS;"
-                + " gl_Position = vec4(uWC + dvec*mix(1.0, s, uFlag), 0.0, 1.0); }";
-        String fs = "precision mediump float;\n"
-                + "uniform vec4 uColor;\n"
-                + "void main(){ gl_FragColor = uColor; }";
-        int p = buildLinkedProgram(vs, fs);
-        if (p == 0) { mProgGrid = -1; return false; }
-        mGPos = GLES20.glGetAttribLocation(p, "aP");
-        mGWK = GLES20.glGetUniformLocation(p, "uWK");
-        mGWC = GLES20.glGetUniformLocation(p, "uWC");
-        mGWS = GLES20.glGetUniformLocation(p, "uWS");
-        mGColor = GLES20.glGetUniformLocation(p, "uColor");
-        mGYOff = GLES20.glGetUniformLocation(p, "uYOff");
-        mGFlag = GLES20.glGetUniformLocation(p, "uFlag");
-        /* 21×21 格线(0.1 步进): 竖 21 条 + 横 21 条, 每条 2 顶点 */
-        mGridBuf = ByteBuffer.allocateDirect(42 * 2 * 2 * 4)
-                .order(ByteOrder.nativeOrder()).asFloatBuffer();
-        for (int i = 0; i <= 20; i++) {
-            float t = i / 10f - 1f;
-            mGridBuf.put(t).put(-1f).put(t).put(1f);             // 竖线
-            mGridBuf.put(-1f).put(t).put(1f).put(t);             // 横线
-        }
-        mGridBuf.position(0);
-        mGridVertCount = 84;
-        if (mGPos < 0 || mGWK < 0 || mGWC < 0 || mGWS < 0 || mGColor < 0
-                || mGYOff < 0 || mGFlag < 0) {
-            GLES20.glDeleteProgram(p);
-            android.util.Log.w(TAG, "DEV-DISTORT 网格资源构建失败");
-            mProgGrid = -1;
-            return false;
-        }
-        mProgGrid = p;
-        return true;
-    }
 
     /** 两个新着色器共用的编译链接(fail→0, 不抛不崩; 原有 buildProgram/buildProgram3 不动)。 */
     private static int buildLinkedProgram(String vs, String fs) {

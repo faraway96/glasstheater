@@ -1246,20 +1246,7 @@ public class GlassService extends Service {
      *  MIME,查询侧加 MIME video/* 约束对它无效 → 只能按扩展名白名单二次过滤(路线B)。
      *  白名单不含 ts: 含 ts 则 index.ts 案例原样保留,用户投诉不解决;代价=真 MPEG-TS
      *  视频不入库(相机/下载源主流为 mp4/mkv,接受此残差,报告遗留节说明)。 */
-    private static final String[] VIDEO_EXTS = {
-            "mp4", "m4v", "mkv", "webm", "avi", "mov", "mpg", "mpeg", "3gp", "3gpp", "wmv", "flv"};
-
-    /** DEV-POLISH(任务1): 路径是否命中视频扩展名白名单(null/无扩展名=false) */
-    private static boolean isVideoPath(String p) {
-        if (p == null) return false;
-        int dot = p.lastIndexOf('.');
-        if (dot < 0 || dot == p.length() - 1) return false;
-        String ext = p.substring(dot + 1).toLowerCase(Locale.US);
-        for (int i = 0; i < VIDEO_EXTS.length; i++) {
-            if (VIDEO_EXTS[i].equals(ext)) return true;
-        }
-        return false;
-    }
+    /* 扩展名白名单已收进 MediaFilters(全仓单一判据源), 本类不再持有副本。 */
 
     /** DEV-DESK2D(F1): MediaStore 扫库(DeskMedia.scanAndOpen 同款查询去播放器;
      *  最新在前 ≤20 条,无媒体权限静默空库)。主线程低频(showIdle 时一次)。 */
@@ -1279,7 +1266,7 @@ public class GlassService extends Service {
             while (c != null && c.moveToNext() && ps.size() < 20) {
                 String p = c.getString(0);
                 if (p == null || p.length() == 0) continue;
-                if (!isVideoPath(p)) continue;   // DEV-POLISH(任务1): 扩展名白名单二次过滤
+                if (!MediaFilters.isVideoPath(p)) continue;   // 扩展名白名单(判据源: MediaFilters)
                 // REV-CLEAN P1-1: 逆向/分析产物路径硬过滤(Java 侧双保险, 与 SQL 同判据源)。
                 if (MediaFilters.isExcludedPath(p)) continue;
                 ps.add(p);

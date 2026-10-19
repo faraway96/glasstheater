@@ -3,7 +3,14 @@ package com.vrglass.glasstheater.distort;
 /**
  * CV10(WalleX / deviceType=1)眼镜光学畸变的<b>原厂算法复刻</b> —— 纯数学, 零 android 依赖, 纯 JVM 可测。
  *
- * <p>本类是「原厂渲染链路」移植分支(docs/BRANCH 见 {@code docs/12_原厂畸变移植分支.md})的算法内核:
+ * <p>⚠️ <b>【取证资产 · 非生产路径】(2026-10-19 标注)</b>
+ * <br>实际跑在面板上的是 {@link Cv10GridUv}(闭式解, 2178 顶点对拍残差 1.27e-06) +
+ * {@link DistortionPass}。本类在生产代码里**只有两个符号被引用**：
+ * {@link #GRID_COLS}(网格细分) 与 {@link #defaultGridConst()}(仅一行日志)。
+ * <b>不要用本类去改渲染</b> —— 它与 Cv10GridUv 是两套光学数学, 并存只为保留
+ * 反汇编复刻的证据链。真要调整畸变, 改 Cv10GridUv / DistortionPass。
+ *
+ * <p>本类是「原厂渲染链路」移植分支(docs/BRANCH 见 `docs/12_原厂畸变移植分支.md`)的算法内核:
  * 屏幕上每个像素先反算成「屏幕上应落到的位置」所需的<b>内容采样 UV</b>, 即镜片桶形预畸变。
  * 自研 app 旧路径(LensWarp)用的是<em>自拟</em>径向多项式 s(r)=k0+k1r²+k2r⁴+k3r⁶, 形式与原厂不同,
  * 且把镜片畸变错当成了「视口径向」; 原厂实际是<b>物理屏幕平面(米)上的网格</b>, 由

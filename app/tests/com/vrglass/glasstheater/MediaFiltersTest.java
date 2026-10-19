@@ -122,6 +122,33 @@ public class MediaFiltersTest {
         for (String s : keep) allMatch &= !MediaFilters.isExcludedPath(s);
         T.ok("S6 SQL↔Java 等价样本集逐例一致(4 排除 + 6 保留, 含 `_` 通配陷阱)", allMatch);
 
+
+        // ---- V 组: 视频扩展名白名单(2026-10-19 从 GlassService/MainActivity 两份副本收编) ----
+        T.ok("V1 mp4 命中", MediaFilters.isVideoPath("/sdcard/Movies/a.mp4"));
+        T.ok("V2 大小写不敏感", MediaFilters.isVideoPath("/sdcard/Movies/A.MP4"));
+        T.ok("V3 全部白名单扩展名命中", allVideoExtsAccepted());
+        T.ok("V4 ts **不在**白名单(index.ts 误收案例即靠此挡)",
+                !MediaFilters.isVideoPath("/sdcard/Download/index.ts"));
+        T.ok("V5 非视频扩展名拒绝", !MediaFilters.isVideoPath("/sdcard/a.jpg"));
+        T.ok("V6 null 安全", !MediaFilters.isVideoPath(null));
+        T.ok("V7 无扩展名拒绝", !MediaFilters.isVideoPath("/sdcard/Movies/noext"));
+        T.ok("V8 以点结尾拒绝", !MediaFilters.isVideoPath("/sdcard/Movies/weird."));
+        T.ok("V9 目录名带点但文件名无扩展名 → 拒绝",
+                !MediaFilters.isVideoPath("/sdcard/my.folder/name"));
+        /* V10 串行语义: 白名单挡不住 apk_work/rev/*.mp4(它们就是 .mp4),
+         * 必须靠 isExcludedPath 兜底 —— 钉住「两判据必须串联」这条契约。 */
+        String flood = "/storage/emulated/0/apk_work/rev/apk_extract/res/09.mp4";
+        T.ok("V10 白名单与目录过滤必须串联(apk_work/*.mp4 靠后者挡)",
+                MediaFilters.isVideoPath(flood) && MediaFilters.isExcludedPath(flood));
+
         System.exit(T.summary("MediaFiltersTest"));
+    }
+
+    /** V3 辅助: 遍历白名单自身, 确保每个条目都能被 isVideoPath 接受(表与判定不可漂移)。 */
+    private static boolean allVideoExtsAccepted() {
+        for (int i = 0; i < MediaFilters.VIDEO_EXTS.length; i++) {
+            if (!MediaFilters.isVideoPath("/x/a." + MediaFilters.VIDEO_EXTS[i])) return false;
+        }
+        return MediaFilters.VIDEO_EXTS.length > 0;
     }
 }

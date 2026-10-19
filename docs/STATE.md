@@ -34,10 +34,10 @@
 
 | 项 | 值 |
 |---|---|
-| 主仓 | `faraway96/glasstheater` · 本地 `/storage/emulated/0/Aicode/Vrglass` · HEAD `3bcb8a1` |
+| 主仓 | `faraway96/glasstheater` · 本地 `/storage/emulated/0/Aicode/Vrglass` · HEAD `b45bbf0`（2026-10-19 核准） |
 | CI 仓 | `faraway96/glasstheater-xr` · 本地 `/storage/emulated/0/Aicode/glasstheater-xr-ci` · HEAD `ca12293` |
 | 壳构建 | `bash app/build.sh`（aapt→ecj→d8→zipalign→apksigner），**禁 lambda**（ecj -source 1.8） |
-| 单测 | `bash tools/run_tests.sh`（纯 JVM）· **实测 18 类 / 523 断言 全绿**（2026-10-14 复跑核准） |
+| 单测 | `bash tools/run_tests.sh`（纯 JVM）· **实测 23 类 / 718 断言 全绿**（2026-10-19 复跑核准；`app/build.sh` 第 7 步会连带跑一遍） |
 | runtime 构建 | 只能走 **GitHub Actions**（本机内存 1.6GB 不够 6GB 需求） |
 | runtime 产物 | CI run#25（`ca12293`，**绿**）· 4 artifacts · 主力包 oop-debug 74MB |
 | 重签流程 | CI APK → `apksigner` 用**壳 keystore**重签（证书 SHA-256 `69331111…491656`）→ `cmd package install -r` |

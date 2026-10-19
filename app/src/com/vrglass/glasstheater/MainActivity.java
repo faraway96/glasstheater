@@ -651,24 +651,7 @@ public class MainActivity extends Activity {
         refreshPermBar();
     }
 
-    /** DEV-POLISH(任务1): 视频扩展名白名单(static final 只读,非可变红线内)。与 GlassService
-     *  侧同款(代码库现状即双处各自持同款查询,保持对称;选型理由见 GlassService.VIDEO_EXTS):
-     *  MediaStore video 表被 MediaScanner 误收(index.ts 以 video/mp2ts 入库),MIME video/*
-     *  约束对它无效 → 扩展名白名单二次过滤;不含 ts(index.ts 案例即 .ts 误判)。 */
-    private static final String[] VIDEO_EXTS = {
-            "mp4", "m4v", "mkv", "webm", "avi", "mov", "mpg", "mpeg", "3gp", "3gpp", "wmv", "flv"};
-
-    /** DEV-POLISH(任务1): 路径是否命中视频扩展名白名单(null/无扩展名=false) */
-    private static boolean isVideoPath(String p) {
-        if (p == null) return false;
-        int dot = p.lastIndexOf('.');
-        if (dot < 0 || dot == p.length() - 1) return false;
-        String ext = p.substring(dot + 1).toLowerCase(java.util.Locale.US);
-        for (int i = 0; i < VIDEO_EXTS.length; i++) {
-            if (VIDEO_EXTS[i].equals(ext)) return true;
-        }
-        return false;
-    }
+    /* 扩展名白名单已收进 MediaFilters(全仓单一判据源), 本类不再持有副本。 */
 
     private void loadVideos() {
         if (checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO)
@@ -687,7 +670,7 @@ public class MainActivity extends Activity {
                     MediaStore.Video.Media.DATE_ADDED + " DESC");
             while (c != null && c.moveToNext()) {
                 String p = c.getString(2);
-                if (!isVideoPath(p)) continue;   // DEV-POLISH(任务1): 扩展名白名单二次过滤
+                if (!MediaFilters.isVideoPath(p)) continue;   // 扩展名白名单(判据源: MediaFilters)
                 // REV-CLEAN P1-1: 逆向/分析产物路径硬过滤(Java 侧双保险, 与 SQL 同判据源)。
                 // 扩展名白名单挡不住 apk_work/rev/*.mp4(它们就是 .mp4) → 必须有这一道。
                 if (MediaFilters.isExcludedPath(p)) continue;

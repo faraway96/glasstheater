@@ -564,7 +564,7 @@ public class DeskScene {
 
     /**
      * 凝视点圆环: **全自绘**(DEV-ASSET-CLEAN 2026-10-13)。
-     * 原路径=读华为 ui/Gaze_1.png、失败才落本兜底;华为素材(DeskAssets.GAZE)清除后,
+     * 原路径=读华为 ui/Gaze_1.png、失败才落本兜底;华为素材清除后,
      * 直接把兜底提升为唯一路径(几何/线宽/颜色与原兜底逐位一致: 64² 白描边圆环, 半径 22, 线宽 6)。
      * 调用方 drawRayAndCursor 仍按 mGazeAspect 做等比贴图, 琥珀 hover tint 逻辑不变。
      */

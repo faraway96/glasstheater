@@ -4,6 +4,13 @@ package com.vrglass.glasstheater.distort;
 /**
  * Cv10Pipeline —— 华为 CV10 眼镜合成器（libvrsdk.so）渲染链路的逐条复刻。
  *
+ * <p>⚠️ <b>【取证资产 · 非生产路径】(2026-10-19 标注)</b>
+ * <br>生产代码只引用本类的 <b>一个常量</b>：{@link #MOV_MATRIX}（交给
+ * {@link DistortionPass} 做顶点透视除）。{@link #getUV} / {@link #fullPipeline} /
+ * {@link #applyMovMatrix} 等**无生产消费者**，仅由单测对拍。
+ * <b>不要用本类去改渲染</b> —— 实际算采样 UV 的是 Cv10GridUv。
+ * 保留理由：这是 libvrsdk 参数的实抓记录与回归标尺。
+ *
  * <p>本类只做数学，不依赖 Android，可直接在 JVM 上单测。
  *
  * <h3>参数来源（全部实抓，非推导）</h3>

@@ -2309,8 +2309,14 @@ public class GlassService extends Service {
                     @Override public void onGlassSurface(Surface s) { }
                 });
         /* 2026-10-19: setSbsMode(2) 已删 —— 显示朝向已固定 SBS-B。 */
-        p.set3dof(false);         // 待机页是 2D 平面，无姿态语义
+        p.set3dof(false);         // 不需要"每圈都画"（2D 内容不随头动变化）
         p.setSbs3d(false);
+        /* ★ 2026-10-19（用户定案）：2D 待机也要接入 IMU —— 有姿态时内容居中贴在
+         *   3D 空间巨幕上、四周露出星空背景；无姿态时渲染器自动退化为满屏铺满。
+         *   注意：set3dof(false) 只管节流，**不再清空姿态**（见 VrGlRenderer.set3dof 注释），
+         *   所以这里启动 IMU 后 mSharedImuSink 会把位姿投给 mIdle 的这一层 Presentation，
+         *   hasPose() 即为 true。未授权(GlassUsbGranter 引导失败) → 不启动 → 自动满屏降级。 */
+        startDeskImu();
         p.show();
         mIdle = p;
         mTestMode = mWantTest;

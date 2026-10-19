@@ -68,6 +68,7 @@ public class GlassPresentation extends Presentation {
     private void startGl(Surface out) {
         stopGl();
         mGl = new VrGlRenderer();
+        mGl.setContext(getContext());      // 环境球背景读 assets/env/starmap.png
         mGl.start(out, new VrGlRenderer.Host() {
             @Override public void onInputSurface(Surface s) {
                 mGlInput = s;

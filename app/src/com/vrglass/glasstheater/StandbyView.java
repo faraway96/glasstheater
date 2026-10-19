@@ -27,7 +27,15 @@ public class StandbyView extends View {
     public static final int S = 1600;
 
     /* ---- DES-04 §3.1 色值 token 表(Canvas 端以常量落位,注释标 token 名;RES 收敛共享常量类时再迁移) ---- */
-    static final int GT_BG = 0xFF000000;        // gt_bg_base
+    static final int GT_BG = 0xFF000000;        // gt_bg_base(屏幕直画路径 / 按钮底色)
+    /**
+     * 离屏渲染时的底色 —— **全透明**（2026-10-19）。
+     *
+     * <p>2D 待机位图现在会被贴到 3D 空间的巨幕上，四周要透出背后的环境球星空。
+     * 若沿用不透明 {@link #GT_BG}，黑底会整块遮住背景，居中留边就失去意义。
+     * {@code SRC} 模式先清成全透明，后续 drawContent 只画真实内容。
+     */
+    static final int GT_BG_CLEAR = 0x00000000;
     static final int GT_CARD = 0xFF1C1C1E;      // gt_bg_card
     static final int GT_CARD_ALT = 0xFF2C2C2E;  // gt_bg_card_alt
     static final int GT_DIV = 0xFF38383A;       // gt_divider
@@ -398,7 +406,12 @@ public class StandbyView extends View {
     /* ================= 绘制(SBS 双目同源) ================= */
 
     /** 内容占半屏比例:越小画面显得越远(原 0.96 太近看不全,用户可调) */
-    public static volatile float CONTENT_SCALE = 0.72f;
+    /* ★ 2026-10-19（用户定案）：默认 0.6 —— 2D 内容现在居中贴在 3D 空间巨幕上，
+     *   四周要露出星空背景，所以内容取 60% 让"看完整"且留出环境。
+     *   取值在离屏位图内生效（内容缩到 S·scale 居中、四周透明），
+     *   VrGlRenderer 的 quad 恒为巨幕满幅，**不重复缩放**。
+     *   可调：诊断页「视距」滑块 / GT_CONTENT_SCALE 广播 / ConfigStore 持久化。 */
+    public static volatile float CONTENT_SCALE = 0.6f;
 
     @Override
     protected void onDraw(Canvas canvas) {
@@ -487,7 +500,7 @@ public class StandbyView extends View {
      *  缩放后内容占视野比例变小 = 看起来更远(与 onDraw 路径语义一致)。 */
     private void drawOneEye(Canvas c) {
         c.save();
-        c.drawColor(GT_BG, PorterDuff.Mode.SRC);
+        c.drawColor(GT_BG_CLEAR, PorterDuff.Mode.SRC);   // 透明底 → 露出背景环境球
         float scale = CONTENT_SCALE;                       // 0.5(远)~1.0(近), 默认 0.72
         float content = S * scale;
         float off = (S - content) / 2f;

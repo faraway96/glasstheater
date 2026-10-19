@@ -364,13 +364,34 @@ public class VrGlRenderer {
     /** SBS 左右 3D:左眼取左半幅、右眼取右半幅(双眼视差→立体感) */
     public void setSbs3d(boolean on) { mSbs3d = on; mFrameDirty = true; kick(); }
 
-    /** 3DoF 开关:开=连续渲染+四元数旋转巨幕(世界锚定);关=原 2D SBS 管道 */
+    /**
+     * 3DoF 开关：开 = 连续渲染（头在动，每圈都画）；关 = 按脏帧节流。
+     *
+     * <p>★ 2026-10-19：**不再清零 mPoseMs**。原先 {@code if (!on) mPoseMs = 0} 把
+     * 「是否启用连续渲染」和「是否收到过姿态」两件事绑死了——待机页调
+     * {@code set3dof(false)}（它确实不需要连续渲染）就会把"收到过姿态"这条事实抹掉，
+     * 于是 2D 待机永远判定为"无 IMU"、永远看不到背景。
+     * 现拆开：m3dof 只管节流；mPoseMs 只由 {@link #setPose} 写、
+     * {@link #resetPose} 清，语义单一。
+     */
     public void set3dof(boolean on) {
         m3dof = on;
-        if (!on) mPoseMs = 0;
         mFrameDirty = true;
         kick();
     }
+
+    /** 显式清空姿态（回落到"无 IMU"状态：相机恒等、固定视角）。 */
+    public void resetPose() {
+        synchronized (mPoseLock) {
+            mQ[0] = 0; mQ[1] = 0; mQ[2] = 0; mQ[3] = 1;
+        }
+        mPoseMs = 0;
+        mFrameDirty = true;
+        kick();
+    }
+
+    /** 是否收到过 IMU 姿态（false = 无 IMU，2D 内容退化为满屏、不画背景）。 */
+    public boolean hasPose() { return mPoseMs != 0; }
 
     /** IMU 线程投喂位姿(x,y,z,w,回正后) */
     public void setPose(float x, float y, float z, float w) {
@@ -614,32 +635,55 @@ public class VrGlRenderer {
                     EGL14.eglSwapBuffers(disp, eglOut);
                     continue;
                 }
+                /* ★★ 2026-10-19 2D 待机接入 3D 空间（用户定案）：
+                 *   · **有 IMU**（能识别姿态）→ 2D 内容贴到 z=-3.0 巨幕、居中，
+                 *     四周露出环境球星空（= 方案 A，内容占比由 CONTENT_SCALE 控制）；
+                 *   · **无 IMU**（识别不到姿态）→ 退化为满屏铺满（= 方案 B），
+                 *     因为没有姿态就没有"空间"可言，居中留边只会白丢视野。
+                 *   判定用 mPoseMs：setPose 未被调用过 = 0 = 从未收到 IMU。
+                 *   两条路都共用下方同一段 cv10 畸变上屏。 */
+                final boolean hasPose = mPoseMs != 0;
                 /* 面板物理补偿角：与 m3dof 分支完全同一条规则（SBS-B 面板 ±90）。
                  * mPanelRoll=false(手机预览)时为 0 —— 预览没有那块物理反装的面板。 */
                 final int sbRotL = mPanelRoll ? (90 + rotX) : rotX;
                 final int sbRotR = mPanelRoll ? (-90 + rotX) : rotX;
-                /* 与 cv10 分支同形：每眼各画进自己的正方 FBO */
                 if (cv10) {
+                    final float[] V = snapshotView();
+                    final float[] proj = buildProj(mRW, mRH);
+                    /* ---- 左眼 ---- */
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboL);
                     GLES20.glViewport(0, 0, mRW, mRH);
                     GLES20.glClearColor(0f, 0f, 0f, 1f);
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-                    drawStandbyIntoEye(mStandbyTexL, sbRotL);
+                    if (hasPose) drawEnvSphere(0, 0, mRW, mRH, proj, V);
+                    drawStandbyQuad(mStandbyTexL, sbRotL, mRW, mRH, proj, V, hasPose);
 
+                    /* ---- 右眼 ---- */
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboR);
                     GLES20.glViewport(0, 0, mRW, mRH);
                     GLES20.glClearColor(0f, 0f, 0f, 1f);
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-                    drawStandbyIntoEye(mStandbyTexR, sbRotR);
+                    if (hasPose) drawEnvSphere(0, 0, mRW, mRH, proj, V);
+                    drawStandbyQuad(mStandbyTexR, sbRotR, mRW, mRH, proj, V, hasPose);
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
 
                 } else {
-                    /* 畸变关：直接左右半屏各铺一张(与"原始画面"语义一致) */
+                    /* 畸变关：直接左右半屏各铺一张(无离屏眼缓冲)。
+                     *   此路径同样尊重 hasPose: 有姿态时背景+居中, 无姿态时满屏。 */
+                    final float[] V = snapshotView();
+                    final float[] proj = buildProj(mRW / 2, mRH);
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-                    GLES20.glViewport(0, 0, W / 2, H);
-                    drawStandbyIntoEye(mStandbyTexL, sbRotL);
-                    GLES20.glViewport(W / 2, 0, W / 2, H);
-                    drawStandbyIntoEye(mStandbyTexR, sbRotR);
+                    GLES20.glViewport(0, 0, mRW / 2, mRH);
+                    GLES20.glClearColor(0f, 0f, 0f, 1f);
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    if (hasPose) drawEnvSphere(0, 0, mRW / 2, mRH, proj, V);
+                    drawStandbyQuad(mStandbyTexL, sbRotL, mRW / 2, mRH, proj, V, hasPose);
+
+                    GLES20.glViewport(mRW / 2, 0, mRW / 2, mRH);
+                    GLES20.glClearColor(0f, 0f, 0f, 1f);
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    if (hasPose) drawEnvSphere(mRW / 2, 0, mRW / 2, mRH, proj, V);
+                    drawStandbyQuad(mStandbyTexR, sbRotR, mRW / 2, mRH, proj, V, hasPose);
                 }
             /* ★ 2026-10-18 阶段一收敛：原 LensWarp.grid() 的 distgrid 独占分支已删。
              *   等效能力保留在 CV10_GRID（模式 1=原始格 / 2=经畸变格），见下方叠加段。 */
@@ -1169,61 +1213,133 @@ public class VrGlRenderer {
      *               所以 ±90 必须在这里**恰好施加一次**。以前这一步由 StandbyView.onDraw
      *               的 drawHalf 做——那条窗口直画路径已经删除，补偿也就跟着搬到这里。
      */
-    private void drawStandbyIntoEye(int tex, int rotDeg) {
-        if (mProgStandby == 0) {
-            mProgStandby = buildStandbyProgram();
-            if (mProgStandby == 0) return;
-            mSbPos = GLES20.glGetAttribLocation(mProgStandby, "aPos");
-            mSbTex = GLES20.glGetUniformLocation(mProgStandby, "uTex");
-            mSbXform = GLES20.glGetUniformLocation(mProgStandby, "uXform");
-            mSbVerts.position(0);
-            mSbVerts.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1});
-            mSbVerts.position(0);
+    /**
+     * 把一个 2D 纹理画成 **3D 空间里的一块正交矩形**（贴在 z=-3.0 巨幕平面上）。
+     *
+     * <h3>为什么要走到 3D 空间（2026-10-19）</h3>
+     * 原实现是纯 NDC 全屏 quad（{@code {-1,-1,1,-1,-1,1,1,1}} + 旋转矩阵），
+     * 它是整条链路上**唯一不经过相机**的绘制——没有透视、没有姿态、没有"空间"。
+     * 现在与 3D 桌面/视频共用 {@link #buildEyeView} 与同一套 proj，于是：
+     * <pre>
+     *   有 IMU → 内容居中在巨幕上，四周露出环境球（转头正常看）
+     *   无 IMU → 相机恒等，内容铺满（等同于旧观感，不丢视野）
+     * </pre>
+     *
+     * <h3>透明度</h3>
+     * 待机位图四周是透明区（StandbyView 的 GT_BG 已置 transparent），
+     * 开启 GL_BLEND 后能透出背后的环境球。**预乘 alpha**：片元直接输出
+     * {@code texel.rgb * texel.a}——与 Bitmap 的非预乘数据、SRC_ALPHA 混合配套。
+     *
+     * @param rotDeg 面板物理补偿角（眼镜 ±90 / 手机预览 0）
+     */
+    private void drawStandbyQuad(int tex, int rotDeg, int vw, int vh,
+                                 float[] proj, float[] V, boolean hasPose) {
+        if (tex == 0) return;
+        if (mProgSb3d == 0) {
+            mProgSb3d = buildStandby3dProgram();
+            if (mProgSb3d == 0) return;
+            mSb3Pos = GLES20.glGetAttribLocation(mProgSb3d, "aPos");
+            mSb3UV  = GLES20.glGetAttribLocation(mProgSb3d, "aUV");
+            mSb3Tex = GLES20.glGetUniformLocation(mProgSb3d, "uTex");
+            mSb3MVP = GLES20.glGetUniformLocation(mProgSb3d, "uMVP");
         }
-        GLES20.glUseProgram(mProgStandby);
-        GLES20.glDisable(GLES20.GL_BLEND);
+        /* 巨幕半宽：与 drawEye3d 同一公式（d·tan(47.5°/2)/OVERSCAN）。
+         *
+         * ★ 两种模式（用户定案 2026-10-19）：
+         *   有 IMU → quad 恒为巨幕满幅。位图内容已缩到 60% 居中、四周透明，
+         *            于是自然露出背后的星空背景（= 方案 A）。
+         *   无 IMU → 位图仍是 60% 居中 + 透明四周，但没有背景可露，会看到黑框。
+         *            故把 quad 放大 1/CONTENT_SCALE，让**内容**正好铺满视锥（= 方案 B）。
+         *            这是"撤销离屏缩放"，不是二次缩放——内容仍是位图里那块 60%，
+         *            只是把它顶到满屏，视觉上等同旧版满幅观感。 */
+        final float d = 3.0f;
+        float halfW = d * (float) Math.tan(Math.toRadians(distBaseFovY()) / 2.0) / OVERSCAN;
+        if (!hasPose) {
+            float cs = StandbyView.CONTENT_SCALE;
+            if (cs > 0.05f) halfW /= cs;     // 放大到内容刚好铺满
+        }
+        final float halfH = halfW;           // 正方：待机位图是 S×S
+        /* 面板旋转：在位图平面内绕 Z 轴转（rotDeg = ±90 时内容随之转正） */
+        mSbM.position(0);
+        mSbM.put(new float[]{
+                -halfW, -halfH, -d,
+                 halfW, -halfH, -d,
+                -halfW,  halfH, -d,
+                 halfW,  halfH, -d}).position(0);
+        float[] model = mSbModel;
+        Matrix.setIdentityM(model, 0);
+        if (rotDeg % 360 != 0) Matrix.rotateM(model, 0, rotDeg, 0f, 0f, 1f);
+        float[] mvp = mSbMVPBuf;
+        Matrix.multiplyMM(mvp, 0, proj, 0, V, 0);
+        Matrix.multiplyMM(mvp, 0, mvp, 0, model, 0);
+
+        GLES20.glUseProgram(mProgSb3d);
+        GLES20.glEnable(GLES20.GL_BLEND);
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA);
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
-        /* 顶点绕原点旋转即可（矩阵在顶点着色器里乘）：
-         *   rotDeg=0  → 恒等
-         *   rotDeg=±90→ 旋转（面板物理反装的补偿）
-         * 先按 rotDeg 建 4×4 旋转矩阵，再交给 uXform。 */
-        Matrix.setIdentityM(mSbM, 0);
-        if (rotDeg % 360 != 0) Matrix.rotateM(mSbM, 0, rotDeg, 0f, 0f, 1f);
-        if (mSbXform >= 0) GLES20.glUniformMatrix4fv(mSbXform, 1, false, mSbM, 0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
-        GLES20.glUniform1i(mSbTex, 0);
-        mSbVerts.position(0);
-        GLES20.glVertexAttribPointer(mSbPos, 2, GLES20.GL_FLOAT, false, 0, mSbVerts);
-        GLES20.glEnableVertexAttribArray(mSbPos);
+        GLES20.glUniform1i(mSb3Tex, 0);
+        GLES20.glUniformMatrix4fv(mSb3MVP, 1, false, mvp, 0);
+        GLES20.glVertexAttribPointer(mSb3Pos, 3, GLES20.GL_FLOAT, false, 0, mSbM);
+        GLES20.glEnableVertexAttribArray(mSb3Pos);
+        mSbUV.position(0);
+        GLES20.glVertexAttribPointer(mSb3UV, 2, GLES20.GL_FLOAT, false, 0, mSbUV);
+        GLES20.glEnableVertexAttribArray(mSb3UV);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glDisable(GLES20.GL_BLEND);
     }
-    private int mProgStandby, mSbPos, mSbTex, mSbXform;
-    private final float[] mSbM = new float[16];
-    /** 全屏 quad（NDC）+ 对应 UV。GL 线程首用时填充。 */
-    private final FloatBuffer mSbVerts = ByteBuffer.allocateDirect(16 * 4)
+    private int mProgSb3d, mSb3Pos, mSb3UV, mSb3Tex, mSb3MVP;
+    private final FloatBuffer mSbM = ByteBuffer.allocateDirect(12 * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
+    private final FloatBuffer mSbUV = ByteBuffer.allocateDirect(8 * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer();
+    private final float[] mSbModel = new float[16];
+    private final float[] mSbMVPBuf = new float[16];
 
     /**
-     * 待机页 quad 着色器（2D 纹理 → 眼缓冲 + 可选面板旋转）。
+     * 2D 内容 quad 着色器（3D 空间正交矩形 + 预乘 alpha）。
      *
      * <p>★ V 轴必须翻转：{@code GLUtils.texSubImage2D} 把 Bitmap 的**第 0 行（图像顶部）**
-     * 传到纹理 {@code v=0}，而 GL 约定 {@code v=0} 是**底部**。不翻转就得到上下颠倒的画面
-     * （实测：时钟 "5:17:45" 倒着显示）。所以 vTC.y = 0.5 − aPos.y/2。
-     * 这一步与面板旋转（uXform）无关，旋转只作用于 gl_Position。
+     * 传到纹理 {@code v=0}，而 GL 约定 {@code v=0} 是**底部**。不翻转就得到上下颠倒的画面。
      */
-    private static int buildStandbyProgram() {
-        String vs = "attribute vec2 aPos;\n"
-                + "uniform mat4 uXform;\n"
+    private static int buildStandby3dProgram() {
+        String vs = "attribute vec3 aPos;\n"
+                + "attribute vec2 aUV;\n"
+                + "uniform mat4 uMVP;\n"
                 + "varying vec2 vTC;\n"
-                + "void main(){ gl_Position = uXform * vec4(aPos, 0.0, 1.0);"
-                + " vTC = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5); }";
+                + "void main(){ gl_Position = uMVP * vec4(aPos, 1.0);\n"
+                + "  vTC = vec2(aUV.x, 1.0 - aUV.y); }";
         String fs = "precision mediump float;\n"
                 + "uniform sampler2D uTex;\n"
                 + "varying vec2 vTC;\n"
-                + "void main(){ gl_FragColor = texture2D(uTex, vTC); }";
+                + "void main(){ vec4 c = texture2D(uTex, vTC);\n"
+                + "  gl_FragColor = vec4(c.rgb * c.a, c.a); }";
         return buildLinkedProgram(vs, fs);
     }
+
+    /** 环境球（背景）：每眼绘制一次。纹理未就绪时静默跳过。 */
+    /**
+     * 环境球（背景）：每眼绘制一次。
+     *
+     * <p>⚠️ 必须显式传 **viewport 原点**：EnvSphere.draw 内部会自己 glViewport，
+     * 非 cv10 路径右眼的视口原点是 {@code vw/2,0} 而不是 {@code 0,0} ——
+     * 此前这里写死 0,0，右眼背景会被画到左半屏去。
+     *
+     * <p>纹理未就绪（资产缺失/解码失败）时静默不画，画面只剩内容，不会崩。
+     */
+    private void drawEnvSphere(int vx, int vy, int vw, int vh, float[] proj, float[] V) {
+        if (mEnv == null) {
+            mEnv = new com.vrglass.glasstheater.desk.EnvSphere();
+            if (mEnvCtx != null) mEnv.load(mEnvCtx.getAssets());
+        }
+        mEnv.draw(vx, vy, vw, vh, proj, V);
+    }
+    private com.vrglass.glasstheater.desk.EnvSphere mEnv;
+    private android.content.Context mEnvCtx;
+
+    /** 注入 Context（用于读 env/starmap.png；须在 start() 前调）。 */
+    public void setContext(android.content.Context c) { mEnvCtx = c; }
 
     /** 建一张眼纹理（CLAMP + 线性过滤 + RGBA8888）。 */
     private void setupEyeTexture(int tex, int w, int h) {

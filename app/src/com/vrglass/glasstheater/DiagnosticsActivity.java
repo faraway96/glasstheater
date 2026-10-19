@@ -206,20 +206,21 @@ public class DiagnosticsActivity extends Activity {
     }
 
 
-    /* ---- DES-VR01(P3 迭代五/五追加): 眼镜画面调优滑块——FOV 55-78 拖动即时生效(静态旋钮逐帧读),
-     *  巨幕距离 2.0-6.0(0.5 步进)松手下发(applywallz→在屏 Presentation+命中代理);
-     *  2D 内容大小 0.50-1.00(0.02 步进)拖动即时生效+松手落盘(ConfigStore 留痕);
-     *  恢复默认=FOV 78 + 距离 4.5 + 内容 0.72。FOV/距离/内容三钮相互解耦。 ---- */
+    /* ---- DES-VR01: 眼镜画面调优滑块（视距统一旋钮）。
+     *   2026-10-19: FOV 滑块已删（fovY 是常量 47.5°，从未被读）；
+     *   现只有一个滑块同时映射 SCENE_Z(米) 与 CONTENT_SCALE(2D 内容占比)。
+     *   恢复默认 = 距离 3.0m + 内容 0.60。 ---- */
     private void bindTuneCard() {
         /* ★ 场景距离(视距)统一旋钮：一个滑块同时映射 3D 场景距离(SCENE_Z 米)与
          *   2D 待机内容占比(CONTENT_SCALE 比例)。两套数学不能硬合并(透视 vs 正交满幅)，
          *   但感知上合并成一个「视距」：值越大 = 内容越近越大。
          *   映射(滑块 p 0..25, t=p/25)：
          *     SCENE_Z        = 6.0 - 4.0*t   (t=0 远 6.0m, t=1 近 2.0m)
-         *     CONTENT_SCALE  = 0.5 + 0.5*t   (t=0 远 0.50, t=1 近 1.00)
-         *   默认档以 SCENE_Z=3.0(硬基线深度序列)为唯一锚 → t=0.75 → CONTENT_SCALE=0.875。
-         *   注: 2D 待机离屏路径原漏乘 CONTENT_SCALE(满幅显示), 本次已修复; 修复后
-         *   2D 默认观感本身就会变, 0.875 是「视距 3.0m」下的等效占比, 真机可再微调。 */
+         *     CONTENT_SCALE  = 0.2 + 0.5333*t  (t=0 远 0.20, t=1 近 1.00)
+         *   默认档以 SCENE_Z=3.0 为唯一锚 → t=0.75 → CONTENT_SCALE=0.6。
+         *   ★ 2026-10-19（用户定案）：2D 内容现在居中贴在 3D 巨幕上、四周露出星空背景，
+         *     默认 **0.6**（能看完整 + 留出环境）。下限由 0.5 降到 0.2——内容贴到巨幕后
+         *     四周是背景而不是黑边，不再需要"最小 0.5"来防止黑边过大。 */
         final android.widget.SeekBar cs = (android.widget.SeekBar) findViewById(R.id.tune_cs);
         final android.widget.TextView csSt = (android.widget.TextView) findViewById(R.id.tune_cs_state);
         cs.setProgress((int) Math.round(sceneZToT(VrGlRenderer.sceneZ()) * 25f));
@@ -228,7 +229,7 @@ public class DiagnosticsActivity extends Activity {
             @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean fromUser) {
                 float t = p / 25f;
                 VrGlRenderer.setSceneZ(6.0f - 4.0f * t);              // 静态旋钮, 渲染 loop 每帧读
-                StandbyView.CONTENT_SCALE = 0.5f + 0.5f * t;          // 2D 帧重绘读(离屏已补 scale)
+                StandbyView.CONTENT_SCALE = 0.2f + (0.8f * 2f / 3f) * t;   // t=0.75 → 0.6
                 csSt.setText(csLabel());
             }
             @Override public void onStartTrackingTouch(android.widget.SeekBar sb) { }
@@ -240,9 +241,9 @@ public class DiagnosticsActivity extends Activity {
         findViewById(R.id.tune_reset).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 VrGlRenderer.setSceneZ(3.0f);
-                StandbyView.CONTENT_SCALE = 0.875f;   // t=0.75 跟随默认视距
+                StandbyView.CONTENT_SCALE = 0.6f;     // 2026-10-19 默认（居中+留背景）
                 ConfigStore.journalSceneZ(3.0f);
-                ConfigStore.journalContentScale(0.875f);
+                ConfigStore.journalContentScale(0.6f);
                 cs.setProgress((int) Math.round(sceneZToT(3.0f) * 25f));
                 csSt.setText(csLabel());
                 toast("已恢复默认: 场景距离 3.0m");

@@ -125,6 +125,7 @@ public class StandbyPreviewActivity extends Activity {
     private void startGl(Surface out) {
         stopGl();
         mGl = new VrGlRenderer();
+        mGl.setContext(this);              // 环境球背景
         mGl.start(out, new VrGlRenderer.Host() {
             @Override public void onInputSurface(Surface s) { }
         });

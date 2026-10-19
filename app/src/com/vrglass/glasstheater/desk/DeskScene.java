@@ -66,10 +66,11 @@ public class DeskScene {
         void onWallSwipe(int dir);           // +1 下一张 / -1 上一张
     }
 
-    private final EnvSphere mEnv = new EnvSphere();
+    /* ★ 2026-10-19: 环境球(EnvSphere)已上提到 VrGlRenderer —— 背景是"环境",
+     *   不属于任何一个内容源(3D 桌面 / 2D 待机 / 视频都要用), 放这里会造成
+     *   "只有 3D 桌面有背景"的职责错位。渲染器在 drawSceneEye 之前统一画背景。 */
     private final List<Panel> mPanels = new ArrayList<Panel>();
     private final Context mCtx;
-    private final AssetManager mAm;
     private final Host mHost;
     private volatile boolean mLoaded;
 
@@ -143,7 +144,6 @@ public class DeskScene {
 
     public DeskScene(Context ctx, Host host) {
         mCtx = ctx;
-        mAm = ctx != null ? ctx.getAssets() : null;
         mHost = host;
     }
 
@@ -378,15 +378,12 @@ public class DeskScene {
 
     /* ================= 场景构建(GL 线程) ================= */
 
-    /** GL 线程首帧装载(幂等):环境图 + 面板 + 光标/射线贴图 */
+    /** GL 线程首帧装载(幂等): 面板 + 光标/射线贴图(环境球已上提到 VrGlRenderer) */
     private void ensureLoaded() {
         if (mLoaded) return;
         mLoaded = true;
         buildPanels();
-        if (mAm != null) {
-            mEnv.load(mAm);
-            loadGaze();
-        }
+        loadGaze();
         mLineTex = buildLineTex();
         rebuildGroupTex();
         /* DEV-ASSET-CLEAN(2026-10-13): 原 P4 开机动画创建段在此(mBoot = new BootAnimPlayer,
@@ -632,7 +629,7 @@ public class DeskScene {
         }
         GLES20.glDisable(GLES20.GL_DEPTH_TEST);
         GLES20.glDisable(GLES20.GL_CULL_FACE);
-        mEnv.draw(vpX, vpY, vpW, vpH, proj, view);            // 1) 环境球
+        /* 1) 环境球 —— 已上提到 VrGlRenderer(统一背景), 此处不再画。 */
         updateRayAndHover();                                   // 2) 射线求交 + hover
         GLES20.glEnable(GLES20.GL_BLEND);                      // 3) 面板
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);

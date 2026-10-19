@@ -159,6 +159,7 @@ public class DeskPreviewActivity extends Activity {
     private void startGl(Surface s) {
         stopGl();
         mGl = new VrGlRenderer();
+        mGl.setContext(this);              // 环境球背景
         mGl.start(s, new VrGlRenderer.Host() {
             @Override public void onInputSurface(Surface in) {
                 if (mMedia != null) mMedia.attach(in);

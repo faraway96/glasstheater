@@ -50,4 +50,18 @@ public final class ModePrefs {
             p(c).edit().putBoolean("screenoff", off).commit();
         } catch (Throwable ignored) { }
     }
+
+    /* ---- 姿态跟随开关持久化 ----
+     * 为什么必须持久化而不是只存内存位: Presentation 会因插拔/模式切换/reconcile
+     * 反复重建，内存位一旦丢失，用户关掉的跟随会在重建后悄悄变回"开"，
+     * 表现为"关掉之后过一会儿自己又开始转头了"。默认 **开**（产品主形态）。 */
+
+    /** 姿态跟随是否开启（默认 true=转头画面随头动） */
+    public static boolean poseFollow(Context c) {
+        try { return p(c).getBoolean("posefollow", true); } catch (Throwable t) { return true; }
+    }
+
+    public static void setPoseFollow(Context c, boolean on) {
+        try { p(c).edit().putBoolean("posefollow", on).commit(); } catch (Throwable ignored) { }
+    }
 }

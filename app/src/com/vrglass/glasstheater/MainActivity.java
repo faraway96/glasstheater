@@ -62,6 +62,7 @@ public class MainActivity extends Activity {
     private LinearLayout mUsbRow;
     private View mTechStatus;      // 技术明细折叠容器(status TextView)
     private Button mScreenToggle;  // FIX-01③: 关闭/重新点亮眼镜画面(软关闭)
+    private Button mPoseFollow;    // 姿态跟随开关(转头画面随头动 / 冻结视角)
     // DEV-UIR: 全局环境条(DES-03 第二部分)
     private View mDotGlass, mDotPad;
     private TextView mAmbientGlass, mAmbientPad;
@@ -236,6 +237,22 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { toggleScreen(); }
         });
 
+        /* 姿态跟随开关：开=转头画面随头动(连续渲染)；关=视角冻结在当前姿态(省电)。
+         * 关掉**不是回正** —— 相机停在原地，继续转头画面纹丝不动，这才是"不能转头"。
+         * 状态持久化在 ModePrefs，Presentation 因插拔/模式切换重建后仍生效。 */
+        mPoseFollow = (Button) findViewById(R.id.btn_pose_follow);
+        mPoseFollow.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean on = !ModePrefs.poseFollow(MainActivity.this);
+                GlassService.setPoseFollow(MainActivity.this, on);
+                refreshPoseFollow();
+                Toast.makeText(MainActivity.this,
+                        on ? "姿态跟随: 开（转头时画面随头动）"
+                           : "姿态跟随: 关（视角冻结，继续转头画面不动）",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+
         // 折叠区: 技术明细(DES-03 §4.4:页内折叠区保留设备 tab;箭头字符删除,展开/收起即状态反馈)
         findViewById(R.id.tech_toggle).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -384,6 +401,13 @@ public class MainActivity extends Activity {
                 ? "重新点亮眼镜画面" : "关闭眼镜画面");
     }
 
+    /** 姿态跟随按钮二态文案（与 ModePrefs 单一数据源，不另存内存态） */
+    private void refreshPoseFollow() {
+        if (mPoseFollow == null) return;
+        mPoseFollow.setText(ModePrefs.poseFollow(this)
+                ? "姿态跟随 · 开" : "姿态跟随 · 关");
+    }
+
     private void refreshGuideCard() {
         // DEV-UIR(§5.1): 去符号前缀;(§4.3 P1)选中态 = 琥珀 16% 底 + 描边,未选中 = Secondary
         int saved = ModePrefs.mode(this);
@@ -399,6 +423,7 @@ public class MainActivity extends Activity {
         boolean needUsb = GlassService.hasImuDevice(this) && !GlassService.isUsbGranted(this);
         mUsbRow.setVisibility(saved == 1 && needUsb ? View.VISIBLE : View.GONE);
         refreshScreenToggle();   // FIX-01③: 按钮二态随同一只读数据源刷新
+        refreshPoseFollow();     // 姿态跟随二态同源刷新
     }
 
     /** 眼镜 USB 授权(静默优先,失败落系统弹窗;与 PermActivity 同链路) */

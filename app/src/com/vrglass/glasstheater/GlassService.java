@@ -754,6 +754,16 @@ public class GlassService extends Service {
         sendCmd(c, on ? "screenon" : "screenoff");
     }
 
+    /** 姿态跟随开关(cmd 总线;on=true 相机跟随头部/false 冻结当前视角)。
+     *  与设备页其他开关同一通道(cmd Intent),不新增 static 可变字段 —— 状态由
+     *  Presentation 实例持有。走 reconcile 后仍生效：新 Presentation 创建时从
+     *  VrGlRenderer 默认值(开)起，故由 ModePrefs 持久化后在创建后统一套用。 */
+    public static void setPoseFollow(Context c, boolean on) {
+        ModePrefs.setPoseFollow(c, on);
+        start(c);
+        sendCmd(c, on ? "posefollowon" : "posefollowoff");
+    }
+
     /* ★ 2026-10-19 收敛：deskDiag / vdTest / vdStop / vdAppCheck 四个静态入口全删。
      *   它们的唯一消费者是诊断页那四行和 VdDiagReceiver 的三颗广播（VD_TEST /
      *   VD_APPCHECK / VD_STOP），二者同批删除，不保留别名。
@@ -1727,6 +1737,13 @@ public class GlassService extends Service {
             else if ("screenoff".equals(cmd)) {   // FIX-01③: 设备页「关闭眼镜画面」(软关闭)
                 softCloseScreen();   // DEV-DESK2D: 同一实现被桌面 R_OFF 复用(勿两处漂移)
             }
+            else if ("posefollowon".equals(cmd)
+                    || "posefollowoff".equals(cmd)) {   // 姿态跟随开关
+                boolean on = "posefollowon".equals(cmd);
+                applyPoseFollow(on);
+                toast(on ? "姿态跟随: 开(转头画面随头动)"
+                         : "姿态跟随: 关(视角冻结, 省电)");
+            }
             else if ("screenon".equals(cmd)) {    // FIX-01③: 「重新点亮眼镜画面」(按 ModePrefs 恢复)
                 ModePrefs.setScreenOff(this, false);
                 sDeskMode = ModePrefs.remembered(this) && ModePrefs.mode(this) == 1;
@@ -2309,8 +2326,9 @@ public class GlassService extends Service {
                     @Override public void onGlassSurface(Surface s) { }
                 });
         /* 2026-10-19: setSbsMode(2) 已删 —— 显示朝向已固定 SBS-B。 */
-        p.set3dof(false);         // 不需要"每圈都画"（2D 内容不随头动变化）
+        p.set3dof(false);         // 节奏默认节流；开「姿态跟随」时由 setPoseFollow 联动置 true
         p.setSbs3d(false);
+        p.setPoseFollow(ModePrefs.poseFollow(this));   // 重建 Presentation 后开关仍生效
         /* ★ 2026-10-19（用户定案）：2D 待机也要接入 IMU —— 有姿态时内容居中贴在
          *   3D 空间巨幕上、四周露出星空背景；无姿态时渲染器自动退化为满屏铺满。
          *   注意：set3dof(false) 只管节流，**不再清空姿态**（见 VrGlRenderer.set3dof 注释），
@@ -2328,6 +2346,15 @@ public class GlassService extends Service {
         /* 首帧握手完成后由 GL 自己每帧上传；这里先推一版让画面立刻有内容 */
         pushStandbyToGl();
         android.util.Log.i("GlassService", "showGlStandby: 2D 待机经 GL 管线上屏(Cv10 共用)");
+    }
+
+    /** 把姿态跟随状态套到当前在屏的 Presentation（2D 待机 / 3D 桌面都可能是 mIdle）。
+     *  reconcile 重建 Presentation 后也要调一次，否则开关会在重建后悄悄失效。 */
+    private void applyPoseFollow(boolean on) {
+        if (mIdle instanceof GlassPresentation) {
+            ((GlassPresentation) mIdle).setPoseFollow(on);
+        }
+        if (mDeskPres != null) mDeskPres.setPoseFollow(on);
     }
 
     /** FIX-01②: 首帧观察器——桌面 Presentation 创建后 200ms 轮询 isFirstFrameDone,
@@ -2456,6 +2483,7 @@ public class GlassService extends Service {
                 });
         p.setScene(scene);
         p.set3dof(true);
+        p.setPoseFollow(ModePrefs.poseFollow(this));   // 重建 Presentation 后开关仍生效
         p.show();
         if (mIdle != null) {
             // FIX-01② handoff: 2D 待机仍在屏 → 桌面 Presentation 先叠上,首帧就绪再撤待机

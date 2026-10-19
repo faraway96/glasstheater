@@ -392,6 +392,19 @@
                     android:minHeight="48dp"
                     android:text="关闭眼镜画面"/>
 
+                <!-- 姿态跟随开关（2D 巨幕/3D 桌面通用）：
+                     开 = 相机跟随头部 + 连续渲染（转头画面实时更新）
+                     关 = 视角冻结在当前姿态 + 按脏帧节流（省电，画面不随头动）
+                     关掉不是"回正"，是停在原地 —— 继续转头画面纹丝不动。 -->
+                <Button
+                    android:id="@+id/btn_pose_follow"
+                    style="@style/GT.Button.Secondary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_card_gap"
+                    android:minHeight="48dp"
+                    android:text="姿态跟随 · 开"/>
+
                 <!-- 手柄区(自原手柄 tab 并入;本 tab 唯一 amber 主操作) -->
                 <LinearLayout
                     android:layout_width="match_parent"

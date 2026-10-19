@@ -371,12 +371,40 @@ public class VrGlRenderer {
      * 于是 2D 待机永远判定为"无 IMU"、永远看不到背景。
      * 现拆开：m3dof 只管节流；mPoseMs 只由 {@link #setPose} 写、
      * {@link #resetPose} 清，语义单一。
+     *
+     * <p>⚠️ 注意它不是"能不能转头"的开关 —— 那个是 {@link #setPoseFollow}。
+     * 本方法只决定重绘节奏；姿态照常更新，只是画面按脏帧刷新（转头会卡顿）。
      */
     public void set3dof(boolean on) {
         m3dof = on;
         mFrameDirty = true;
         kick();
     }
+
+    /**
+     * 头部跟随开关（用户手动控制「能不能转头」）。
+     *
+     * <p>★ 2026-10-19（用户定案）：这不是自动行为，是**手动开关**。
+     * <pre>
+     *   开 → 相机跟随头部姿态，且连续渲染（否则转头会卡成 1Hz）
+     *   关 → 相机固定在当前姿态，按脏帧节流（省电；画面不再随头动）
+     * </pre>
+     *
+     * <p>为什么关的时候是「冻结在当前姿态」而不是「回到恒等」：
+     * 回恒等等于把画面猛地甩回正前方，是很粗暴的跳变；冻结在原地则只是"停住"，
+     * 用户继续转头时画面纹丝不动 —— 这才是"不能转头"该有的手感。
+     *
+     * <p>与 {@link #set3dof} 的分工：本方法管**语义**（跟不跟），set3dof 管**节奏**（画多快）。
+     * 跟随必须配连续渲染，所以这里联动把 m3dof 一起置位，调用方不必记得配。
+     */
+    public void setPoseFollow(boolean on) {
+        mPoseFollow = on;
+        m3dof = on;              // 跟随⇒必须连续渲染，避免转头卡顿
+        mFrameDirty = true;
+        kick();
+    }
+    public boolean poseFollow() { return mPoseFollow; }
+    private volatile boolean mPoseFollow = true;
 
     /** 显式清空姿态（回落到"无 IMU"状态：相机恒等、固定视角）。 */
     public void resetPose() {
@@ -391,12 +419,22 @@ public class VrGlRenderer {
     /** 是否收到过 IMU 姿态（false = 无 IMU，2D 内容退化为满屏、不画背景）。 */
     public boolean hasPose() { return mPoseMs != 0; }
 
-    /** IMU 线程投喂位姿(x,y,z,w,回正后) */
+    /** IMU 线程投喂位姿(x,y,z,w,回正后)。
+     *
+     *  <p>★ 跟随关闭时**直接丢弃**新姿态：相机停在冻结的那一刻不动。
+     *  这里不能"只更新 mQ 不重绘"—— 那样画面虽然不动，但下次任何脏帧
+     *  （时钟每秒变）都会把相机瞬间跳到最新姿态，表现为"每秒抖一下"。
+     *  丢弃才是真正的固定视角。
+     *
+     *  <p>mPoseMs 仍然照常写：它表示"这个渲染器曾经收到过有效姿态"，
+     *  是 2D 内容选方案 A（居中+星空）的依据，与"是否跟随"无关。
+     *  否则手动关掉跟随会让 2D 内容意外退化成满屏无背景。 */
     public void setPose(float x, float y, float z, float w) {
+        mPoseMs = android.os.SystemClock.uptimeMillis();
+        if (!mPoseFollow) return;              // 冻结：丢弃新姿态
         synchronized (mPoseLock) {
             mQ[0] = x; mQ[1] = y; mQ[2] = z; mQ[3] = w;
         }
-        mPoseMs = android.os.SystemClock.uptimeMillis();
     }
     private void kick() { synchronized (mLock) { mLock.notifyAll(); } }
 
@@ -941,14 +979,25 @@ public class VrGlRenderer {
      * <p>立体视差 = 左右眼相机各沿本地 X 平移 ±IPD/2，见 {@link #buildEyeView}。
      * drawSceneEye 与 drawEye3d **共用同一相机**，所以场景与巨幕的视差天然一致。
      *
-     * <p>★ 2026-10-19：原先这里是可变字段 {@code IPD_M} + {@code setIpd()}，
-     * 全仓**从无调用者** —— 又一个能赋值但从不改变行为的假旋钮，setter 已删。
+     * <p>★ 2026-10-19：**默认开启**（用户定案）。此前默认 0 只是"还没真机验证"的
+     * 临时状态，不是设计意图——63mm 是从硬件实测出来的既定事实，不是可选项。
      *
-     * <p>⚠️ 但值保持 **0（关）**，没有随清理改成 63mm：这是**行为**问题不是清理问题。
-     * 现有畸变标定是在 IPD=0 下做的实测（每眼画面完全相同，无立体视差）；
-     * 贸然开启会让左右眼画面产生视差，可能暴露未验证的配准误差。
-     * 开启前必须先在真机上核对「双眼融合 + 边缘畸变一致」，那是独立一次改动。 */
-    private static final float IPD_M = 0f;
+     * <p>为什么必须开：IPD=0 时左右眼渲染的是**完全相同**的图像，人眼得不到任何
+     * 水平视差，大脑只会把巨幕解释成一块贴在两三米外的平面板——那是"2D 画面贴在
+     * 3D 空间里"，不是 3D。开启后墙在 3.0m 处左右眼相差约 40.5px
+     * （1600px 眼缓冲 / 47.5° 视场 ⇒ 1px = 0.0297° ⇒ 2·atan(31.5mm/3m) = 1.203°），
+     * 这才是"东西浮在空间里"的深度感来源。
+     *
+     * <p>场景与巨幕吃同一个 {@code eyeX}（都经 {@link #buildEyeView}），
+     * 所以视差天然一致，不会出现"半空间错位"。
+     *
+     * <p>关掉是**对照手段**（诊断页开关 + ConfigStore 持久化），用于真机上
+     * A/B 核对"是否有重影/斜视感/边缘配准偏差"，不是另一种正常形态。 */
+    private static volatile float IPD_M = 0.063f;
+    /** 当前瞳距(米)。0=关(无视差，用于对照)。 */
+    public static float ipd() { return IPD_M; }
+    /** 设瞳距(米)。诊断页开关与 ConfigStore warmup 共用这一入口。 */
+    public static void setIpd(float m) { IPD_M = m < 0f ? 0f : m; }
 
     /* ================================================================
      * CV10 原厂畸变分支(docs/12_原厂畸变移植分支.md)

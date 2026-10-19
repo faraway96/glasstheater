@@ -306,6 +306,27 @@
                 </LinearLayout>
                 <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
             </LinearLayout>
+
+            <!-- 立体视差(IPD 瞳距)：默认**开**（63mm 硬件实测值）。
+                 IPD=0 时左右眼渲染完全相同的图像，大脑把巨幕解释成一块平面板
+                 —— 那是「2D 贴在 3D 空间里」，不是 3D。开启后墙在 3.0m 处
+                 左右眼相差约 40.5px（1600px 眼缓冲 / 47.5° ⇒ 1px = 0.0297°）。
+                 关掉是对照手段：用于 A/B 核对有无重影/斜视感/边缘配准偏差。 -->
+            <LinearLayout style="@style/GT.DiagRow" android:id="@+id/tune_ipd">
+                <LinearLayout
+                    android:layout_width="0dp" android:layout_height="wrap_content"
+                    android:layout_weight="1" android:orientation="vertical">
+                    <TextView style="@style/GT.Body"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:text="立体视差 (瞳距 63mm)"/>
+                    <TextView style="@style/GT.Caption"
+                        android:id="@+id/tune_ipd_state"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="开(默认) · 点按切换"/>
+                </LinearLayout>
+                <ImageView style="@style/GT.Chevron" android:src="@drawable/ic_chevron"/>
+            </LinearLayout>
         </LinearLayout>
 
         <TextView style="@style/GT.SectionHeader"

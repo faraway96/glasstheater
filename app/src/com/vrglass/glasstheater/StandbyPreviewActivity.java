@@ -46,6 +46,9 @@ public class StandbyPreviewActivity extends Activity {
     private final SimpleDateFormat mDateFmt = new SimpleDateFormat("M月d日 EEE", Locale.CHINA);
     private int mBriPct = 100;
     private Button mDistBtn;
+    private Button mFollowBtn;
+    /** 手机陀螺仪位姿源：与眼镜 ImuReader 同一渲染入口 setPose。 */
+    private PhoneGazeSource mGaze;
 
     /** 推送节流（~60Hz）：指针拖动时避免每事件都重画 1600² 位图。 */
     private long mLastPushMs;
@@ -105,6 +108,25 @@ public class StandbyPreviewActivity extends Activity {
         bar.addView(mDistBtn, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START));
+        /* 「转头」开关：手动控制相机是否跟随手机姿态。
+         *   开 = 跟随（连续渲染，转头画面实时更新）
+         *   关 = 冻结在当前姿态（按脏帧节流，省电；画面不随头动）
+         * 与眼镜端同一入口 setPoseFollow，所以这里验证的就是线上行为。 */
+        mFollowBtn = new Button(this);
+        mFollowBtn.setAlpha(0.55f);
+        mFollowBtn.setText("转头:关");
+        mFollowBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean on = mGl != null && !mGl.poseFollow();
+                if (mGl != null) mGl.setPoseFollow(on);
+                ((Button) v).setText("转头:" + (on ? "开" : "关"));
+                toast(on ? "转头: 开(相机跟随, 连续渲染)"
+                         : "转头: 关(视角冻结, 省电)");
+            }
+        });
+        bar.addView(mFollowBtn, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_HORIZONTAL));
         root.addView(bar, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
         setContentView(root);
@@ -118,6 +140,20 @@ public class StandbyPreviewActivity extends Activity {
         mView = new StandbyView(this);
         feedFakeData();
         mUi.post(mTick);
+
+        /* ★ 手机陀螺仪接入：与 DeskPreviewActivity 同源(PhoneGazeSource)，
+         *   喂进的是**同一个入口** VrGlRenderer.setPose —— 眼镜端由 ImuReader
+         *   投喂, 渲染侧全链(snapshotView/snapshotQ/setHeadPose)完全复用, 零改动。
+         *   ★ 常开: 姿态数据一直在更新, 是否**跟随**由「转头」按钮(setPoseFollow)决定。
+         *   这样 hasPose 恒 true ⇒ 走方案 A(内容居中 + 星空背景), 与眼镜端一致。 */
+        mGaze = new PhoneGazeSource();
+        mGaze.start(this, new PhoneGazeSource.Sink() {
+            @Override public void onGaze(float[] qDelta, float yawDeg, float pitchDeg) {
+                if (mGl != null) {
+                    mGl.setPose(qDelta[0], qDelta[1], qDelta[2], qDelta[3]);
+                }
+            }
+        });
     }
 
     /* ---------------- GL 管线（与 DeskPreviewActivity / GlassService 同一条） ---------------- */
@@ -129,7 +165,12 @@ public class StandbyPreviewActivity extends Activity {
         mGl.start(out, new VrGlRenderer.Host() {
             @Override public void onInputSurface(Surface s) { }
         });
-        mGl.set3dof(false);        // 待机页是 2D 平面，无姿态语义
+        /* ★ 2026-10-19（用户定案）：2D 待机**也要接入姿态**，且由手动开关控制。
+         *   原先这里只有 set3dof(false) 且**从不启动陀螺仪** —— 于是 hasPose 恒 false，
+         *   预览永远走方案 B（内容放大铺满、无星空），而眼镜端 showGlStandby 是启动
+         *   IMU 的方案 A（内容居中 + 星空）。**预览看到的不是产品形态。**
+         *   现在与眼镜端同构：陀螺仪常开、姿态常喂，是否跟随由「转头」按钮决定。 */
+        mGl.set3dof(false);        // 节奏默认节流；开启「转头」时由 setPoseFollow 联动置 true
         mGl.setSbs3d(false);       // 待机页素材不是 SBS，两组纹理各占半屏
         /* 2026-10-19: 原 setSingleEye(false)/setStereoRender(true) 两行已删 ——
          * 前者早已恒 false（单眼分支是坏组合，已整体删除），后者从不改变行为。
@@ -316,6 +357,7 @@ public class StandbyPreviewActivity extends Activity {
     @Override
     protected void onDestroy() {
         mUi.removeCallbacks(mTick);
+        if (mGaze != null) { mGaze.stop(); mGaze = null; }   // 传感器必须解注册，否则后台持续耗电
         stopGl();
         super.onDestroy();
     }

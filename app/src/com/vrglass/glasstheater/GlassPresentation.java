@@ -76,6 +76,7 @@ public class GlassPresentation extends Presentation {
             }
         });
         if (m3dofOn) mGl.set3dof(true);
+        mGl.setPoseFollow(mPoseFollowOn);      // 重建 GL 后姿态开关仍生效
         if (mSbs3dOn) mGl.setSbs3d(true);
         if (mVideoW > 0) mGl.setVideoSize(mVideoW, mVideoH);
         if (mDeskScene != null) mGl.setScene(mDeskScene);
@@ -125,6 +126,15 @@ public class GlassPresentation extends Presentation {
 
     public boolean is3dof() { return mGl != null && m3dofOn; }
     private volatile boolean m3dofOn;
+
+    /** 头部跟随开关(手动)。开=相机跟随+连续渲染；关=冻结当前姿态+节流省电。
+     *  与 VrGlRenderer.setPoseFollow 同语义；GL 重建后仍生效。 */
+    public void setPoseFollow(boolean on) {
+        mPoseFollowOn = on;
+        if (mGl != null) mGl.setPoseFollow(on);
+    }
+    public boolean isPoseFollow() { return mPoseFollowOn; }
+    private volatile boolean mPoseFollowOn = true;
 
     /** V2: SBS 左右 3D 分目(左眼左半/右眼右半) */
     public void setSbs3d(boolean on) {

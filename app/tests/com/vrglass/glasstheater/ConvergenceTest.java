@@ -294,9 +294,11 @@ public class ConvergenceTest {
         T.ok("C10 wallScreenDeg 已删（角锁定链退役）", !hasMethod(
                 "com.vrglass.glasstheater.desk.DeskScene", "wallScreenDeg", float.class));
 
-        /* 瞳距：setIpd() 全仓无调用者(假旋钮)已删，字段转为常量。
-         * 值仍是 0=关——现有畸变标定是在无视差下实测的，开启属独立改动。 */
-        T.ok("C10 setIpd 假旋钮已删", !hasMethod(
+        /* 瞳距：默认**开**（63mm 硬件实测值）。IPD=0 时两眼渲染完全相同的图像，
+         * 大脑只能把巨幕解释成平面板 —— 那不是 3D。诊断页开关可关，用于对照。 */
+        T.ok("C10 瞳距默认开启(63mm)",
+                Math.abs(com.vrglass.glasstheater.VrGlRenderer.ipd() - 0.063f) < 1e-6f);
+        T.ok("C10 setIpd 可设(诊断页开关入口)", hasMethod(
                 "com.vrglass.glasstheater.VrGlRenderer", "setIpd", float.class));
         T.ok("C10 squareFov 开关已删（正方视场是原厂语义，非二选一）", !hasMethod(
                 "com.vrglass.glasstheater.VrGlRenderer", "setSquareFov", boolean.class));

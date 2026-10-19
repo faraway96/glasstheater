@@ -250,6 +250,38 @@ public class DiagnosticsActivity extends Activity {
             }
         });
         bindDistortSwitch();
+        bindIpdSwitch();
+    }
+
+    /* ---- 立体视差(IPD 瞳距)开关 ----
+     * 默认**开**（0.063m = 63mm 硬件实测值）。
+     *
+     * 为什么这不是"又一个可有可无的开关"：IPD=0 时左右眼相机位置相同，
+     * 渲染出的两张图**逐像素完全一致**，大脑拿不到任何水平视差，只能把巨幕
+     * 解释成一块贴在两三米外的平面板——那是「2D 画面贴在 3D 空间里」，不是 3D。
+     * 开启后墙在 3.0m 处左右眼相差约 40.5px，这才是深度感的来源。
+     *
+     * 关掉保留为**对照手段**：真机上 A/B 核对有无重影/斜视感（视差方向反了）、
+     * 以及边缘畸变配准是否仍一致。与畸变开关同一性质——回退/对照，不是正常形态。 */
+    private void bindIpdSwitch() {
+        final android.widget.TextView st = (android.widget.TextView) findViewById(R.id.tune_ipd_state);
+        if (st != null) st.setText(ipdLabel());
+        findViewById(R.id.tune_ipd).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                float m = VrGlRenderer.ipd() > 0f ? 0f : 0.063f;
+                VrGlRenderer.setIpd(m);
+                ConfigStore.journalIpd(m);
+                if (st != null) st.setText(ipdLabel());
+                toast(m > 0f ? "立体视差: 开(63mm, 双眼有深度)"
+                             : "立体视差: 关(两眼同图, 等于平面板)");
+            }
+        });
+    }
+
+    private String ipdLabel() {
+        return VrGlRenderer.ipd() > 0f
+                ? "开(默认) · 瞳距 63mm · 点按切换"
+                : "关 · 两眼画面相同(无深度) · 点按切换";
     }
 
     /** SCENE_Z(米) → 滑块 t(0..1), 与 setSceneZ 的映射互为反函数。 */

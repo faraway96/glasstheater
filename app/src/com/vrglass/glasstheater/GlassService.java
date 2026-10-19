@@ -65,10 +65,16 @@ public class GlassService extends Service {
      * onServiceConnected≈XR_READY / onDisconnected≈EXITED; 探活双信号=bind 存活+sentHead 增长。 */
     private com.vrglass.glasstheater.xr.XrServiceBinder mXrBinder;
     private volatile boolean mXrActive = false;
-    /* XR-P2FIX2: xrenter 进入中标志——reconcile 因 mXrActive 置位收起 2D 待机页(wantIdle 条件项),
-     * 该收起会走 hideIdle, 若不豁免会触发 XR 收口 → 进入即退出(会话自杀)。仅由 xrEnter 置位、
-     * hideIdle XR 分支消费清零, 其余 hideIdle 路径行为不变。 */
+    /* XR-P2FIX2: 进入中标志——reconcile 因 mXrActive 置位收起 2D 待机页(wantIdle 条件项),
+     * 该收起会走 hideIdle, 若不豁免会触发 XR 收口 → 进入即退出(会话自杀)。
+     * XR-P2FIX3: 置位点从 xrEnter 迁到 xrready —— 见 xrready 分支注释(冷启动无 xrenter)。 */
     private volatile boolean mXrEntering = false;
+    /* XR-P2FIX3: 进入豁免的时间窗起点(ms)。mXrEntering 只应豁免「紧随 READY 的那一次」hideIdle;
+     * 超窗未消费即视为残留并忽略——否则 READY 后并无 reconcile 收起待机页时(无待机页/已收起),
+     * 标志会长期滞留, 把后续真实的退出路径也误豁免(该收不收)。 */
+    private volatile long mXrEnteringAtMs = 0L;
+    /** 进入豁免有效窗(ms): reconcile 周期 1s, 留足 3 个周期余量。 */
+    private static final long XR_ENTERING_WINDOW_MS = 3000L;
     /** 1Hz 重 arm 重试计数(§5.2 要点4: send 失败后有限次重试, 10 次放弃降级提示) */
     private int mXrRearmTries = 0;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
@@ -1899,6 +1905,14 @@ public class GlassService extends Service {
             else if ("xrready".equals(cmd)) {           // runtime XR_READY(§3.1 ④⑤: P3 起为让位点——
                 //   mXrActive 唯一置位点, reconcile ≤1s 收桌面;8s 启动超时取消+12s 心跳看门狗起)
                 mHandler.removeCallbacks(mXrReadyTimeout);
+                /* XR-P2FIX3(头动无响应根因): 进入豁免必须在**此处**置位, 不能只靠 xrEnter。
+                 * 实测(run 2026-10-19 22:33): hello_xr 冷启动直连 runtime, 壳侧 xrenter **从未执行**,
+                 * 而是 runtime 主动 READY → 本分支 mXrActive=true → reconcile 见 wantIdle=false
+                 * → hideIdle() 因 mXrEntering==false 直接 xrTeardown → bridge.disarm()
+                 * → 姿态停发(实测 READY 后 126ms 即收到 "hideIdle: XR 会话随显示收口退出")。
+                 * mXrEntering 语义即「即将有一次因进入而起草待机页的 hideIdle」, 与 mXrActive 同点最准。 */
+                mXrEntering = true;
+                mXrEnteringAtMs = android.os.SystemClock.uptimeMillis();
                 if (!mXrActive) {
                     mXrActive = true;   // DES-07 §3.1 ⑤: 让位只发生在 XR_READY 之后
                     mXrRearmTries = 0;
@@ -1909,6 +1923,33 @@ public class GlassService extends Service {
                 // 回调 → sentHead 恒 0 → 12s 看门狗收线(验证组 XR-VERIFY2 §四实锤)。
                 // 收口为幂等的「确保共享 IMU 已启动」,与 imuStopAllowed 的 XR 消费者语义对称。
                 ensureSharedImu();
+                /* XR-P2FIX5(头动无响应的**真正**根因): 桥的创建+arm 也必须在本分支收敛。
+                 * 实测(2026-10-19 23:03, 真机 xrstate):
+                 *   "xrstate enabled=true ... active=true imu=on ... binder=none"
+                 *   注意**没有 bridge[...] 段** —— 代码是 `if (mXrBridge != null)` 才打印,
+                 *   故 mXrBridge==null: 桥从未创建。
+                 * 而创建桥的唯一位置在 xrEnter():1980, 但本机走的是 runtime 主动 READY 路径,
+                 * xrEnter() 从未成功执行(grep "xrenter: 桥已 arm" 零命中)。
+                 * 后果: IMU 在跑、mSharedImuSink 被回调, 但 `xb = mXrBridge` 为 null → 直接跳过,
+                 *      姿态一帧都不发 → runtime 侧恒单位四元数 → 头动无任何变化。
+                 * 收口为幂等的「确保桥存在且已 arm」, 与 ensureSharedImu 同款纪律:
+                 * 已在跑不重建(重建会丢 mSentHead 计数并换 socket), 只补缺失态。 */
+                if (mXrBridge == null) {
+                    try {
+                        mXrBridge = new XrBridgeSender();
+                        android.util.Log.i("XrSession", "XR_READY: 桥缺失 → 新建(冷启动未经 xrenter)");
+                    } catch (Throwable t) {
+                        android.util.Log.w("XrSession", "XR_READY: 桥新建失败 " + t);
+                    }
+                }
+                if (mXrBridge != null && !mXrBridge.armed()) {
+                    try {
+                        mXrBridge.arm(java.net.InetAddress.getByName("127.0.0.1"));
+                        android.util.Log.i("XrSession", "XR_READY: 桥已补 arm(127.0.0.1:42430)");
+                    } catch (Throwable t) {
+                        android.util.Log.w("XrSession", "XR_READY: 桥 arm 失败 " + t);
+                    }
+                }
                 xrKickWatchdog();
                 android.util.Log.i("XrSession", "XR_READY: runtime 就绪(mXrActive=true, 心跳看门狗 12s 起)");
             }
@@ -1985,7 +2026,10 @@ public class GlassService extends Service {
                     });
         }
         boolean bound = mXrBinder.bind();
-        mXrEntering = true;   // XR-P2FIX2: READY 后 reconcile 收起待机页的那次 hideIdle 走进入豁免
+        /* XR-P2FIX3: 保留此处置位(覆盖「先 xrenter 后 READY」的常序, 早于 READY 先占位),
+         * 但必须同步时间戳, 否则时间窗判定把它当残留。READY 分支会再置一次并刷新时间戳。 */
+        mXrEntering = true;
+        mXrEnteringAtMs = android.os.SystemClock.uptimeMillis();
         mXrRearmTries = 0;
         xrBroadcastRuntime("com.vrglass.glasstheater.xr.XR_PREPARE");   // [deprecated] 广播面保留取证, 主路径=binder
         mHandler.removeCallbacks(mXrReadyTimeout);
@@ -2345,6 +2389,17 @@ public class GlassService extends Service {
         updateStandbyInfo();
         /* 首帧握手完成后由 GL 自己每帧上传；这里先推一版让画面立刻有内容 */
         pushStandbyToGl();
+        /* XR-P2FIX7(2D 桌面刚进去没自动回正): showDesk(3D 桌面)有「3s 后自动回正」,
+         * 这里(2D 待机)漏了同款 —— 导致 2D 桌面首帧用设备当前姿态作参考, 画面斜向一侧。
+         * 补对称逻辑: IMU 流稳定后把「正前」定为当前视线, 与 showDesk 逐字一致。
+         * 手动回正(Home 长按/双击触摸板)仍可用, 不冲突。 */
+        mHandler.postDelayed(new Runnable() { @Override public void run() {
+            if (mIdle != null) {
+                com.vrglass.glasstheater.desk.DeskScene.recenterAll(mImu, mPhoneGaze);
+                mEuroX.reset(); mEuroY.reset(); mEuroGX.reset(); mEuroGY.reset();
+                android.util.Log.i("GlassService", "2D 待机: 自动回正(正前=当前视线)");
+            }
+        }}, 3000);
         android.util.Log.i("GlassService", "showGlStandby: 2D 待机经 GL 管线上屏(Cv10 共用)");
     }
 
@@ -2657,10 +2712,17 @@ public class GlassService extends Service {
     private void hideIdle() {
         // DES-07 §5.3: XR 侧收口(与 destroyVdQuiet 同位同级;增分支不改时序)——
         // 拔线/软关闭/播放接管等任一 hideIdle 路径都粘性退出 XR 会话+通知 runtime 停。
-        // XR-P2FIX2: xrenter 触发的待机页收起(reconcile wantIdle 项)属进入路径而非退出意图,
+        // XR-P2FIX2: 进入时因 mXrActive 置位收起待机页(reconcile wantIdle 项)属进入路径而非退出意图,
         // mXrEntering 置位时豁免本次 teardown 并消费标志; 其余路径照旧收口。
+        // XR-P2FIX3: 加时间窗——只豁免紧随 READY 的那一次; 超窗未消费视为残留(不豁免)并清零,
+        // 避免「READY 后没有待机页可收」时标志滞留, 把后续真实退出误豁免(该收不收 → 桥不 disarm)。
+        boolean enteringFresh = mXrEntering
+                && (android.os.SystemClock.uptimeMillis() - mXrEnteringAtMs) <= XR_ENTERING_WINDOW_MS;
         if (mXrEntering) {
-            mXrEntering = false;
+            mXrEntering = false;   // 命中与否都消费, 不留在体
+            mXrEnteringAtMs = 0L;
+        }
+        if (enteringFresh) {
             android.util.Log.i("XrSession", "hideIdle: XR 进入豁免(待机页收起不收口会话)");
         } else if (mXrActive || (mXrBridge != null && mXrBridge.armed())) {
             xrTeardown("hideIdle: XR 会话随显示收口退出");

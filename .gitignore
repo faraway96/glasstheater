@@ -59,3 +59,4 @@ tools/tmp_*.sh
 .scenecheck.js
 dev_distort_shots/diag_knob_removed.png
 dev_distort_shots/gl32_frame.png
+.gen/

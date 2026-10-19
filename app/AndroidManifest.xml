@@ -86,6 +86,9 @@
                 <action android:name="com.vrglass.glasstheater.XR_EXIT"/>
                 <action android:name="com.vrglass.glasstheater.XR_STOP"/>
                 <action android:name="com.vrglass.glasstheater.XR_STATE"/>
+                <!-- XR-P2FIX4: 桥总开关缺口的 adb 出口(默认关 → 无此入口则桥永不放行头帧) -->
+                <action android:name="com.vrglass.glasstheater.XR_ON"/>
+                <action android:name="com.vrglass.glasstheater.XR_OFF"/>
             </intent-filter>
         </receiver>
 

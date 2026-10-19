@@ -230,9 +230,11 @@ public class ConvergenceTest {
                 countOf(src, "drawEnvSphere(") >= 7);   // 6 处调用 + 1 处定义
 
         /* ② 关键：3D 内容分支（mScene 绘制前）必须有 drawEnvSphere。
-         *    用"紧跟 proj 构建 → 注释 → 左眼 FBO 绑定 → 背景"这条链钉住结构。 */
+         *    用"紧跟 proj 构建 → 注释 → 左眼 FBO 绑定 → 背景"这条链钉住结构。
+         *    XR-P2FIX6 后 drawEnvSphere 增加 rollImg 参数(星空面板旋转补偿),
+         *    左眼传 rL、右眼传 rR。 */
         T.ok("C11 3D cv10 左眼前画了背景",
-                src.contains("drawEnvSphere(0, 0, mRW, mRH, proj, V);"));
+                src.contains("drawEnvSphere(0, 0, mRW, mRH, proj, V, rL);"));
         /* 非 cv10 两只眼的背景必须与 drawSceneEye **共用同一个 squareViewport 收口**。
          * 场景侧在 drawSceneEye 内部收成内接正方（SQUARE_FOV=47.5°），背景若按整块
          * 半屏画就会多出一圈，转头时边缘露底。所以钉的是"同一个 vp 数组"而非坐标。 */
@@ -240,8 +242,8 @@ public class ConvergenceTest {
                 src.contains("final int[] vpL = squareViewport(0, 0, mRW / 2, mRH);")
                         && src.contains("final int[] vpR = squareViewport(mRW / 2, 0, mRW / 2, mRH);"));
         T.ok("C11 非 cv10 两只眼各画一次背景且吃收口后的 vp",
-                countOf(src, "drawEnvSphere(vpL[0], vpL[1], vpL[2], vpL[3], projE, V);") == 1
-                        && countOf(src, "drawEnvSphere(vpR[0], vpR[1], vpR[2], vpR[3], projE, V);") == 1);
+                countOf(src, "drawEnvSphere(vpL[0], vpL[1], vpL[2], vpL[3], projE, V, rL);") == 1
+                        && countOf(src, "drawEnvSphere(vpR[0], vpR[1], vpR[2], vpR[3], projE, V, rR);") == 1);
 
         /* ③ UV 必须真的被写入。这是本次最隐蔽的 bug：声明了就以为有了。 */
         T.ok("C11 mSbUV 在绘制前被填过(不是只 allocateDirect)",

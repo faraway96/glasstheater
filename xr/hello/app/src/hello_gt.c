@@ -201,11 +201,17 @@ compile_shader(GLenum type, const char *src)
 static XrResult
 init_gl(Engine *e)
 {
-	const char *vs = "attribute vec3 a_pos; attribute vec3 a_color; uniform mat4 u_mvp;"
-	                 "varying vec3 v_color; void main(){ v_color=a_color;"
+	/* XR-P2FIX7(hello_gt 黑屏根因): EGL 上下文是 GLES 3.0(ctx_attrs 第 296 行
+	 * EGL_CONTEXT_CLIENT_VERSION=3), 但原 shader 用 GLES2 语法(attribute/varying/
+	 * gl_FragColor)——GLES3 里这三者已废弃, 编译必失败(实测日志 "shader compile:" 空报),
+	 * 立方体画不出, 只剩 glClear 深蓝背景 ≈ 黑屏。改用 GLES3 语法(in/out + #version 300 es)。 */
+	const char *vs = "#version 300 es\n"
+	                 "in vec3 a_pos; in vec3 a_color; uniform mat4 u_mvp;"
+	                 "out vec3 v_color; void main(){ v_color=a_color;"
 	                 " gl_Position=u_mvp*vec4(a_pos,1.0); }";
-	const char *fs = "precision mediump float; varying vec3 v_color;"
-	                 " void main(){ gl_FragColor=vec4(v_color,1.0); }";
+	const char *fs = "#version 300 es\n"
+	                 "precision mediump float; in vec3 v_color; out vec4 out_color;"
+	                 " void main(){ out_color=vec4(v_color,1.0); }";
 	GLuint v = compile_shader(GL_VERTEX_SHADER, vs);
 	GLuint f = compile_shader(GL_FRAGMENT_SHADER, fs);
 	e->program = glCreateProgram();

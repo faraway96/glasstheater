@@ -677,6 +677,7 @@ public class VrGlRenderer {
                  * mPanelRoll=false(手机预览)时为 0 —— 预览没有那块物理反装的面板。 */
                 final int sbRotL = mPanelRoll ? (90 + rotX) : rotX;
                 final int sbRotR = mPanelRoll ? (-90 + rotX) : rotX;
+                final float ipdHalf = IPD_M * 0.5f;   // XR-P2FIX8: 2D 待机也吃 IPD 视差(与 3D 桌面一致)
                 if (cv10) {
                     final float[] V = snapshotView();
                     final float[] proj = buildProj(mRW, mRH);
@@ -685,16 +686,16 @@ public class VrGlRenderer {
                     GLES20.glViewport(0, 0, mRW, mRH);
                     GLES20.glClearColor(0f, 0f, 0f, 1f);
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-                    if (hasPose) drawEnvSphere(0, 0, mRW, mRH, proj, V);
-                    drawStandbyQuad(mStandbyTexL, sbRotL, mRW, mRH, proj, V, hasPose);
+                    if (hasPose) drawEnvSphere(0, 0, mRW, mRH, proj, V, sbRotL);
+                    drawStandbyQuad(mStandbyTexL, sbRotL, mRW, mRH, proj, V, ipdHalf, hasPose);
 
                     /* ---- 右眼 ---- */
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboR);
                     GLES20.glViewport(0, 0, mRW, mRH);
                     GLES20.glClearColor(0f, 0f, 0f, 1f);
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-                    if (hasPose) drawEnvSphere(0, 0, mRW, mRH, proj, V);
-                    drawStandbyQuad(mStandbyTexR, sbRotR, mRW, mRH, proj, V, hasPose);
+                    if (hasPose) drawEnvSphere(0, 0, mRW, mRH, proj, V, sbRotR);
+                    drawStandbyQuad(mStandbyTexR, sbRotR, mRW, mRH, proj, V, -ipdHalf, hasPose);
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
 
                 } else {
@@ -706,14 +707,14 @@ public class VrGlRenderer {
                     GLES20.glViewport(0, 0, mRW / 2, mRH);
                     GLES20.glClearColor(0f, 0f, 0f, 1f);
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-                    if (hasPose) drawEnvSphere(0, 0, mRW / 2, mRH, proj, V);
-                    drawStandbyQuad(mStandbyTexL, sbRotL, mRW / 2, mRH, proj, V, hasPose);
+                    if (hasPose) drawEnvSphere(0, 0, mRW / 2, mRH, proj, V, sbRotL);
+                    drawStandbyQuad(mStandbyTexL, sbRotL, mRW / 2, mRH, proj, V, ipdHalf, hasPose);
 
                     GLES20.glViewport(mRW / 2, 0, mRW / 2, mRH);
                     GLES20.glClearColor(0f, 0f, 0f, 1f);
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-                    if (hasPose) drawEnvSphere(mRW / 2, 0, mRW / 2, mRH, proj, V);
-                    drawStandbyQuad(mStandbyTexR, sbRotR, mRW / 2, mRH, proj, V, hasPose);
+                    if (hasPose) drawEnvSphere(mRW / 2, 0, mRW / 2, mRH, proj, V, sbRotR);
+                    drawStandbyQuad(mStandbyTexR, sbRotR, mRW / 2, mRH, proj, V, -ipdHalf, hasPose);
                 }
             /* ★ 2026-10-18 阶段一收敛：原 LensWarp.grid() 的 distgrid 独占分支已删。
              *   等效能力保留在 CV10_GRID（模式 1=原始格 / 2=经畸变格），见下方叠加段。 */
@@ -758,7 +759,7 @@ public class VrGlRenderer {
                      *   于是「3D 桌面背景没了」= 两个地方都不画，黑底。
                      *   背景属于"环境"而非任何一个内容源，所以必须在渲染器里、
                      *   在**所有内容之前**、每只眼各画一次。 */
-                    drawEnvSphere(0, 0, mRW, mRH, proj, V);
+                    drawEnvSphere(0, 0, mRW, mRH, proj, V, rL);
                     if (mScene != null) {
                         mScene.setHeadPose(snapshotQ());
                         mScene.setBootRoll(rL);
@@ -771,7 +772,7 @@ public class VrGlRenderer {
                     GLES20.glViewport(0, 0, mRW, mRH);
                     GLES20.glClearColor(0f, 0f, 0f, 1f);
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-                    drawEnvSphere(0, 0, mRW, mRH, proj, V);
+                    drawEnvSphere(0, 0, mRW, mRH, proj, V, rR);
                     if (mScene != null) {
                         mScene.setBootRoll(rR);
                         drawSceneEye(mScene, V, 0, 0, mRW, mRH, rR, -ipdHalf);
@@ -794,8 +795,8 @@ public class VrGlRenderer {
                         final int[] vpL = squareViewport(0, 0, mRW / 2, mRH);
                         final int[] vpR = squareViewport(mRW / 2, 0, mRW / 2, mRH);
                         final float[] projE = buildProj(vpL[2], vpL[3]);
-                        drawEnvSphere(vpL[0], vpL[1], vpL[2], vpL[3], projE, V);
-                        drawEnvSphere(vpR[0], vpR[1], vpR[2], vpR[3], projE, V);
+                        drawEnvSphere(vpL[0], vpL[1], vpL[2], vpL[3], projE, V, rL);
+                        drawEnvSphere(vpR[0], vpR[1], vpR[2], vpR[3], projE, V, rR);
                         if (mScene != null) {
                             mScene.setBootRoll(rL);
                             mScene.setHeadPose(snapshotQ());
@@ -1296,7 +1297,7 @@ public class VrGlRenderer {
      * @param rotDeg 面板物理补偿角（眼镜 ±90 / 手机预览 0）
      */
     private void drawStandbyQuad(int tex, int rotDeg, int vw, int vh,
-                                 float[] proj, float[] V, boolean hasPose) {
+                                 float[] proj, float[] V, float eyeX, boolean hasPose) {
         if (tex == 0) return;
         if (mProgSb3d == 0) {
             mProgSb3d = buildStandby3dProgram();
@@ -1322,19 +1323,22 @@ public class VrGlRenderer {
             if (cs > 0.05f) halfW /= cs;     // 放大到内容刚好铺满
         }
         final float halfH = halfW;           // 正方：待机位图是 S×S
-        /* 面板旋转：在位图平面内绕 Z 轴转（rotDeg = ±90 时内容随之转正） */
         mSbM.position(0);
         mSbM.put(new float[]{
                 -halfW, -halfH, -d,
                  halfW, -halfH, -d,
                 -halfW,  halfH, -d,
                  halfW,  halfH, -d}).position(0);
-        float[] model = mSbModel;
-        Matrix.setIdentityM(model, 0);
-        if (rotDeg % 360 != 0) Matrix.rotateM(model, 0, rotDeg, 0f, 0f, 1f);
+        /* XR-P2FIX8(左右眼不重叠/转头运动方向不一致): 相机 view 必须与 drawEye3d/drawSceneEye
+         * 同一条 buildEyeView —— eyeX(IPD 半瞳距)左乘 + R(roll) 左乘 + 头旋转 R(head)ᵀ。
+         * 旧实现把 roll 塞进 model(proj·V·R(roll)·quad), 且完全没 eyeX:
+         *   · roll 加错位置(应是 view 层的 R(roll), 不是 model 层), 左右眼 roll 方向相反时
+         *     投影结果不对 → 转头画面运动方向不一致;
+         *   · 无 eyeX → 左右眼同一视点 → 无立体视差 → 双眼画面完全重合(或错位感)。
+         * 现在: Veye = buildEyeView(V, rotDeg, eyeX), 巨幕世界坐标不动(model=identity)。 */
         float[] mvp = mSbMVPBuf;
-        Matrix.multiplyMM(mvp, 0, proj, 0, V, 0);
-        Matrix.multiplyMM(mvp, 0, mvp, 0, model, 0);
+        float[] Veye = buildEyeView(V, rotDeg, eyeX);
+        Matrix.multiplyMM(mvp, 0, proj, 0, Veye, 0);
 
         GLES20.glUseProgram(mProgSb3d);
         GLES20.glEnable(GLES20.GL_BLEND);
@@ -1363,7 +1367,6 @@ public class VrGlRenderer {
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
     private final FloatBuffer mSbUV = ByteBuffer.allocateDirect(8 * 4)
             .order(ByteOrder.nativeOrder()).asFloatBuffer();
-    private final float[] mSbModel = new float[16];
     private final float[] mSbMVPBuf = new float[16];
 
     /**
@@ -1397,12 +1400,19 @@ public class VrGlRenderer {
      *
      * <p>纹理未就绪（资产缺失/解码失败）时静默不画，画面只剩内容，不会崩。
      */
-    private void drawEnvSphere(int vx, int vy, int vw, int vh, float[] proj, float[] V) {
+    private void drawEnvSphere(int vx, int vy, int vw, int vh, float[] proj, float[] V, int rollImg) {
         if (mEnv == null) {
             mEnv = new com.vrglass.glasstheater.desk.EnvSphere();
             if (mEnvCtx != null) mEnv.load(mEnvCtx.getAssets());
         }
-        mEnv.draw(vx, vy, vw, vh, proj, V);
+        /* ★★ XR-P2FIX6(星空背景不对): 环境球必须施加与内容同款的面板 ±90° roll 补偿。
+         *   内容(drawStandbyQuad/drawSceneEye/drawEye3d)都通过 rollImg(sbRotL/rL 等)
+         *   走 buildEyeView 把 R(roll) 叠进 view；唯独这里传的是原始 V(roll=0),
+         *   于是眼镜屏(SBS-B 反装面板)上星空相对内容错位 90°(用户实锤: 星空/3D桌面背景不对)。
+         *   eyeX=0: 星空是无穷远球, EnvSphere.draw 内部又剥平移列(mViewNoT[12..14]=0),
+         *   所以 IPD 视差本就不该加(无穷远无视差), 只要 roll。zShift 平移同样被剥, 无副作用。 */
+        float[] Vr = buildEyeView(V, rollImg, 0f);
+        mEnv.draw(vx, vy, vw, vh, proj, Vr);
     }
     private com.vrglass.glasstheater.desk.EnvSphere mEnv;
     private android.content.Context mEnvCtx;

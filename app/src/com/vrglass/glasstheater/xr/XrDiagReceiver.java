@@ -36,6 +36,19 @@ public class XrDiagReceiver extends BroadcastReceiver {
             android.util.Log.i("XrDiag", "broadcast: xrstate 取证触发");
             GlassService.start(c);
             GlassService.xrEvent(c, "xrstate");
+        } else if ("com.vrglass.glasstheater.XR_ON".equals(a)) {
+            /* XR-P2FIX4: 桥总开关(xrprefs/xr_enabled, 默认 false)。
+             * 缺口实证(2026-10-19): 该开关此前只有 cmd 总线 xron/xroff 两个分支,
+             * 而 xrSetEnabled() 全仓无调用者、receiver 也未暴露 —— 结果 xr_enabled
+             * 恒 false, 桥永不放行头帧, 表现为「XR 画面能显示但头动无响应」。
+             * 此处补齐外部入口, 与 xrstate 同纪律(无参幂等)。 */
+            android.util.Log.i("XrDiag", "broadcast: xron 触发(桥总开关开)");
+            GlassService.start(c);
+            GlassService.xrEvent(c, "xron");
+        } else if ("com.vrglass.glasstheater.XR_OFF".equals(a)) {
+            android.util.Log.i("XrDiag", "broadcast: xroff 触发(桥总开关关)");
+            GlassService.start(c);
+            GlassService.xrEvent(c, "xroff");
         }
     }
 }

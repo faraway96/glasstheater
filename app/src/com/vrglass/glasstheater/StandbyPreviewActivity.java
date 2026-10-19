@@ -138,7 +138,6 @@ public class StandbyPreviewActivity extends Activity {
          * 真实眼镜路径（GlassService → GlassPresentation）保持默认 true。 */
         mGl.setPanelRoll(false);
         // (原 setFovY(95f) 是空操作，已删；见 VrGlRenderer fovY() 注释)
-        mGl.setDistFovY(47.5f);    // 畸变时正方眼缓冲的原厂视场
         pushToGl();
     }
 

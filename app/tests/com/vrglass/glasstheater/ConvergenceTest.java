@@ -294,9 +294,14 @@ public class ConvergenceTest {
         T.ok("C10 wallScreenDeg 已删（角锁定链退役）", !hasMethod(
                 "com.vrglass.glasstheater.desk.DeskScene", "wallScreenDeg", float.class));
 
-        /* 瞳距 setter 保留（真机光学验证后默认开），当前默认关 = 零行为变化 */
-        T.ok("C10 瞳距默认关闭（待真机光学验证）",
-                com.vrglass.glasstheater.VrGlRenderer.ipd() == 0f);
+        /* 瞳距：setIpd() 全仓无调用者(假旋钮)已删，字段转为常量。
+         * 值仍是 0=关——现有畸变标定是在无视差下实测的，开启属独立改动。 */
+        T.ok("C10 setIpd 假旋钮已删", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "setIpd", float.class));
+        T.ok("C10 squareFov 开关已删（正方视场是原厂语义，非二选一）", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "setSquareFov", boolean.class));
+        T.ok("C10 setDistFovY 假旋钮已删", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "setDistFovY", float.class));
 
         /* 桌面预览的单眼开关已删除 —— 它走的 B1 分支从未绑定眼 FBO，
          * 却在上屏阶段采样空纹理，Cv10 默认开启后必然出错 */

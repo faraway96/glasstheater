@@ -63,17 +63,15 @@ public class VrGlRenderer {
      *   且两个调用方(DeskPreviewActivity MONO 固定 false / StandbyPreviewActivity)都传 false。
      *   预览的唯一价值是"看到眼镜会看到什么"，那就是双目 —— 见 DeskPreviewActivity 的 MONO 注释。 */
 
-    /* ★ 畸变通道专用 FOV：每眼是正方形眼缓冲，必须用原厂正方形视场
-     *   （projM[0]==projM[5]==2.272673 反解出 47.5°）。
-     *   不能复用 mFovY —— 预览为了"长条视口看全"会把它设成 95°，
-     *   正方视口下 95° 会把场景放得过大、巨幕撑满上下。 */
-    private volatile float mDistFovY = 47.5f;
-
-    public void setDistFovY(float deg) { mDistFovY = deg; mFrameDirty = true; kick(); }
-    public float distFovY() { return mDistFovY; }
-
     /** 原厂正方视场角（projM[0]==projM[5]==2.272673 -> 2*atan(1/2.272673)）。 */
     public static final float CV10_SQUARE_FOV = 47.5f;
+
+    /* ★ 2026-10-19 清理：mDistFovY / setDistFovY() / distFovY() 已删除。
+     *   它是又一个假旋钮：默认 47.5f，而全仓仅有的两个调用点
+     *   (DeskPreviewActivity:185 / StandbyPreviewActivity:141) 传的也是 47.5f ——
+     *   写进去的值永远等于默认值，从未改变过任何一帧。
+     *   正方视场是**硬件事实**(实抓 projM[0]=projM[5]=2.272673 反解), 不是可调项,
+     *   所以直接由下面的 distBaseFovY() 返回 CV10_SQUARE_FOV 常量。 */
     /* ---- 非畸变路径的单眼视场（固定常量，不可调）----
      *
      * ★ 2026-10-18 收敛：原先这里是三层可调（FOV_Y_OVERRIDE / mFovY / FOV_Y），
@@ -109,10 +107,12 @@ public class VrGlRenderer {
      * 非正方视口由 drawSceneEye/drawEye3d 里的 letterbox 视口收口，画面不拉伸。
      * ================================================================ */
 
-    /** 原厂投影是否严格正方形（true=与 libvrsdk projM 同构；false=旧行为，按视口宽高比修正） */
-    private static volatile boolean SQUARE_FOV = true;
-    public static void setSquareFov(boolean on) { SQUARE_FOV = on; }
-    public static boolean squareFov() { return SQUARE_FOV; }
+    /* ★ 2026-10-19 清理：SQUARE_FOV 开关 / setSquareFov() / squareFov() 已删除。
+     *   它原本是"正方视场 vs 按视口宽高比修正"的二选一，但**后者已被实测证伪**：
+     *   手机竖屏预览(aspect=0.409)下水平视场被压到 20.6°，画面横向放大约 2.4 倍，
+     *   正是用户当年报的「内容过大、距离不对」。原厂语义就是正方的(projM[0]==projM[5])，
+     *   不存在"另一种合法形态"。
+     *   全仓也从未有过 setSquareFov() 的调用者 —— 又一个能赋值但从不改变行为的假旋钮。 */
 
     /** 原厂 near / far（实抓 projM 反解，见上）。 */
     private static final float Z_NEAR = 0.1f;
@@ -136,17 +136,14 @@ public class VrGlRenderer {
     public static float overscan() { return OVERSCAN; }
 
     /**
-     * 畸变通道的基准 FOV：<b>原厂正方形视场</b>，不是预览用的 mFovY。
+     * 畸变通道的基准 FOV：<b>原厂正方形视场</b>（硬件事实，不可调）。
      *
      * <p>依据：实抓 {@code projM[0] == projM[5] == 2.272673}，反解
      * {@code fov = 2*atan(1/2.272673) = 47.5°}。每眼是正方形眼缓冲，
-     * 只有用这个角才与镜片的实际视场匹配。
-     *
-     * <p>预览为了在长条视口里看全场景会调 {@code setFovY(95)}；
-     * 正方视口下 95° 会把场景放得过大、巨幕撑满上下 —— 那是"预览画面过大"的来源。
+     * 只有用这个角才与镜片的实际视场匹配。改它 = 改光学标定，不是调参。
      */
     private float distBaseFovY() {
-        return mDistFovY > 0f ? mDistFovY : CV10_SQUARE_FOV;
+        return CV10_SQUARE_FOV;
     }
 
     /** 按 overscan 放大后的渲染半角 tan（畸变通道走原厂正方 FOV）。 */
@@ -171,13 +168,10 @@ public class VrGlRenderer {
         /* 畸变通道在线时按 overscan 放大视场，给预畸变的边界外采样留出真实内容；
          * 非畸变路径逐位不变（OVERSCAN 不参与）。 */
         float fov = (CV10_DISTORT_ON == 1) ? renderFovY() : fovY();
-        if (SQUARE_FOV) {
-            // 正方视场：水平与垂直半角相同（原厂 projM[0]==projM[5]）
-            Matrix.perspectiveM(proj, 0, fov, 1.0f, Z_NEAR, Z_FAR);
-        } else {
-            float asp = vph > 0 ? vpw / (float) vph : 1.0f;
-            Matrix.perspectiveM(proj, 0, fov, asp, Z_NEAR, Z_FAR);
-        }
+        /* 正方视场：水平与垂直半角相同（原厂 projM[0]==projM[5]）。
+         * aspect 恒为 1.0，不随视口宽高比修正 —— 原厂语义，非可选项。
+         * 非正方视口由 squareViewport() 收口成内接正方来适配，而不是改投影。 */
+        Matrix.perspectiveM(proj, 0, fov, 1.0f, Z_NEAR, Z_FAR);
         /* ★ 只有当 overscan 参与时（畸变开），才把矩阵放大到"渲染覆盖范围"；
          * 同时**缩回**最终可见范围 —— 两者合起来：场景画得更大，但显示区域不变。
          * 这里不做缩放，靠采样侧（DistortionPass）压回，见其注释。 */
@@ -193,7 +187,6 @@ public class VrGlRenderer {
      * @return {x, y, w, h} —— 已居中收口的视口
      */
     private static int[] squareViewport(int vx, int vy, int vpw, int vph) {
-        if (!SQUARE_FOV) return new int[] { vx, vy, vpw, vph };
         int side = Math.min(vpw, vph);
         if (side <= 0) return new int[] { vx, vy, vpw, vph };
         int ox = vx + (vpw - side) / 2;
@@ -308,11 +301,16 @@ public class VrGlRenderer {
     private static volatile float SCENE_Z = 3.0f;   // 场景距离(米): 相机沿 -Z 平移, 整场景一起远近; 默认 3.0 = 逐位同旧
     public static void setSceneZ(float z) { SCENE_Z = z; }
     public static float sceneZ() { return SCENE_Z; }
-    private volatile boolean mSbs3d;           // 内容是 SBS 左右半幅（视频源语义）
-    /* ★ 2026-10-19 收敛：mStereoRender 已删除。
-     *   它曾是"要渲两只眼"的标志，但调度链是 if (mSingleEye) {...} else if (cv10 && (mStereoRender || !mSingleEye))，
-     *   走到第二分支时 mSingleEye 必为 false → !mSingleEye 恒 true → 该标志从未改变过行为。
-     *   真正决定"渲几只眼/取哪半幅"的是 mSingleEye(已废弃预览分支) 与 mSbs3d(素材语义)。 */
+    /**
+     * 内容是 SBS 左右半幅（**素材语义**，不是渲染模式）。
+     *
+     * <p>true  = 片源本身左右半幅 → 左右眼各取半幅（uCrop 半窗）
+     * <p>false = 普通片源         → 两眼都看整幅
+     *
+     * <p>★ 它现在是**唯一的**眼别裁剪开关。此前的 mSingleEye / mStereoRender 都已删除：
+     * 前者是坏的预览分支（画到屏幕却采样从未写入的 mEyeTexL），后者从未改变过行为。
+     * 渲染只数固定为 2（每眼一张眼缓冲），没有"渲几只眼"这个维度。 */
+    private volatile boolean mSbs3d;
 
     /* ★ 面板物理旋转：SBS-B 面板是**装反的**（每只眼镜片相对水平转了 ±90 度），
      *   所以真实眼镜必须做 ±90 补偿，否则整幅画面躺着。
@@ -508,12 +506,12 @@ public class VrGlRenderer {
         Host host = mHost;
         if (host != null) host.onInputSurface(in);
 
-        int prog = buildProgram();
-        int aPos = GLES20.glGetAttribLocation(prog, "aPos");
-        int uXform = GLES20.glGetUniformLocation(prog, "uXform");
-        int uCrop = GLES20.glGetUniformLocation(prog, "uCrop");
-        int uST = GLES20.glGetUniformLocation(prog, "uST");
-        int uTex = GLES20.glGetUniformLocation(prog, "uTex");
+        /* ★ 2026-10-19 清理：2D 直出管线(buildProgram/prog/aPos/uXform/uCrop/uST/uTex)已整体删除。
+         *   它服务于 drawViewport(NDC 全屏 quad 直接铺屏), 而 drawViewport 早在 9f18380
+         *   随「平铺」模式一并删除——但它的 program 与 uniform 没跟着走, 于是主循环里留下
+         *   每帧一次 glUseProgram(prog) + 四条 uniform 上传, 然后立刻被 drawEye3d 的
+         *   glUseProgram(prog3) 覆盖。**全程不参与任何绘制**, 纯粹空转且误导人以为有第二条路。
+         *   现在全部内容都走 drawEye3d(prog3) / drawStandbyQuad / drawGrid 三选一。 */
 
         /* 3DoF 透视管线 */
         int prog3 = buildProgram3();
@@ -602,7 +600,8 @@ public class VrGlRenderer {
                 sLastW = W; sLastH = H; sLastEyeSide = cv10 ? eyeSide : 0;
             }
             /* cv10 时每眼各渲染一次（双通道）：左眼写 mEyeFboL，右眼写 mEyeFboR。
-             * 下面 branch 里 cv10 && !mSingleEye 会分别绑一次并各画一遍场景。 */
+             * 下方内容分支里 cv10 一支会分别绑一次 FBO 并各画一遍场景——固定两只眼，
+             * 没有"渲几只眼"这个维度（mSingleEye 已删除）。 */
 
             /* ★ 渲染目标尺寸：cv10 时画进正方形 FBO，否则画进 surface。
              *   下方所有 W/H 使用处都必须换成这个 mRW/mRH，否则视口与 FBO 不匹配
@@ -612,20 +611,13 @@ public class VrGlRenderer {
 
             GLES20.glClearColor(0f, 0f, 0f, 1f);
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-            GLES20.glUseProgram(prog);
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex[0]);
-            GLES20.glUniform1i(uTex, 0);
-            GLES20.glUniformMatrix4fv(uST, 1, false, xform, 0);
-
-            GLES20.glUniform4f(uCrop, cx0, cy0, cx1, cy1);
             float midX = cx0 + (cx1 - cx0) * 0.5f;          // SBS 3D:左右半幅分界
             int eyeW = mSbs3d ? Math.max(1, vw2 / 2) : vw2; // 仅"素材是 SBS"时才减半；立体渲染不减半
-            /* ★ 2026-10-18 阶段一②：待机页纹理源优先。
-             *   它必须排在 m3dof 之前 —— 待机页是 2D 平面内容，没有场景/姿态语义，
-             *   一旦落到 m3dof 分支就会被当作视频墙去建 3D quad（几何错）。
-             *   这里只负责"把纹理铺满正方眼缓冲"，之后的畸变上屏与 3D 桌面
-             *   **完全共用** cv10 那一段（每眼一张 FBO → DistortionPass）。 */
+            /* 内容分叉：这是**唯一**的分支轴 —— 2D 待机纹理 vs 3D 场景/视频。
+             *   待机页没有场景语义（不画 DeskScene），只把它那张位图贴到 z=-3.0 巨幕上；
+             *   其余所有内容（桌面/视频/投屏）走 else 分支。
+             *   两者之后的 cv10 畸变上屏是**同一段**（每眼一张 FBO → DistortionPass），
+             *   所以"畸变是否生效"与内容类型完全无关。 */
             final boolean standby = mStandbyOn && (mStandbyTexL != 0 || mStandbyDirty);
             if (standby) {
                 uploadStandbyIfDirty();
@@ -709,7 +701,7 @@ public class VrGlRenderer {
                 final float eyeLx1 = mSbs3d ? midX : cx1;
                 final float eyeRx0 = mSbs3d ? midX : cx0;
                 final float eyeRx1 = cx1;
-                final float ipdHalf = IPD_M * 0.5f;   // IPD_M 默认 0 → 零回归
+                final float ipdHalf = IPD_M * 0.5f;   // 63mm 硬件事实 → 每眼 ±31.5mm
 
                 if (cv10) {
                     /* 畸变开：每眼各画进自己的正方眼缓冲，再统一畸变上屏(见下方 cv10 段)。
@@ -841,7 +833,6 @@ public class VrGlRenderer {
         try { st.setOnFrameAvailableListener(null); } catch (Exception ignored) { }
         try { in.release(); st.release(); } catch (Exception ignored) { }
         mInput = null;
-        GLES20.glDeleteProgram(prog);
         GLES20.glDeleteProgram(prog3);
         /* (2026-10-18 阶段一收敛：mProgWarp / mProgGrid 随 LensWarp 一并删除，此处无需释放) */
         /* CV10 畸变分支资源 */
@@ -944,20 +935,20 @@ public class VrGlRenderer {
     private static final float[] AX_B = qFromAxisAngle(1, 0, 0, 90);   // 体轴约定 fwd=+Y,up=+Z
     /* (原厂单眼视场常量已上移到 :87 —— 两处同值时容易改一处漏一处) */
 
-    /* ---- 瞳距 IPD（保留但默认关；诊断页开关已删除）----
-     * 硬件事实(docs/眼镜硬件既定事实:22): IPD = ±0.0315m(双眼 63mm)【实锤 pose.position 实测】。
-     * 加 IPD 立体视差 = 左右眼相机各平移 ±IPD/2。
+    /**
+     * 瞳距（米）。硬件事实：IPD = 63mm（docs 眼镜硬件既定事实:22，pose.position 实测）。
      *
-     * ★ 场景距离改造(2026-10-19)已统一 drawSceneEye 与 drawEye3d 的相机(buildEyeView):
-     *   两处都吃 eyeX —— 半空间错位根因已消除。IPD_M>0 时场景与巨幕一起有视差。
+     * <p>立体视差 = 左右眼相机各沿本地 X 平移 ±IPD/2，见 {@link #buildEyeView}。
+     * drawSceneEye 与 drawEye3d **共用同一相机**，所以场景与巨幕的视差天然一致。
      *
-     * ★ 补齐后应默认 **开**（0.063f）：63mm 是硬件事实不是可选项，
-     *   现在默认 0 只是"还没真机光学验证"的临时状态，不是设计意图。
-     *   注意 0=关 时 translateM 是单位平移，逐位同旧行为。 ---- */
-    private static volatile float IPD_M = 0f;
-    /** 设瞳距(米, 0=关, 出厂真值 0.063)。当前无 UI 消费者(见上,场景侧未支持)。 */
-    public static void setIpd(float m) { IPD_M = m < 0f ? 0f : m; }
-    public static float ipd() { return IPD_M; }
+     * <p>★ 2026-10-19：原先这里是可变字段 {@code IPD_M} + {@code setIpd()}，
+     * 全仓**从无调用者** —— 又一个能赋值但从不改变行为的假旋钮，setter 已删。
+     *
+     * <p>⚠️ 但值保持 **0（关）**，没有随清理改成 63mm：这是**行为**问题不是清理问题。
+     * 现有畸变标定是在 IPD=0 下做的实测（每眼画面完全相同，无立体视差）；
+     * 贸然开启会让左右眼画面产生视差，可能暴露未验证的配准误差。
+     * 开启前必须先在真机上核对「双眼融合 + 边缘畸变一致」，那是独立一次改动。 */
+    private static final float IPD_M = 0f;
 
     /* ================================================================
      * CV10 原厂畸变分支(docs/12_原厂畸变移植分支.md)
@@ -1557,38 +1548,12 @@ public class VrGlRenderer {
         return p;
     }
 
-    /* ★ 2026-10-19 渲染链路统一：drawViewport(2D 直出铺屏)已删除。
-     *   它原是"视频/镜像按 2D 矩形直接铺到面板"的那套画法，与 3D 巨幕并列两条路。
-     *   统一后：除 2D 待机纹理外，所有内容都贴到世界锚定(z=-3.0)的巨幕上，
-     *   共用 drawEye3d + buildEyeView；面板旋转只由物理属性 mPanelRoll 决定。 */
-
-    private static int buildProgram() {
-        String vs = "attribute vec2 aPos;\n"
-                + "uniform mat4 uXform;\n"
-                + "uniform mat4 uST;\n"
-                + "uniform vec4 uCrop;\n"
-                + "varying vec2 vTC;\n"
-                + "void main(){ gl_Position = uXform * vec4(aPos,0.0,1.0);"
-                + " vTC = (uST * vec4(mix(uCrop.xy, uCrop.zw, aPos*0.5+0.5),0.0,1.0)).xy; }";
-        String fs = "#extension GL_OES_EGL_image_external : require\n"
-                + "precision mediump float;\n"
-                + "uniform samplerExternalOES uTex;\n"
-                + "varying vec2 vTC;\n"
-                + "void main(){ gl_FragColor = texture2D(uTex, vTC); }";
-        int[] ok = new int[1];
-        int v = GLES20.glCreateShader(GLES20.GL_VERTEX_SHADER);
-        GLES20.glShaderSource(v, vs);
-        GLES20.glCompileShader(v);
-        int f = GLES20.glCreateShader(GLES20.GL_FRAGMENT_SHADER);
-        GLES20.glShaderSource(f, fs);
-        GLES20.glCompileShader(f);
-        int p = GLES20.glCreateProgram();
-        GLES20.glAttachShader(p, v);
-        GLES20.glAttachShader(p, f);
-        GLES20.glLinkProgram(p);
-        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0);
-        GLES20.glDeleteShader(v);
-        GLES20.glDeleteShader(f);
-        return p;
-    }
+    /* ★ 2026-10-19 清理：buildProgram() 已删除。
+     *   它是 drawViewport(NCD 全屏 quad 直接铺屏) 的专用着色器(attribute vec2 aPos +
+     *   uXform + samplerExternalOES)。drawViewport 在 9f18380 随「平铺」模式删除后，
+     *   这个 program 无人使用却仍被每帧 glUseProgram —— 现一并删除。
+     *   现存着色器只剩三个, 各自唯一职责:
+     *     buildProgram3()      → drawEye3d        (3D 巨幕, 媒体 OES)
+     *     buildStandby3dProgram() → drawStandbyQuad (2D 待机纹理, 预乘 alpha)
+     *     buildLinkedProgram() → drawGrid         (畸变标定网格) */
 }

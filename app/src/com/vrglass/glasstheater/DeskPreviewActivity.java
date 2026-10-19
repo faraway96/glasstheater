@@ -182,7 +182,6 @@ public class DeskPreviewActivity extends Activity {
          *   非畸变路径仍按原逻辑用 95°。 */
         /* ★ 2026-10-18：setFovY(95f) 已删 —— 它是空操作。fovY() 里 FOV_Y_OVERRIDE
          *   默认 47.5 恒真，mFovY 从未被读过（详见 VrGlRenderer:87 注释）。 */
-        mGl.setDistFovY(47.5f);    // 畸变（正方眼缓冲）专用
         mScene = new DeskScene(this, mHost);
         mScene.setBatteryHud("预览 📱 " + phoneBattery() + "% · " + GAZE_NAMES[mGazeMode]);
         loadApps();

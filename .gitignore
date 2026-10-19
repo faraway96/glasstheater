@@ -46,12 +46,10 @@ mouseapp/build/
 .tools_dl/
 
 # 逆向取证资产(2026-10-19 git 卫生): e3b7a1e 误纳入, 不入仓
+# 华为 SDK 逆向/移植子项目(hvapp/hvapp32 源码 + so/产物)整体不入仓
 huawei_re/
-hvapp/build/
-hvapp/libs/
-hvapp32/build/
-hvapp32/libs/
-hvapp32/assets/*.bin
+hvapp/
+hvapp32/
 
 # 临时脚本(2026-10-19): 一次性调试产物, 不入仓
 tools/tmp_*.sh

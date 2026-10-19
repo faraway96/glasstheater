@@ -50,6 +50,7 @@ mouseapp/build/
 huawei_re/
 hvapp/
 hvapp32/
+arm64/
 
 # 临时脚本(2026-10-19): 一次性调试产物, 不入仓
 tools/tmp_*.sh

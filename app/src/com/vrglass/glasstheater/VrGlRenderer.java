@@ -753,12 +753,19 @@ public class VrGlRenderer {
                     /* 畸变关：直接画到 surface 的左右半屏(无离屏眼缓冲)。
                      *   场景(若有)与巨幕同样走 drawSceneEye / drawEye3d，只是目标换成半屏视口。 */
                     /* 畸变关时同样要有背景：与 cv10 分支保持**同一套语义**，
-                     * 只是把"每眼一张正方眼缓冲"换成"每眼一块半屏视口"。 */
+                     * 只是把"每眼一张正方眼缓冲"换成"每眼一块半屏视口"。
+                     *
+                     * ★ 视口必须与 drawSceneEye 完全一致：后者内部走 squareViewport()
+                     *   把半屏收成内接正方（SQUARE_FOV=47.5° ⇒ 收口必然发生）。
+                     *   背景若按整块半屏画，就会比场景多出一圈，转头时边缘露底。
+                     *   这里直接复用 squareViewport，两者不允许各算一套。 */
                     {
                         float[] V = snapshotView();
-                        final float[] projE = buildProj(mRW / 2, mRH);
-                        drawEnvSphere(0, 0, mRW / 2, mRH, projE, V);
-                        drawEnvSphere(mRW / 2, 0, mRW / 2, mRH, projE, V);
+                        final int[] vpL = squareViewport(0, 0, mRW / 2, mRH);
+                        final int[] vpR = squareViewport(mRW / 2, 0, mRW / 2, mRH);
+                        final float[] projE = buildProj(vpL[2], vpL[3]);
+                        drawEnvSphere(vpL[0], vpL[1], vpL[2], vpL[3], projE, V);
+                        drawEnvSphere(vpR[0], vpR[1], vpR[2], vpR[3], projE, V);
                         if (mScene != null) {
                             mScene.setBootRoll(rL);
                             mScene.setHeadPose(snapshotQ());

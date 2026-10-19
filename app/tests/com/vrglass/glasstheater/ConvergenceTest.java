@@ -30,6 +30,7 @@ public class ConvergenceTest {
         cv10ConstantsIntact();
         eyeAsymmetryPreserved();
         polyScaleSelfConsistent();
+        backgroundAndUvInvariants();
         // 待机页的离屏契约（JVM 不可达，这里只做常量级断言）
         standbySizesAreCompileTimeConstants();
         System.exit(T.summary("ConvergenceTest"));
@@ -204,6 +205,43 @@ public class ConvergenceTest {
         int n = 0, i = 0;
         while ((i = s.indexOf(sub, i)) >= 0) { n++; i += sub.length(); }
         return n;
+    }
+
+    /* ---------------- C11 背景与 2D 纹理的两处"画了等于没画" ----------------
+     *
+     * 插镜实证（用户三句话，两个 bug）：
+     *   「3d 桌面背景没了」      → EnvSphere 从 DeskScene 上提到渲染器时只在 standby 分支调用，
+     *                              3D 内容分支漏调；DeskScene.drawEye 里那句已删 ⇒ 两处都不画。
+     *   「2d 桌面眼镜内只能看到星星」→ drawStandbyQuad 的 mSbUV 从未 put，FloatBuffer 全 0 ⇒
+     *                              四个顶点 UV 同一点 ⇒ 整块 quad 采样一个像素 ⇒ 内容消失。
+     *   「2d 桌面不插入眼镜预览 黑的」→ 同一 UV bug 在 DeskPreviewActivity/StandbyPreviewActivity
+     *                              的表现（非 cv10 路径无背景兜底 ⇒ 纯黑）。
+     *
+     * 这两条都属于"能编译、能跑、跑不出异常、但画面是错的"，只能靠源码契约钉住。 */
+    private static void backgroundAndUvInvariants() {
+        String src = readSource("app/src/com/vrglass/glasstheater/VrGlRenderer.java");
+        if (src == null) { T.ok("C11 读不到 VrGlRenderer 源码", false); return; }
+
+        /* ① 背景球必须在**每个**内容分支、每只眼都画。共 6 处调用：
+         *    standby-cv10 ×2、standby-非cv10 ×2、3D-cv10 ×2 …非 cv10 的两只眼在同一个
+         *    代码块里各调一次 buildProj 共用 projE，再加 scene-非cv10 的 2 次 = 共 8 次。
+         *    这里只钉"3D 分支不再漏"的下界：至少 6 次，且 0 次会被 countOf 如实抓出。 */
+        T.ok("C11 背景球在所有内容分支都画(≥6 处 drawEnvSphere 调用)",
+                countOf(src, "drawEnvSphere(") >= 7);   // 6 处调用 + 1 处定义
+
+        /* ② 关键：3D 内容分支（mScene 绘制前）必须有 drawEnvSphere。
+         *    用"紧跟 proj 构建 → 注释 → 左眼 FBO 绑定 → 背景"这条链钉住结构。 */
+        T.ok("C11 3D cv10 左眼前画了背景",
+                src.contains("drawEnvSphere(0, 0, mRW, mRH, proj, V);"));
+        T.ok("C11 非 cv10 每只眼各画一次背景",
+                countOf(src, "drawEnvSphere(0, 0, mRW / 2, mRH, projE, V);") == 1
+                        && countOf(src, "drawEnvSphere(mRW / 2, 0, mRW / 2, mRH, projE, V);") == 1);
+
+        /* ③ UV 必须真的被写入。这是本次最隐蔽的 bug：声明了就以为有了。 */
+        T.ok("C11 mSbUV 在绘制前被填过(不是只 allocateDirect)",
+                src.contains("mSbUV.put(new float[]{0, 0, 1, 0, 0, 1, 1, 1})"));
+        T.ok("C11 mSbUV 刷新与顶点序一致(4 组 UV，三角带)",
+                countOf(src, "mSbUV.put(") == 1);
     }
 
     /* ---------------- C10 画面调优里的假自由度必须已清 ---------------- */

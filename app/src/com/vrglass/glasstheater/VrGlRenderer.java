@@ -716,11 +716,19 @@ public class VrGlRenderer {
                      *   不能把两只眼画进同一张纹理的左右半幅 —— 那样每眼只有半宽，
                      *   过畸变后会被横向压扁(实测症状：画面缩成圆团)。 */
                     float[] V = snapshotView();
+                    final float[] proj = buildProj(mRW, mRH);
                     /* ---- 左眼 ---- */
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mEyeFboL);
                     GLES20.glViewport(0, 0, mRW, mRH);
                     GLES20.glClearColor(0f, 0f, 0f, 1f);
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    /* ★★ 2026-10-19 修：3D 桌面/视频也必须有环境球背景。
+                     *   EnvSphere 从 DeskScene 上提到渲染器时，只在 standby 分支加了调用，
+                     *   这里（唯一的内容分支）漏了 —— DeskScene.drawEye 里那句已删，
+                     *   于是「3D 桌面背景没了」= 两个地方都不画，黑底。
+                     *   背景属于"环境"而非任何一个内容源，所以必须在渲染器里、
+                     *   在**所有内容之前**、每只眼各画一次。 */
+                    drawEnvSphere(0, 0, mRW, mRH, proj, V);
                     if (mScene != null) {
                         mScene.setHeadPose(snapshotQ());
                         mScene.setBootRoll(rL);
@@ -733,6 +741,7 @@ public class VrGlRenderer {
                     GLES20.glViewport(0, 0, mRW, mRH);
                     GLES20.glClearColor(0f, 0f, 0f, 1f);
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    drawEnvSphere(0, 0, mRW, mRH, proj, V);
                     if (mScene != null) {
                         mScene.setBootRoll(rR);
                         drawSceneEye(mScene, V, 0, 0, mRW, mRH, rR, -ipdHalf);
@@ -743,13 +752,20 @@ public class VrGlRenderer {
                 } else {
                     /* 畸变关：直接画到 surface 的左右半屏(无离屏眼缓冲)。
                      *   场景(若有)与巨幕同样走 drawSceneEye / drawEye3d，只是目标换成半屏视口。 */
-                    if (mScene != null) {
+                    /* 畸变关时同样要有背景：与 cv10 分支保持**同一套语义**，
+                     * 只是把"每眼一张正方眼缓冲"换成"每眼一块半屏视口"。 */
+                    {
                         float[] V = snapshotView();
-                        mScene.setBootRoll(rL);
-                        mScene.setHeadPose(snapshotQ());
-                        drawSceneEye(mScene, V, 0, 0, mRW / 2, mRH, rL, ipdHalf);
-                        mScene.setBootRoll(rR);
-                        drawSceneEye(mScene, V, mRW / 2, 0, mRW / 2, mRH, rR, -ipdHalf);
+                        final float[] projE = buildProj(mRW / 2, mRH);
+                        drawEnvSphere(0, 0, mRW / 2, mRH, projE, V);
+                        drawEnvSphere(mRW / 2, 0, mRW / 2, mRH, projE, V);
+                        if (mScene != null) {
+                            mScene.setBootRoll(rL);
+                            mScene.setHeadPose(snapshotQ());
+                            drawSceneEye(mScene, V, 0, 0, mRW / 2, mRH, rL, ipdHalf);
+                            mScene.setBootRoll(rR);
+                            drawSceneEye(mScene, V, mRW / 2, 0, mRW / 2, mRH, rR, -ipdHalf);
+                        }
                     }
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
                             xform, eyeLx0, cy0, eyeLx1, cy1, 0, 0, mRW / 2, mRH, eyeW, vh2b, rL, ipdHalf);
@@ -1283,7 +1299,13 @@ public class VrGlRenderer {
         GLES20.glUniformMatrix4fv(mSb3MVP, 1, false, mvp, 0);
         GLES20.glVertexAttribPointer(mSb3Pos, 3, GLES20.GL_FLOAT, false, 0, mSbM);
         GLES20.glEnableVertexAttribArray(mSb3Pos);
+        /* ★★ 2026-10-19 修：mSbUV 此前**从未被写入**（只在声明处 allocateDirect 分配，
+         *   没有任何 put）。FloatBuffer 初始全 0 ⇒ 四个顶点 UV 全是 (0,0) ⇒ 整块 quad
+         *   采样同一个像素 ⇒ 2D 内容整片丢失/变成单色块。
+         *   症状正是用户报的「2D 桌面眼镜内只能看到星星」：背景球正常，quad 画了但等于没画。
+         *   UV 必须每帧填（成本 4 个 float，可忽略），与顶点同序（三角带: 左下/右下/左上/右上）。 */
         mSbUV.position(0);
+        mSbUV.put(new float[]{0, 0, 1, 0, 0, 1, 1, 1}).position(0);
         GLES20.glVertexAttribPointer(mSb3UV, 2, GLES20.GL_FLOAT, false, 0, mSbUV);
         GLES20.glEnableVertexAttribArray(mSb3UV);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);

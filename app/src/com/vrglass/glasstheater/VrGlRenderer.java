@@ -886,14 +886,15 @@ public class VrGlRenderer {
                     q[0], q[1], q[2], q[3], nowMs - mPoseMs, G[0], G[1], G[2], G[3]));
         }
 
-        /* 巨幕 quad: 世界锚定 z=-3.0 / 半宽 1.803m(16:9 → 半高 1.014m)。
-         *  与 DeskScene 海报墙命中代理同源(hvapp32 基线: 幕布恒 3.606×2.028m)。
-         *  原「角锁定」写法(halfW = d·tan(mScreenDeg/2))在 d=3.0/62° 时逐位等于
-         *  1.8026m —— 此处直接写世界尺寸, 删掉 mDist/mScreenDeg 角锁定链。
-         *  视距由相机 -Z 平移(buildEyeView)统一控制, 巨幕顶点无需再动。
-         *  (原 Cv10 钳位段删除: 它把巨幕锁死 37.94° 使视距对巨幕失效, 现已由视距接管) */
+        /* 巨幕 quad: 世界锚定 z=-3.0, 半宽 = 修改前 Cv10 钳位后的**实际显示值**。
+         *  修改前钳位 visHalf = d·tan(47.5°/2)/1.28, d=3.0 时 = 1.0313m → 张角 37.94°,
+         *  整块落在 58.74° 渲染视锥内(转头无裁切位移), 且不遮挡 Dock/HUD/Left。
+         *  这里把 d 固定为世界锚定 3.0, 复用原钳位公式 = 逐位同修改前(零回归);
+         *  视距由相机 -Z 平移(buildEyeView)统一控制, 巨幕随场景一起远近。
+         *  (注: 上一版误把半宽写成角锁定值 1.803m/62°, 超出视锥→转头位移+遮挡, 已回退;
+         *   命中代理 mWall 尺寸保持 3.606×2.028 不变, 与修改前一致, 本次不扩大改动面) */
         final float d = 3.0f;   // 巨幕世界 z(与场景 Panel 深度序列一致, 不随视距变)
-        float halfW = 1.803f * Math.max(0.2f, mScale);
+        float halfW = d * (float) Math.tan(Math.toRadians(distBaseFovY()) / 2.0) / OVERSCAN;
         float aspect = contH > 0 ? contW / (float) contH : 16f / 9f;
         float halfH = halfW / aspect;
 

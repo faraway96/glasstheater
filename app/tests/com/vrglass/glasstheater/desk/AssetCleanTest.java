@@ -5,9 +5,10 @@ import com.vrglass.glasstheater.T;
 /**
  * DEV-ASSET-CLEAN 单元测试(2026-10-13, 纯 JVM 零 android 初始化):
  *   ① 逆向素材泄漏通路: DeskMedia 路径过滤(apk_work 等分析产物不上媒体墙);
- *   ② 程序化深空环境: 确定性、尺寸、渐变方向、星点存在、alpha 饱和(EnvSphere 绘制关 BLEND,
- *      半透明会被预乘变暗, 故必须 255)。
- * 逐像素断言保证「程序化生成」非空转 —— 生成器若退化为纯色/常量被改坏, 本类报红。
+ *   ② 环境球贴图契约: 资产路径、UFLIP 默认、球面几何(细分/半径)。
+ * 2026-10-19: 星空的程序化生成已移出 App 运行时 → tools/StarfieldGen.java(离线跑一次),
+ * App 只负责加载 assets/env/starmap.png。故原"逐像素确定性/星点分布"断言的对象已不存在,
+ * 改为钉**契约**(路径/常量), 防止误改导致运行时读不到图。
  * 注: 与本类的被测成员(EnvSphere/DeskMedia 的 static)同包, 才能访问包内可见成员。
  */
 public class AssetCleanTest {
@@ -52,66 +53,44 @@ public class AssetCleanTest {
         T.ok("F13 selection 占位符数=参数数",
                 q == DeskMedia.EXCLUDE_ARGS.length && q == 4);
 
-        // ---- ② 程序化深空环境(替代被清除的华为 env 图) ----
-        T.ok("E1 贴图尺寸(等距柱状 2:1)", EnvSphere.TEX_W == 1024 && EnvSphere.TEX_H == 512);
-        T.ok("E2 UFLIP 已复位(华为校准值不再适用)", EnvSphere.UFLIP == 0);
+        // ---- ② 环境球贴图(2026-10-19: 改为离线工具生成, 运行时只加载) ----
+        /* 生成器已移出 App 运行时(tools/StarfieldGen.java, 离线跑一次)。
+         * 本类不再测"程序化生成"的确定性/星点分布 —— 那些断言的对象已经不在 App 里。
+         * 现在能测的是**契约**(不依赖 android.graphics, 纯 JVM 可跑):
+         *   ① 资产路径固定(改了路径 App 就读不到图);
+         *   ② UFLIP 默认 0(离线图在 UV 空间直接绘制, 无需镜像);
+         *   ③ 球面几何参数未被误改。
+         * 生成器本身的正确性由 tools/StarfieldGen.java 的产物人工验收 + 视觉检查覆盖。 */
+        T.ok("E1 资产路径固定(build.sh 把 assets_vr/ 落到 assets/ 根)",
+                "env/starmap.png".equals(EnvSphere.TEX_ASSET));
+        T.ok("E2 UFLIP 默认 0(离线图无需镜像补偿)", EnvSphere.UFLIP == 0);
+        /* 球面几何:48×24 段、半径 60(far=200 内近似无穷远)。
+         * 这些是 EnvSphere 的私有常量, 改用反射读 —— 防止有人"顺手调大分辨率"把顶点数爆掉。 */
+        T.ok("E3 球面细分 48×24 未被改动", envInt("SEG_U") == 48 && envInt("SEG_V") == 24);
+        T.ok("E4 球半径 60(far=200 内)", Math.abs(envFloat("RADIUS") - 60f) < 1e-3f);
 
-        int w = EnvSphere.TEX_W, h = EnvSphere.TEX_H;
-        int[] p1 = new int[w * h];
-        int[] p2 = new int[w * h];
-        EnvSphere.buildDeepSpacePixels(p1, w, h);
-        EnvSphere.buildDeepSpacePixels(p2, w, h);
-        boolean same = true;
-        for (int i = 0; i < p1.length && same; i++) same = p1[i] == p2[i];
-        T.ok("E3 确定性(两次生成逐像素一致 → 可回归)", same);
-
-        // 渐变:天顶带亮度 ≤ 地平带, 地平带 > 天底带(天底=纯黑, 保留空间层次)
-        int zen = lum(p1, w, h, 0);
-        int hor = lum(p1, w, h, h / 2);
-        int nad = lum(p1, w, h, h - 1);
-        T.ok("E4 天顶<=地平亮度(三段渐变方向正确)", zen <= hor);
-        T.ok("E5 地平>天底(下方压黑)", hor > nad);
-        T.ok("E6 天底=纯黑", nad == 0);
-
-        // 星点:与「纯渐变参考图」逐像素比对 —— 必须真的写进了 280 颗星(否则生成器退化成纯色渐变)。
-        // 每颗星=1 核心像素 + 最多 4 晕像素 → 差异像素数应落在 [STAR_N, 5·STAR_N]。
-        int[] grad = new int[w * h];
-        for (int y = 0; y < h; y++) {
-            int c = EnvSphere.skyColor(y / (float) (h - 1));
-            for (int x = 0; x < w; x++) grad[y * w + x] = c;
-        }
-        int diff = 0, diffTop = 0;
-        for (int i = 0; i < p1.length; i++) {
-            if (p1[i] != grad[i]) {
-                diff++;
-                if (i < w * (h / 4)) diffTop++;          // 天顶 1/4 区
-            }
-        }
-        T.ok("E7 星点已写入(差异像素 ∈ [N, 5N], 实测 " + diff + ")",
-                diff >= EnvSphere.STAR_N && diff <= 5 * EnvSphere.STAR_N);
-        T.ok("E7b 天顶 1/4 区有星点(亮度权重朝上)", diffTop > 0);
-        int alphaBad = 0;
-        for (int i = 0; i < p1.length; i++) if ((p1[i] >>> 24) != 0xFF) alphaBad++;
-        T.ok("E8 全部像素 alpha=255(绘制关 BLEND, 不能半透明)", alphaBad == 0);
-
-        // 混色/钳位纯函数
-        T.ok("E9 mix 端点", EnvSphere.mix(0xFF102030, 0xFFA0B0C0, 0f) == 0xFF102030
-                && EnvSphere.mix(0xFF102030, 0xFFA0B0C0, 1f) == 0xFFA0B0C0);
-        T.ok("E10 mix 中点", EnvSphere.mix(0xFF000000, 0xFFFFFFFF, 0.5f) == 0xFF7F7F7F);
-        T.ok("E11 clamp01", EnvSphere.clamp01(-1f) == 0f
-                && EnvSphere.clamp01(2f) == 1f && EnvSphere.clamp01(0.25f) == 0.25f);
-        T.ok("E12 skyColor 端色",
-                EnvSphere.skyColor(0f) == EnvSphere.COL_ZENITH
-                        && EnvSphere.skyColor(1f) == EnvSphere.COL_NADIR
-                        && EnvSphere.skyColor(0.5f) == EnvSphere.COL_HORIZON);
+        // 混色/钳位纯函数 —— 这些已随生成器一起移出 App, 不再存在。
+        // (原 E9~E12 断言 EnvSphere.mix / clamp01 / skyColor, 现全部删除)
 
         System.exit(T.summary("AssetCleanTest"));
     }
 
-    /** 某行水平带平均亮度(0-255, 取 G 通道即可)。 */
-    private static int lum(int[] px, int w, int h, int row) {
-        long s = 0;
-        for (int x = 0; x < w; x++) s += (px[row * w + x] >> 8) & 0xFF;
-        return (int) (s / w);
+    /** 反射读 EnvSphere 的私有 static int 常量。 */
+    private static int envInt(String name) {
+        try {
+            java.lang.reflect.Field f = EnvSphere.class.getDeclaredField(name);
+            f.setAccessible(true);
+            return f.getInt(null);
+        } catch (Throwable t) { return -1; }
     }
+
+    /** 反射读 EnvSphere 的私有 static float 常量。 */
+    private static float envFloat(String name) {
+        try {
+            java.lang.reflect.Field f = EnvSphere.class.getDeclaredField(name);
+            f.setAccessible(true);
+            return f.getFloat(null);
+        } catch (Throwable t) { return -1f; }
+    }
+
 }

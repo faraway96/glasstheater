@@ -2,6 +2,7 @@ package com.vrglass.glasstheater.desk;
 
 import android.content.res.AssetManager;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.opengl.GLES20;
 import android.opengl.Matrix;
 
@@ -11,36 +12,41 @@ import java.nio.FloatBuffer;
 import java.nio.ShortBuffer;
 
 /**
- * 环境球(docs/06 §1 第 1 层):48×24 段程序化球面, 只随视角旋转
+ * 环境球(docs/06 §1 第 1 层):48×24 段球面, 只随视角旋转
  * (球心=用户头位, 位于无穷远 → 不随位移, 仅 V 旋转部分起作用)。
  * 向内贴图:索引绕序反转(背面朝外剔除保持默认);UV 经度 0..1, 纬度 0..1。
  *
- * **DEV-ASSET-CLEAN(2026-10-13)**:原贴图 `env/cam20_R_144.png`(华为逆向, 2048² 白色展馆照片)
- * 已随全部逆向素材清除。本类改为**程序化深空环境**(DES-06 §6-N2「深空档」路线):
- * {@link #buildDeepSpaceBitmap()} 用代码生成 1024×512 深空渐变 + 280 星点, 零素材文件。
- * 素材加载接口 {@link #loadBitmap(Bitmap)} 原样保留——将来接自有全景照片时仍从这一缝进入。
- * 球面几何(SEG_U/SEG_V/RADIUS/索引绕序/剥平移)与素材无关, 本次零改动。
+ * <h3>背景贴图来源(2026-10-19 改为离线生成 + 素材加载)</h3>
+ * 原为 {@code buildDeepSpacePixels()} 在**手机端**逐像素程序化生成(1024×512 / 280 星)。
+ * 两个问题:①分辨率不足以支撑 47.5° 视场(视野内仅 135px, 放大 11.8 倍 → 星点糊成光斑);
+ * ②每次冷启动都要重算。
+ *
+ * <p>现改为**离线工具生成一次, 运行时只加载**:
+ * <pre>
+ *   生成: java tools/StarfieldGen.java assets_vr/env/starmap.png 4096 2048
+ *   打包: build.sh -A assets_vr → APK assets/env/starmap.png
+ *   加载: {@link #load(AssetManager)} 读这张 PNG
+ * </pre>
+ * 生成器**完全不在 App 运行时里**——本类只做"读图 + 上球", 零生成成本。
+ * 4K 贴图在视野内有 540px(放大 3.0 倍), 星点仍是干净圆点。
+ *
+ * <p>素材替换缝 {@link #loadBitmap(Bitmap)} 保留:换成自有全景照片时仍从这一缝进入。
+ * 球面几何(SEG_U/SEG_V/RADIUS/索引绕序/剥平移)与素材无关。
  */
 public class EnvSphere {
     private static final int SEG_U = 48, SEG_V = 24;
     private static final float RADIUS = 60f;         // far=200 内, 近似无穷远
+
+    /** 背景贴图在 APK assets 里的路径(build.sh 把 assets_vr/ 的内容落到 assets/ 根)。 */
+    public static final String TEX_ASSET = "env/starmap.png";
+
     /**
-     * U 镜像开关。**DEV-ASSET-CLEAN 已复位为 0**:
-     * 原值 1 是按华为 cam20_R 实拍全景「实测校准」出来的镜像补偿(见旧注释)。
-     * 素材清除后贴图由 {@link #buildDeepSpaceBitmap()} 在 UV 空间直接生成(经度 0 → 正前方 -Z,
-     * 与 build() 的顶点映射同源), 无需任何镜像 → 复位 0。
-     * 若将来换**自有全景照片**出现左右镜像, 改回 1 即可(单点开关, 无需改几何)。
+     * U 镜像开关。**默认 0**:
+     * 离线生成的贴图在 UV 空间直接按"经度 0 → 正前方 -Z"绘制, 与 {@link #build()} 的
+     * 顶点映射同源, 无需镜像。若将来换**自有全景照片**出现左右镜像, 改回 1 即可
+     * (单点开关, 无需改几何)。
      */
     public static volatile int UFLIP = 0;
-
-    /** 程序化深空环境贴图规格(等距柱状 2:1;1024×512=2MB, 相对华为图 2048²=16MB 省 8×)。 */
-    static final int TEX_W = 1024, TEX_H = 512;
-    /** 星点数量(DES-06 §6-N2 定案量级 280)。 */
-    static final int STAR_N = 280;
-    /* 深空三档基准色:天顶近黑偏蓝 → 地平微亮(留一点空间层次) → 天底纯黑 */
-    static final int COL_ZENITH  = 0xFF06070C;
-    static final int COL_HORIZON = 0xFF14161F;
-    static final int COL_NADIR   = 0xFF000000;
 
     private FloatBuffer mVtx, mUV;
     private ShortBuffer mIdx;
@@ -54,17 +60,25 @@ public class EnvSphere {
     }
 
     /**
-     * GL 线程装载环境(DES-06 §3.2 双轨制素材替换接口)。**DEV-ASSET-CLEAN**:
-     * 原先读华为 cam20_R 贴图, 素材清除后改为程序化深空环境(零素材依赖, 永不失败)。
-     * 形参 am 保留不删:调用点 DeskScene.ensureLoaded() 无需改动, 将来接自有全景图从此处进。
+     * GL 线程装载环境贴图(从 APK assets 读离线生成的星空图)。
+     *
+     * <p>形参 am 保留: 调用点 DeskScene.ensureLoaded() 无需改动。
+     * 读不到/解码失败时返回 false, 本球不绘制(调用方画面只剩内容, 不会崩)。
      */
     public boolean load(AssetManager am) {
-        return loadProgrammatic();
-    }
-
-    /** 程序化深空环境装载(零素材;生成在 Java 堆, 上传后立即回收)。 */
-    public boolean loadProgrammatic() {
-        return loadBitmap(buildDeepSpaceBitmap());
+        if (am == null) return false;
+        Bitmap b = null;
+        try {
+            b = BitmapFactory.decodeStream(am.open(TEX_ASSET));
+        } catch (Throwable t) {
+            android.util.Log.w("EnvSphere", "环境贴图读取失败: " + TEX_ASSET, t);
+        }
+        if (b == null) {
+            android.util.Log.w("EnvSphere", "环境贴图缺失: " + TEX_ASSET
+                    + "(跑 tools/StarfieldGen.java 生成)");
+            return false;
+        }
+        return loadBitmap(b);
     }
 
     /** 素材替换缝:任意 Bitmap 上球(自有全景图用;null/false 直通)。复用 DeskGL 单点纹理路径。 */
@@ -79,81 +93,8 @@ public class EnvSphere {
         return true;
     }
 
-    /* ================= 程序化深空环境生成(纯函数, 可单测) ================= */
-
-    /**
-     * 生成深空环境位图:垂直渐变(天顶→地平→天底) + 确定性星点。
-     * 星点用固定种子 → 每次生成逐像素一致(可回归、可截图对照, 无需素材文件)。
-     * 星点写 **alpha=255**、靠**混色实现变暗**而非半透明:EnvSphere.draw 关闭 GL_BLEND,
-     * alpha 不参与合成, 半透明只会被预乘逻辑变暗出错;混色语义精确且与球面绘制一致。
-     */
-    static Bitmap buildDeepSpaceBitmap() {
-        int[] px = new int[TEX_W * TEX_H];
-        buildDeepSpacePixels(px, TEX_W, TEX_H);
-        return Bitmap.createBitmap(px, TEX_W, TEX_H, Bitmap.Config.ARGB_8888);
-    }
-
-    /**
-     * 深空像素生成(**纯函数**:只写 int[] 像素数组, 不碰 android.graphics)——
-     * 便于纯 JVM 单测逐像素回归(见 app/tests/AssetCleanTest)。
-     */
-    static void buildDeepSpacePixels(int[] px, int w, int h) {
-        for (int y = 0; y < h; y++) {
-            int c = skyColor(y / (float) (h - 1));          // v:0=天顶 1=天底
-            int row = y * w;
-            for (int x = 0; x < w; x++) px[row + x] = c;
-        }
-        java.util.Random rnd = new java.util.Random(0x5EEDL);   // 固定种子=确定性
-        for (int i = 0; i < STAR_N; i++) {
-            int sx = rnd.nextInt(w);
-            int sy = rnd.nextInt(h);
-            float v = sy / (float) (h - 1);
-            float up = 1f - v;                                    // 天顶方向权重
-            float bright = (0.25f + 0.75f * rnd.nextFloat())
-                    * (0.10f + 0.90f * up * up);                  // 越靠天顶越亮
-            int tint = rnd.nextInt(3);
-            int tr = 255, tg = 255, tb = 255;
-            if (tint == 1) { tr = 200; tg = 216; tb = 255; }       // 冷白
-            else if (tint == 2) { tr = 255; tg = 236; tb = 210; }  // 暖白
-            int base = skyColor(v);
-            int star = (0xFF << 24) | (tr << 16) | (tg << 8) | tb;
-            int core = mix(base, star, clamp01(bright));
-            int halo = mix(base, star, clamp01(bright * 0.30f));
-            put(px, w, h, sx, sy, core);
-            put(px, w, h, sx - 1, sy, halo);
-            put(px, w, h, sx + 1, sy, halo);
-            put(px, w, h, sx, sy - 1, halo);
-            put(px, w, h, sx, sy + 1, halo);
-        }
-    }
-
-    /** 纬度色:2 段线性渐变(天顶→地平 0.5→天底)。v 已钳到 [0,1]。 */
-    static int skyColor(float v) {
-        v = clamp01(v);
-        if (v < 0.5f) return mix(COL_ZENITH, COL_HORIZON, v / 0.5f);
-        return mix(COL_HORIZON, COL_NADIR, (v - 0.5f) / 0.5f);
-    }
-
-    /** 线性混色:t=0→a, t=1→b(逐通道, 含 alpha)。 */
-    static int mix(int a, int b, float t) {
-        t = clamp01(t);
-        int aa = (a >>> 24) & 0xFF, ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
-        int ba = (b >>> 24) & 0xFF, br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF;
-        int ra = (int) (aa + (ba - aa) * t);
-        int rr = (int) (ar + (br - ar) * t);
-        int rg = (int) (ag + (bg - ag) * t);
-        int rb = (int) (ab + (bb - ab) * t);
-        return (ra << 24) | (rr << 16) | (rg << 8) | rb;
-    }
-
-    static float clamp01(float v) { return v < 0f ? 0f : (v > 1f ? 1f : v); }
-
-    /** 写像素(越界安全:x 环回(经度无缝), y 越界丢弃)。 */
-    private static void put(int[] px, int w, int h, int x, int y, int c) {
-        if (y < 0 || y >= h) return;
-        x = ((x % w) + w) % w;                 // 经度方向环回 → 全景接缝无缝
-        px[y * w + x] = c;
-    }
+    /** 贴图是否已就绪(诊断/自测只读)。 */
+    public boolean ready() { return mTex != 0; }
 
     private void build() {
         int cols = SEG_U + 1, rows = SEG_V + 1;

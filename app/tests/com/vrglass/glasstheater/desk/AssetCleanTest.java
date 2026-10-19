@@ -72,6 +72,23 @@ public class AssetCleanTest {
         // 混色/钳位纯函数 —— 这些已随生成器一起移出 App, 不再存在。
         // (原 E9~E12 断言 EnvSphere.mix / clamp01 / skyColor, 现全部删除)
 
+        /* ---- ③ 生成器观感契约(2026-10-19 回退"太花"那版) ----
+         * 四层(星云+银河+9000星)版真机实测太花, 已回退为"渐变+稀疏星点"两层。
+         * 生成器在 tools/ 下、不在 App 运行时内, 无法链接调用, 只能读源码钉契约。
+         * 目的: 防止下次有人"顺手把星空做丰富点"又把背景变成壁纸。 */
+        String gen = readRepo("tools/StarfieldGen.java");
+        if (gen == null) {
+            T.ok("E5 读不到 tools/StarfieldGen.java", false);
+        } else {
+            T.ok("E5 星点数保持稀疏(300, 视野内约 10 颗)",
+                    gen.contains("private static final int STAR_COUNT = 300;"));
+            T.ok("E6 星云层已删(禁止回归成壁纸)",
+                    !gen.contains("addNebula") && !gen.contains("buildNoiseField"));
+            T.ok("E7 银河带已删", !gen.contains("galacticDensity") && !gen.contains("addGalactic"));
+            T.ok("E8 仅保留底色+星点两层",
+                    gen.contains("层1: 逐像素底色") && gen.contains("层2: 星点"));
+        }
+
         System.exit(T.summary("AssetCleanTest"));
     }
 
@@ -91,6 +108,21 @@ public class AssetCleanTest {
             f.setAccessible(true);
             return f.getFloat(null);
         } catch (Throwable t) { return -1f; }
+    }
+
+    /** 从工程根起读仓内文本文件(测试运行目录可能是 app/ 或仓库根, 逐级上溯)。 */
+    private static String readRepo(String rel) {
+        java.io.File dir = new java.io.File(".").getAbsoluteFile();
+        for (int i = 0; i < 6 && dir != null; i++) {
+            java.io.File f = new java.io.File(dir, rel);
+            if (f.isFile()) {
+                try {
+                    return new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8");
+                } catch (Throwable ignored) { }
+            }
+            dir = dir.getParentFile();
+        }
+        return null;
     }
 
 }

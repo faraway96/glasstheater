@@ -9,7 +9,7 @@
  * 零 Java;图形走 XR_KHR_opengl_es_enable 的 GL-texture swapchain 路径(hello_xr
  * OpenGLES 插件同款),不依赖 XR_KHR_android_surface_swapchain。
  *
- * 头文件依据:apk_work/monado_study/monado/src/external/openxr_includes/openxr/
+ * 头文件依据:/storage/emulated/0/Aicode/Vrglass_re/monado_study/monado/src/external/openxr_includes/openxr/
  * (Monado a6d31c6 vendored,OpenXR 1.1.58)。
  * 状态:结构/枚举名已对照 vendored 头逐一核实;**未做编译与真机验证**(本机无 NDK/clang,
  * 见 xr/hello/README.md 验证状态节)——装机调试期标「P1b」处为预期打磨点。

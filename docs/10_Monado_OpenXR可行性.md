@@ -2,10 +2,11 @@
 
 > 研究日期:2026-10-08
 > 研究方法:克隆并逐文件精读两个参考仓库 + 抓取上游 Monado 锁定 commit 源码 + 对照本项目已验证事实
-> 素材位置:`apk_work/monado_study/`(HuaweiVRGlass-ALVR、phonexr、monado_upstream/ 上游关键文件)
+> 素材位置:`/storage/emulated/0/Aicode/Vrglass_re/monado_study/`(HuaweiVRGlass-ALVR、phonexr、monado_upstream/ 上游关键文件)
 > 证据等级标注:**[实证]**=源码/文档原文可查;**[推测]**=基于实证的推断,未真机验证;**[待验证]**=必须真机/真环境确认
 > **修订(2026-10-09,PM 落笔)**:「hidraw root」为 RE 期遗产措辞,与产品现状不符——产品 ImuReader 实走 **USB Host API 免 root**(`UsbManager.openDevice + claimInterface(true) + UsbRequest` 阻塞读,见 `ImuReader.java`;docs/02「工程化首选…免 root」早有定案)。全文相关表述已同步更正;原风险②「hidraw root 进程架构」降级重写为「IMU→runtime 进程通路设计」(壳 app 持 USB claim 经 localhost UDP 喂 runtime,或 in-process 直调——均免 root,不触产品零 root 红线)。
 > **修订(2026-10-10,PM 落笔)**:「70Hz」表述定源勘误——CV10 EDID 实报 **90/70 双模式(3200×1600,默认 90Hz)**;「锁 70」实为华为手机内核 DP 驱动行为:EDID 名前缀匹配 "HUAWEIAV02/03"→dptx_vr=true→强制 70Hz 屏蔽 90(`dp_irq.c PREFERRED_FPS_OF_VR_MODE 70`,EXP-09 实证)。**OneUI 等非华为机=标准 DP 仲裁走 90Hz,用户态无换频途径**(SF set-user-preferred 实测无效)。GlassTheater 按 **90Hz 设计为终审基线**;本文各处「70Hz 锁帧/70fps」按「华为机 70/本机 90,帧率配置项双档可配」理解。displayId 为动态枚举(实测 9→10 重插漂移),严禁写死。详见 `docs/pm/reports/探索组_EXP-09_眼镜时序模式选择_20261010.md`。
+> **修订(2026-10-15,素材整理)**:本文素材目录已**移出工作区**——由 `apk_work/monado_study/` 迁至 `/storage/emulated/0/Aicode/Vrglass_re/monado_study/`(224M/3064 文件,内容不变;同 f2fs 内原子 rename)。理由:该目录是 git 克隆的**素材**,不是工作区交付物,却使全树遍历类操作(glob/find)在同一 FUSE 卷上白跑 3000+ 文件。文内引用路径已全部同步改写(grep 实测：除本说明自身的引述外，旧路径残留 0)。**交叉引用提示**:本目录与 `Vrglass/` 是并列关系,`docs/pm` 下历史报告若见相对写法 `apk_work/monado_study/`,均指新位置。
 
 ---
 
@@ -22,7 +23,7 @@
 
 ## 1. HuaweiVRGlass-ALVR 架构解析
 
-> 仓库:`apk_work/monado_study/HuaweiVRGlass-ALVR`(单 commit:`a4e7576 feat(huawei): normalize thumbsticks and scale video defaults`,基于 ALVR v20.14.1)
+> 仓库:`/storage/emulated/0/Aicode/Vrglass_re/monado_study/HuaweiVRGlass-ALVR`(单 commit:`a4e7576 feat(huawei): normalize thumbsticks and scale video defaults`,基于 ALVR v20.14.1)
 > 规模:alvr 全 Rust 代码约 **38,400 行**;`client_openxr` 约 **5,500 行**,其中华为专版自增代码约 **350 行 Rust**(huawei_runtime.rs 56 行 + huawei_input.rs 68 行 + huawei_activity.rs 99 行 + lib.rs/interaction.rs/stream.rs 中的华为分支)+ 约 700 行 PowerShell 构建脚本 + Java Activity 2 个。
 
 ### 1.1 它是什么【实证】
@@ -82,7 +83,7 @@ ALVR(PC→安卓串流客户端)的华为专版 fork。README 明确写"目标�
 
 ## 2. PhoneXR 架构解析(Monado-on-Android)
 
-> 仓库:`apk_work/monado_study/phonexr`(commit `2026-09-27`);Monado 锁定 commit `a6d31c6c1ce5ab54c6a897328f963571a757e4e7`(见 `openxr-runtime/MONADO_COMMIT`)
+> 仓库:`/storage/emulated/0/Aicode/Vrglass_re/monado_study/phonexr`(commit `2026-09-27`);Monado 锁定 commit `a6d31c6c1ce5ab54c6a897328f963571a757e4e7`(见 `openxr-runtime/MONADO_COMMIT`)
 > 规模:主 app ~110 个 Kotlin 文件 ≈ 25,000 行(Cardboard Hands:相机手部追踪/Joy-Con/播放器);**Monado 集成 patch 仅 473 行(新增约 375 行)**;另有 gearvr-shim(VrApi→OpenXR 兼容层)约 2,725 行 C++。
 
 ### 2.1 总体架构【实证】
@@ -196,7 +197,7 @@ ALVR(PC→安卓串流客户端)的华为专版 fork。README 明确写"目标�
 
 | # | 更新 | 等级 | 依据 |
 | --- | --- | --- | --- |
-| 1 | 上游 commit 追踪:锁 commit 已落地为 CI 常量 + 242 行 patch(干净 a6d31c6 树 `git apply --check` 过);且素材树 `apk_work/monado_study/monado/` 即该 commit,未来 rebase 有本地基准 | 低→更低 | `xr/patch/monado-glasstheater-p1a.patch`;EXP-08 报告 §5 |
+| 1 | 上游 commit 追踪:锁 commit 已落地为 CI 常量 + 242 行 patch(干净 a6d31c6 树 `git apply --check` 过);且素材树 `/storage/emulated/0/Aicode/Vrglass_re/monado_study/monado/` 即该 commit,未来 rebase 有本地基准 | 低→更低 | `xr/patch/monado-glasstheater-p1a.patch`;EXP-08 报告 §5 |
 | 2 | 显示适配:P1 阶段**显示零 patch 成立**——上游 comp_window_android.c 硬编码 display_id=0 恰=P1「手机屏预览」形态;改 display_id 工作纯推至 P3 | 高(不变,P1 面收窄) | monado_upstream/comp_window_android.c L95 |
 | 3 | 新增:CI 单点依赖 gitlab.freedesktop.org(全量 clone 含 tags,数百 MB);workflow 已带 checkout/gradle cache,失败显式报错可换镜像 | 新·低 | xr/workflows/glasstheater-runtime-build.yml |
 | 4 | 新增:hello_xr Android gradle task 名未经实跑 | 新·低 | workflow 该 job `continue-on-error`,不影响主产物 |
@@ -249,6 +250,8 @@ Z Flip5 (SD 8 Gen 2, KernelSU, LSPosed)
 
 1. **手柄无角速度**:BLE 20B 帧只有加计+磁计 → 3DoF 姿态只能 accel+mag 融合,yaw 依赖 mag 约束,上限就是"指方向"级:快速甩动会失锁、磁环境差会偏航。xrt_device 报 orientation 时**不要**伪造 angular velocity,预测只做 1 帧内插。指针类交互必须容忍此精度(参考 docs/09 官方算法的阻尼思路)。
 2. **Z Flip5 非华为**:官方栈(HUAWEI VR SDK Service、6DoF Gaming Kit、HiSilicon 解码器、华为 OpenXR runtime)全部不可用;任何方案不得引入对它们的运行时依赖。ALVR 专版仓库只当"参数表 + 串流备选"用。
+   > **范围澄清(2026-10-14,用户决策)**:本条**只约束产品主线**。华为库移植走**独立 app**(`hvapp/`,零耦合、可单独删除)属**例外**——允许上 CI 私有仓,**不进公开仓、不进对外发布产物**。见 `STATE.md §10.8` 与 `DES-12`。
+   > 另:`libvrsdk` 经取证**不依赖华为服务进程**(渲染在**调用者进程**,`DT_NEEDED` 仅 `libipcclient`+系统 GL 栈),故它不是"官方栈运行时依赖",而是可独立加载的客户端渲染库(见 `EXP-HVPORT-2`)。
 3. **眼镜 IMU 数据质量极佳**(1021Hz、9 轴、float、完整定标、重力归一化):这是相对 PhoneXR 手机传感器(典型 60~200Hz,且上游只订阅 accel+gyro)的代差优势——头动质量不应劣于任何手机方案;融合器值得投入(含 mag 的 9 轴融合 + 预测),不必沿用 m_imu_3dof 的无 mag 3DoF。
 4. **显示通路已验证**:Presentation/Surface → CV10 SBS 双眼已实测可用;每眼 90° 物理方向 + Y 镜像规律已掌握(ALVR 侧也独立印证了同一组现象)。Monado 显示 patch 的不确定性仅在于"合成器悬浮窗通路"而非"CV10 屏本身"。
 5. **root 边界(2026-10-09 修正)**:产品 IMU 读流经 USB Host API,**免 root**——产品零 root 红线不受影响;runtime 与壳 app 间的数据通道(UDP 桥)要设计成可降级(桥断开 → 头显报 lost 追踪而不是崩溃)。
@@ -261,7 +264,7 @@ Z Flip5 (SD 8 Gen 2, KernelSU, LSPosed)
 ### 源码实证(本仓库内可复核)
 - ALVR 项目为华为手机 + 华为专有 runtime 路线,无任何 Monado 驱动代码:`HUAWEI_VR_GLASS.md` 全文、`huawei_runtime.rs`(LibUpdateClient.runUpdate)、`prepare-huawei-openxr.ps1`(HVRSDK libxr_loader.so SHA256 校验)、`Cargo.toml`(openxrs-huawei fork,huawei-loader-linked)。
 - PhoneXR 为 Monado 路线:`openxr-runtime/monado-phonexr.patch` 全文(473 行)、`MONADO_COMMIT=a6d31c6`、`build_runtime_apk.py`(apktool 换皮+broker 注入+签名)、`broker/.../RuntimeBroker.java`(org.khronos.openxr.system_runtime_broker 协议)、`vrapi-driver/.../DriverLoader.java` + `gearvr-shim/STATUS.txt`(VrApi 兼容层、104 符号)。
-- 上游 Monado(commit a6d31c6)机制:`android_sensors.c`(ASensor accel+gyro → m_imu_3dof 3DoF + Cardboard profile FOV)、`comp_window_android.c`(display_id=0 硬编码)、`android_custom_surface.cpp`(out-of-process 经 DisplayManager+TYPE_APPLICATION_OVERLAY 支持任意 display_id)、`openxr_target_CMakeLists.txt`(in-process 链接 comp_main;out-of-process 链 ipc_client)、`openxr_android/build.gradle`(gradle+cmake 双 flavor)。文件均存 `apk_work/monado_study/monado_upstream/`。
+- 上游 Monado(commit a6d31c6)机制:`android_sensors.c`(ASensor accel+gyro → m_imu_3dof 3DoF + Cardboard profile FOV)、`comp_window_android.c`(display_id=0 硬编码)、`android_custom_surface.cpp`(out-of-process 经 DisplayManager+TYPE_APPLICATION_OVERLAY 支持任意 display_id)、`openxr_target_CMakeLists.txt`(in-process 链接 comp_main;out-of-process 链 ipc_client)、`openxr_android/build.gradle`(gradle+cmake 双 flavor)。文件均存 `/storage/emulated/0/Aicode/Vrglass_re/monado_study/monado_upstream/`。
 - 华为桌面解包资产:`apk_work/extract/assets/bin/Data/Managed/HVRCORE.dll` 存在,与 ALVR 文档"华为 Unity SDK 以 0.5 为摇杆中心"的表述方向一致(未做 IL 反编译逐句核对)。
 
 ### 推测(有依据,未实测)
@@ -282,4 +285,4 @@ Z Flip5 (SD 8 Gen 2, KernelSU, LSPosed)
 
 - 克隆:`git clone --depth 1 https://github.com/LHT02/HuaweiVRGlass-ALVR.git` / `https://github.com/samrat1games/phonexr.git`(均成功)
 - 上游抓取:`https://gitlab.freedesktop.org/api/v4/projects/monado%2Fmonado/repository/tree?ref=a6d31c6...` 与 `-/raw/a6d31c6.../<path>`
-- 关键文件本地副本:`apk_work/monado_study/monado_upstream/`(android_sensors.c、comp_window_android.c、android_custom_surface.cpp、MonadoView.java、openxr_android build.gradle、openxr target CMakeLists)
+- 关键文件本地副本:`/storage/emulated/0/Aicode/Vrglass_re/monado_study/monado_upstream/`(android_sensors.c、comp_window_android.c、android_custom_surface.cpp、MonadoView.java、openxr_android build.gradle、openxr target CMakeLists)

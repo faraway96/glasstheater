@@ -211,34 +211,49 @@ public class DiagnosticsActivity extends Activity {
      *  2D 内容大小 0.50-1.00(0.02 步进)拖动即时生效+松手落盘(ConfigStore 留痕);
      *  恢复默认=FOV 78 + 距离 4.5 + 内容 0.72。FOV/距离/内容三钮相互解耦。 ---- */
     private void bindTuneCard() {
-        /* ★ 2026-10-18 收敛：本卡从 4 行砍到 1 行。
-         *   删掉 FOV（Cv10 下 fovY() 彻底不生效）、巨幕距离（只动一块面板，语义错）、
-         *   瞳距（场景侧没有 eyeX，开了只有巨幕有视差）——理由见 layout 同址长注释。
-         *   留下的「视距」= 原 2D 内容大小，是**内容层**缩放，与光学无关。 */
+        /* ★ 场景距离(视距)统一旋钮：一个滑块同时映射 3D 场景距离(SCENE_Z 米)与
+         *   2D 待机内容占比(CONTENT_SCALE 比例)。两套数学不能硬合并(透视 vs 正交满幅)，
+         *   但感知上合并成一个「视距」：值越大 = 内容越近越大。
+         *   映射(滑块 p 0..25, t=p/25)：
+         *     SCENE_Z        = 6.0 - 4.0*t   (t=0 远 6.0m, t=1 近 2.0m)
+         *     CONTENT_SCALE  = 0.5 + 0.5*t   (t=0 远 0.50, t=1 近 1.00)
+         *   默认档以 SCENE_Z=3.0(硬基线深度序列)为唯一锚 → t=0.75 → CONTENT_SCALE=0.875。
+         *   注: 2D 待机离屏路径原漏乘 CONTENT_SCALE(满幅显示), 本次已修复; 修复后
+         *   2D 默认观感本身就会变, 0.875 是「视距 3.0m」下的等效占比, 真机可再微调。 */
         final android.widget.SeekBar cs = (android.widget.SeekBar) findViewById(R.id.tune_cs);
         final android.widget.TextView csSt = (android.widget.TextView) findViewById(R.id.tune_cs_state);
-        cs.setProgress((int) ((StandbyView.CONTENT_SCALE - 0.5f) / 0.02f + 0.5f));
+        cs.setProgress((int) Math.round(sceneZToT(VrGlRenderer.sceneZ()) * 25f));
         csSt.setText(csLabel());
         cs.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean fromUser) {
-                StandbyView.CONTENT_SCALE = 0.5f + p * 0.02f;   // 拖动即时生效(静态旋钮, 2D 帧重绘读)
+                float t = p / 25f;
+                VrGlRenderer.setSceneZ(6.0f - 4.0f * t);              // 静态旋钮, 渲染 loop 每帧读
+                StandbyView.CONTENT_SCALE = 0.5f + 0.5f * t;          // 2D 帧重绘读(离屏已补 scale)
                 csSt.setText(csLabel());
             }
             @Override public void onStartTrackingTouch(android.widget.SeekBar sb) { }
             @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {
-                ConfigStore.journalContentScale(StandbyView.CONTENT_SCALE);   // 松手落盘留痕
+                ConfigStore.journalSceneZ(VrGlRenderer.sceneZ());
+                ConfigStore.journalContentScale(StandbyView.CONTENT_SCALE);
             }
         });
         findViewById(R.id.tune_reset).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                StandbyView.CONTENT_SCALE = 0.72f;
-                ConfigStore.journalContentScale(0.72f);
-                cs.setProgress(11);
+                VrGlRenderer.setSceneZ(3.0f);
+                StandbyView.CONTENT_SCALE = 0.875f;   // t=0.75 跟随默认视距
+                ConfigStore.journalSceneZ(3.0f);
+                ConfigStore.journalContentScale(0.875f);
+                cs.setProgress((int) Math.round(sceneZToT(3.0f) * 25f));
                 csSt.setText(csLabel());
-                toast("已恢复默认: 视距 0.72");
+                toast("已恢复默认: 场景距离 3.0m");
             }
         });
         bindDistortSwitch();
+    }
+
+    /** SCENE_Z(米) → 滑块 t(0..1), 与 setSceneZ 的映射互为反函数。 */
+    private static float sceneZToT(float z) {
+        return (6.0f - z) / 4.0f;
     }
 
     /* ---- 原厂畸变预校正开关（Cv10Pipeline）----
@@ -268,11 +283,11 @@ public class DiagnosticsActivity extends Activity {
     /* fovCur/fovLabel/wallLabel/ipdLabel 已随对应控件删除（2026-10-18 收敛）。
      * 它们的消费者只有那三个滑块，滑块没了就是死代码。 */
 
-    /** 视距：值越大 = 内容占视野越多 = 看起来越近。0.50(远)–1.00(近)，默认 0.72。 */
+    /** 视距：值越大 = 场景越近。SCENE_Z 2.0(近)–6.0(远)，默认 3.0m。 */
     private String csLabel() {
-        float s = StandbyView.CONTENT_SCALE;
-        return "视距: " + String.format("%.2f", s) + "(默认 0.72)"
-                + (Math.abs(s - 0.72f) < 0.001f ? "" : " · 已改");
+        float z = VrGlRenderer.sceneZ();
+        return "视距: " + String.format("%.2f", z) + "m(默认 3.0)"
+                + (Math.abs(z - 3.0f) < 0.001f ? "" : " · 已改");
     }
 
     private void toast(String s) {

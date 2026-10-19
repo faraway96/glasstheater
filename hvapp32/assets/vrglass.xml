@@ -1,0 +1,255 @@
+<!-- <?xml version="1.0"?> -->
+<!-- intrinsic and extrinsic of Camera and IMU Parameters -->
+<models>
+	<!-- slam算法配置参数-->
+	<Common>
+		<!-- LOG_PERFORM_switch,LOG_VERBOSE_switch,LOG_DEBUG_switch,LOG_INFO_switch,LOG_WARN_switch,LOG_ERROR_switch -->
+        <logLevelSwitch>[ 0;0;0;0;1;1 ]</logLevelSwitch>
+		<!-- FRAMEWORK_MODULE_switch,FEATURE_MODULE_switch,TRACKING_MODULE_switch,MAPPING_MODULE_switch,SMOOTH_MODULE_switch -->
+		<logModuleSwitch>[ 1; 1; 1; 1; 1 ]</logModuleSwitch>
+		<!-- DDK_FEATURE = 0,SLAM_FEATURE = 1,SLAM_SIMULATE_DDK_FEATURE = 2 -->
+		<featureProcType>0</featureProcType>
+		<!-- ORB_FAST = 0, KREAF_GOE = 1, KREAK_FAST = 2 -->
+		<featureType>2</featureType>
+		<!-- 标定文件格式版本 -->
+		<version>1</version>
+		<AlgorithmVersion>v4.0+20210331+v928.01+V1.0</AlgorithmVersion>
+        <CameraAlgorithmVersion>v4.0+20210331+v928.01+V1.0</CameraAlgorithmVersion>
+		<!-- 头动SN -->
+		<CameraSN>BBGYPD2119J00317</CameraSN>
+		<!--左手柄 [标定程序版本]+[标定日期]+[OV固件版本]+[蓝牙固件版本] -->
+		<leftHandlerAlgorithmVersion>v4.0+20210331+v928.01+V1.0</leftHandlerAlgorithmVersion>
+		<!-- 左手柄SN -->
+		<leftHandlerSN>BBGYPD2119J00317</leftHandlerSN>
+		<!--右手柄 [标定程序版本]+[标定日期]+[OV固件版本]+[蓝牙固件版本] -->
+		<rightHandlerAlgorithmVersion>v4.0+20210331+v928.01+V1.0</rightHandlerAlgorithmVersion>
+		<!-- 右手柄SN -->
+		<rightHandlerSN>BBGYPD2119J00317</rightHandlerSN>
+	</Common>
+	<!-- slam多目标定参数，不同模组厂+imu就是一个标定系列-->
+	<FOXCONN-ST CameraNum="2">
+		<Camera0_model name="imx600"  version="">
+			<width>640</width>
+			<height>480</height>
+			<!-- slam 处理帧率 -->
+			<fps>15</fps>
+			<!-- camera Id -->
+			<cameraid>0</cameraid>
+			<!-- camera Shutter类型和时间戳位置: 0=global shutter, 1=rolling shutter Rof-->
+			<rollingMode>0</rollingMode>
+			<!-- camera rolling shutter时间 -->
+			<rsReadoutTime> 0.0 </rsReadoutTime>
+			<!-- camera 标定时的曝光时间 -->
+			<calibTShiftAETimeSec>0.01</calibTShiftAETimeSec>
+			<!-- camera 与 imu之间的timedelay -->
+            <delayCam2IMU>-0.0298799</delayCam2IMU>
+			<!-- camera 内参fx fy cx cy -->
+            <intrinsic> [ 234.758;234.958;315.819;245.553 ] </intrinsic>
+			<!-- 是否需要去畸变 -->
+			<needUndist>1</needUndist>
+			<!-- camera distortion mode: 0=DistortedPinhole, 1=EquidistantPinhole-->
+			<distorbMode>1</distorbMode>
+			<!-- camera 畸变参数（不同的畸变模型用的参数不一样），k1\k2\k3\p1\p2\k4\k5\k6 -->
+            <distorbParms> [   0.270683;  -0.23554;         0; 0.0979686;-0.0180274;         0;         0;         0 ] </distorbParms>
+			<!-- camera 标定时AF code -->
+			<calibrationAFCode>0</calibrationAFCode>
+			<!-- camera AF补偿系数 -->
+			<afCompencateParms>[ 0.0; 0.0; 0.0; 0.0]</afCompencateParms>
+			 <!-- from camera to imu (T_ic translation, rotation): x, y, z, w, tx, ty ,tz-->
+            <extrinsicTbc> [    0.619745;   0.758136;   -0.13004;   0.155678;0.000625192; -0.0854501; 0.00231013 ] </extrinsicTbc>
+			<!-- from 主摄main camera to 当前camera外参数四元数 (T_cm translation, rotation):x, y , z, w,  tx, ty ,tz-->
+			<extrinsicTcm>[ 0; 0; 0; 1; 0; 0; 0 ]</extrinsicTcm>
+			<!--white noise deviations for covariance analysis-->
+             <extrinsicTmc> [ -0;-0;-0; 1; 0; 0; 0 ] </extrinsicTmc>
+			<pixelsSigma>0.000192797</pixelsSigma>
+             <rmseReproj> 0.469646 </rmseReproj>
+		</Camera0_model>
+		<Camera1_model name="imx600"  version="">
+			<width>640</width>
+			<height>480</height>
+			<!-- slam 处理帧率 -->
+			<fps>15</fps>
+			<!-- camera Id -->
+			<cameraid>1</cameraid>
+			<!-- camera Shutter类型和时间戳位置: 0=global shutter, 1=rolling shutter Rof-->
+			<rollingMode>0</rollingMode>
+			<!-- camera rolling shutter时间 -->
+			<rsReadoutTime> 0.0 </rsReadoutTime>
+			<!-- camera 标定时的曝光时间 -->
+			<calibTShiftAETimeSec>0.01</calibTShiftAETimeSec>
+			<!-- camera 与 imu之间的timedelay -->
+			<delayCam2IMU>-0.000155233</delayCam2IMU>
+			<!-- camera 内参fx fy cx cy -->
+            <intrinsic> [ 237.734;236.989;316.793;232.394 ] </intrinsic>
+			<!-- 是否需要去畸变 -->
+			<needUndist>1</needUndist>
+			<!-- camera distortion mode: 0=DistortedPinhole, 1=EquidistantPinhole-->
+			<distorbMode>1</distorbMode>
+			<!-- camera 畸变参数（不同的畸变模型用的参数不一样），k1\k2\k3\p1\p2\k4\k5\k6 -->
+            <distorbParms> [   0.; -0.;         0; 0.;-0.;         0;         0;         0 ] </distorbParms>
+			<!-- camera 标定时AF code -->
+			<calibrationAFCode>0</calibrationAFCode>
+			<!-- camera AF补偿系数 -->
+			<afCompencateParms>[ 0.0; 0.0; 0.0; 0.0]</afCompencateParms>
+			 <!-- from camera to imu (T_ic translation, rotation): x, y, z, w, tx, ty ,tz-->
+            <extrinsicTbc> [    0.745815;   0.636985;    0.14362;  -0.131849;-0.00374919;  0.0342919; 0.00427653 ] </extrinsicTbc>
+			<!-- from 主摄main camera to 当前camera外参数四元数 (T_cm translation, rotation):x, y , z, w,  tx, ty ,tz-->
+            <extrinsicTcm> [ -0.00610225;  -0.385118;  -0.175874;   0.905934;  -0.109345;  0.0227572; -0.0434392 ] </extrinsicTcm>
+			<!--white noise deviations for covariance analysis-->
+			<pixelsSigma>0.000192797</pixelsSigma>
+             <rmseReproj> 0.367587 </rmseReproj>
+		</Camera1_model>
+		<imu_model  name="st"  version="">
+			<gFPS>1000</gFPS>
+			<aFPS>1000</aFPS>
+			<!--gravity_constant involves acceleration calculation-->
+			<gravityConstant> 9.8 </gravityConstant>
+			<needCompensate>1</needCompensate>
+            <gyroBias> [ -0.00210916;-0.00518128; 0.00791013 ] </gyroBias>
+            <gyroScale> [   1.0152;0.996433;0.995303 ] </gyroScale>
+            <gyroMisalign> [ -0.00157982;-0.00357316; 0.00488592 ] </gyroMisalign>
+            <accelBias> [  -0.153294;-0.0451536;-0.0382831 ] </accelBias>
+            <accelScale> [ 0.995341; 1.01143;  1.0014 ] </accelScale>
+            <accelMisalign> [ -0.000463063;-0.000274279;  0.00107103 ] </accelMisalign>
+            <gyro2accel> [  -0.00137809;-0.000105717; -0.00216738;    0.999997 ] </gyro2accel>
+            <gyro2accel_vector> [  -0.157918;-0.0121143; -0.248364 ] </gyro2accel_vector>
+            <!--white noise deviations for covariance analysis, won't be optimzied-->
+            <gyroNoiseSigma>0.000255</gyroNoiseSigma>
+            <accelNoiseSigma>0.003</accelNoiseSigma>
+            <!--bias random walk noise deviations for covariance analysis, won't be optimzied-->
+            <gyroBiasSigma>0.000255</gyroBiasSigma>
+            <accelBiasSigma>0.003</accelBiasSigma>
+            <rmseImu> 7.53112 </rmseImu>
+		</imu_model>
+	</FOXCONN-ST>
+
+	
+	<!-- 手柄算法配置参数-->
+	<Handler-Default>
+		<Handler1 name="default" version="1.0">
+			<handleId>0</handleId>
+			<!-- 手柄LED配置信息, 传给PoseDetection -->
+			<handlerLedParam>
+				<data> <index>  0 </index> <position> [-0.034612; -0.018245; -0.000401 ] </position> <normals>  [-0.868879; -0.480991; -0.117033 ] </normals> </data>
+				<data> <index>  1 </index> <position> [-0.024585; -0.028633; 0.015125 ] </position> <normals>   [-0.589749; -0.768056; 0.24957 ] </normals> </data>
+				<data> <index>  2 </index> <position> [-0.022803; -0.03154; -0.000649 ] </position> <normals>   [-0.62284; -0.773718; -0.115893 ] </normals> </data>
+				<data> <index>  3 </index> <position> [-0.013207; -0.038617; 0.0073 ] </position> <normals>     [-0.548257; -0.826873; 0.125283 ] </normals> </data>
+				<data> <index>  4 </index> <position> [0.021631; -0.048737; -0.000469 ] </position> <normals>   [0.077839; -0.961246; -0.264476 ] </normals> </data>
+				<data> <index>  5 </index> <position> [0.023246; -0.047172; 0.014704 ] </position> <normals>    [0.031953; -0.889004; 0.45674 ] </normals> </data>
+				<data> <index>  6 </index> <position> [0.045576; -0.038098; -0.000198 ] </position> <normals>   [0.645706; -0.629563; -0.432105 ] </normals> </data>
+				<data> <index>  7 </index> <position> [0.057827; -0.017004; 0.01553 ] </position> <normals>     [0.780407; -0.498713; 0.377162 ] </normals> </data>
+				<data> <index>  8 </index> <position> [0.057814; 0.017368; 0.002092 ] </position> <normals>     [0.891919; 0.211048; -0.399925 ] </normals> </data>
+				<data> <index>  9 </index> <position> [0.053494; 0.029556; 0.013788 ] </position> <normals>     [0.823692; 0.487171; 0.290164 ] </normals> </data>
+				<data> <index> 10 </index> <position> [0.04351; 0.039489; -0.000932 ] </position> <normals>     [0.598884; 0.659986; -0.453603 ] </normals> </data>
+				<data> <index> 11 </index> <position> [0.024113; 0.046901; 0.015077 ] </position> <normals>     [0.042468; 0.913692; 0.404183 ] </normals> </data>
+				<data> <index> 12 </index> <position> [0.013457; 0.049143; 0.00427 ] </position> <normals>      [-0.10881; 0.994048; -0.005336 ] </normals> </data>
+				<data> <index> 13 </index> <position> [-0.014666; 0.037597; -0.000056 ] </position> <normals>   [-0.557115; 0.819178; -0.136082 ] </normals> </data>
+				<data> <index> 14 </index> <position> [-0.02023; 0.031642; 0.015255 ] </position> <normals>     [-0.529643; 0.787225; 0.315839 ] </normals> </data>
+				<data> <index> 15 </index> <position> [-0.033293; 0.020997; 0.002232 ] </position> <normals>    [-0.829202; 0.555525; -0.061779 ] </normals> </data>
+
+			</handlerLedParam>
+			<!-- 手柄底部包含LED在内的BoundingBox坐标信息，用于跟踪状态下的Blob检测优化 -->
+			<ledBBoxPosition>
+				<data> [ -0.03526275; 0.052228999; -0.003704 ] </data>
+				<data> [ 0.06193425; 0.052228999; -0.003704 ] </data>
+				<data> [ -0.03526275; 0.052228999; 0.016889 ] </data>
+				<data> [ 0.06193425; 0.052228999; 0.016889 ] </data>
+				<data> [ -0.03526275; -0.051544001; -0.003704 ] </data>
+				<data> [ 0.06193425; -0.051544001; -0.003704 ] </data>
+				<data> [ -0.03526275; -0.051544001; 0.016889 ] </data>
+				<data> [ 0.06193425; -0.051544001; 0.016889 ] </data> 
+			</ledBBoxPosition>
+			<reserved>[0, 0, 0]</reserved>
+			<!-- 手柄 IMU 配置信息 -->
+			<imu1  name="st"  version="">
+				<imuId>0</imuId>
+				<gFPS>1000</gFPS>
+				<aFPS>1000</aFPS>
+				<!--imutimestamp + offset = camera timestamp-->
+				<handlerDelayCam2IMU>-0.032</handlerDelayCam2IMU>
+				<!--gravity_constant involves acceleration calculation-->
+				<gravityConstant> 9.8 </gravityConstant>
+				<needCompensate> 1 </needCompensate>
+				<gyroBias> [ -0.0104251; -0.00342813; 0.00557416 ] </gyroBias>
+				<gyroScale> [ 1.01832; 0.999672; 0.999172 ] </gyroScale>
+				<gyroMisalign> [ 0.000607328; -0.00104721; 0.00387632 ] </gyroMisalign>
+				<accelBias> [ -0.165324; 0.00425403; -0.0239403 ] </accelBias>
+				<accelScale> [ 0.999394; 1.00161; 1.00339 ] </accelScale>
+				<accelMisalign> [ -0.00093884; -0.000895201; 0.000357914 ] </accelMisalign>
+				<!--gyro与acc之间的外参数四元数 : x, y, z, w-->
+				<gyro2accel> [ -0.000414976;  9.0226e-05; -0.000715368; 1 ] </gyro2accel>
+				<!--white noise deviations for covariance analysis-->
+				<gyroNoiseSigma>0.000255</gyroNoiseSigma>
+				<accelNoiseSigma>0.003</accelNoiseSigma>
+				<!--bias random walk noise deviations for covariance analysis -->
+				<gyroBiasSigma>0.00003</gyroBiasSigma>
+				<accelBiasSigma>0.00075</accelBiasSigma>
+				<!-- from imu 到 led 外参数四元数 (T_cm translation, rotation):x, y , z, w,  tx, ty ,tz-->
+				<extrinsicThi>[ 2.55088672e-18; 9.10469726e-01; 6.84122964e-17; 4.13575722e-01; -0.0115433; -0.00350420;  0.03589]</extrinsicThi>
+			</imu1>
+		</Handler1>
+		<Handler2  name="default" version="1.0">
+			<handleId>1</handleId>
+			<!-- 手柄LED配置信息, 传给PoseDetection -->
+			<handlerLedParam>
+				<data> <index>  0 </index> <position> [-0.034612; 0.018245; -0.000401  ] </position> <normals> [ -0.868879; 0.480991; -0.117033 ] </normals> </data>
+				<data> <index>  1 </index> <position> [-0.024585; 0.028633; 0.015125  ] </position> <normals>  [ -0.589749; 0.768056; 0.24957 ] </normals> </data>
+				<data> <index>  2 </index> <position> [-0.022803; 0.03154; -0.000649  ] </position> <normals>  [ -0.62284; 0.773718; -0.115893 ] </normals> </data>
+				<data> <index>  3 </index> <position> [-0.013207; 0.038617; 0.0073  ] </position> <normals>    [ -0.548257; 0.826873; 0.125283 ] </normals> </data>
+				<data> <index>  4 </index> <position> [0.021631; 0.048737; -0.000469  ] </position> <normals>  [ 0.077839; 0.961246; -0.264476 ] </normals> </data>
+				<data> <index>  5 </index> <position> [0.023246; 0.047172; 0.014704  ] </position> <normals>   [ 0.031953; 0.889004; 0.45674 ] </normals> </data>
+				<data> <index>  6 </index> <position> [0.045576; 0.038098; -0.000198  ] </position> <normals>  [ 0.645706; 0.629563; -0.432105 ] </normals> </data>
+				<data> <index>  7 </index> <position> [0.057827; 0.017004; 0.01553  ] </position> <normals>    [ 0.780407; 0.498713; 0.377162 ] </normals> </data>
+				<data> <index>  8 </index> <position> [0.057814; -0.017368; 0.002092  ] </position> <normals>  [ 0.891919; -0.211048; -0.399925 ] </normals> </data>
+				<data> <index>  9 </index> <position> [0.053494; -0.029556; 0.013788  ] </position> <normals>  [ 0.823692; -0.487171; 0.290164 ] </normals> </data>
+				<data> <index> 10 </index> <position> [0.04351; -0.039489; -0.000932  ] </position> <normals>  [ 0.598884; -0.659986; -0.453603 ] </normals> </data>
+				<data> <index> 11 </index> <position> [0.024113; -0.046901; 0.015077  ] </position> <normals>  [ 0.042468; -0.913692; 0.404183 ] </normals> </data>
+				<data> <index> 12 </index> <position> [0.013457; -0.049143; 0.00427  ] </position> <normals>   [ -0.10881; -0.994048; -0.005336 ] </normals> </data>
+				<data> <index> 13 </index> <position> [-0.014666; -0.037597; -0.000056  ] </position> <normals>[ -0.557115; -0.819178; -0.136082 ] </normals> </data>
+				<data> <index> 14 </index> <position> [-0.02023; -0.031642; 0.015255  ] </position> <normals>  [ -0.529643; -0.787225; 0.315839 ] </normals> </data>
+				<data> <index> 15 </index> <position> [-0.033293; -0.020997; 0.002232  ] </position> <normals> [ -0.829202; -0.555525; -0.061779 ] </normals> </data>
+				
+			</handlerLedParam>
+			<!-- 手柄底部包含LED在内的BoundingBox坐标信息，用于跟踪状态下的Blob检测优化 -->
+			<ledBBoxPosition>
+				<data> [ -0.03526275; 0.052228999; -0.003704 ] </data>
+				<data> [ 0.06193425; 0.052228999; -0.003704 ] </data>
+				<data> [ -0.03526275; 0.052228999; 0.016889 ] </data>
+				<data> [ 0.06193425; 0.052228999; 0.016889 ] </data>
+				<data> [ -0.03526275; -0.051544001; -0.003704 ] </data>
+				<data> [ 0.06193425; -0.051544001; -0.003704 ] </data>
+				<data> [ -0.03526275; -0.051544001; 0.016889 ] </data>
+				<data> [ 0.06193425; -0.051544001; 0.016889 ] </data>  
+			</ledBBoxPosition>
+			<reserved>[0, 0, 0]</reserved>
+			<!-- 手柄 IMU 配置信息 -->
+			<imu1  name="st"  version="">
+				<imuId>0</imuId>
+				<gFPS>1000</gFPS>
+				<aFPS>1000</aFPS>
+				<!--imutimestamp + offset = camera timestamp-->
+				<handlerDelayCam2IMU>-0.032</handlerDelayCam2IMU>
+				<!--gravity_constant involves acceleration calculation-->
+				<gravityConstant> 9.8 </gravityConstant>
+				<needCompensate> 1 </needCompensate>
+				<gyroBias> [ -0.0104251; -0.00342813; 0.00557416 ] </gyroBias>
+				<gyroScale> [ 1.01832; 0.999672; 0.999172 ] </gyroScale>
+				<gyroMisalign> [ 0.000607328; -0.00104721; 0.00387632 ] </gyroMisalign>
+				<accelBias> [ -0.165324; 0.00425403; -0.0239403 ] </accelBias>
+				<accelScale> [ 0.999394; 1.00161; 1.00339 ] </accelScale>
+				<accelMisalign> [ -0.00093884; -0.000895201; 0.000357914 ] </accelMisalign>
+				<!--gyro与acc之间的外参数四元数 : x, y, z, w-->
+				<gyro2accel> [ -0.000414976;  9.0226e-05; -0.000715368; 1 ] </gyro2accel>
+				<!--white noise deviations for covariance analysis-->
+				<gyroNoiseSigma>0.000255</gyroNoiseSigma>
+				<accelNoiseSigma>0.003</accelNoiseSigma>
+				<!--bias random walk noise deviations for covariance analysis -->
+				<gyroBiasSigma>0.00003</gyroBiasSigma>
+				<accelBiasSigma>0.00075</accelBiasSigma>
+				<!-- from imu 到 led 外参数四元数 (T_cm translation, rotation):x, y , z, w,  tx, ty ,tz-->
+				<extrinsicThi>[ 9.06307919e-01; 1.86978962e-18; 4.22617978e-01; 6.84342985e-17; -0.0116883; -0.00350420;  0.0357213]</extrinsicThi>
+			</imu1>
+		</Handler2>
+	</Handler-Default>
+		
+</models>

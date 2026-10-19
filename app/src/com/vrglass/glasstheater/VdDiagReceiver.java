@@ -14,7 +14,7 @@ import android.content.Intent;
  * ★ 2026-10-19 收敛：VD_TEST / VD_APPCHECK / VD_STOP 三个动作**全部删除**。
  *   它们是「应用上镜链路自证」的触发口（往虚拟屏注彩条、或拉起系统设置跑 5s 帧判定），
  *   与诊断页那两行同批删除。现在本 receiver 只剩畸变开关(CV10D_*) 与性能采样(PERFDUMP)、
- *   FOV 已删、WALL_Z/GT_CONTENT_SCALE 视距。
+ *   FOV 已删、SCENE_Z/GT_CONTENT_SCALE 视距。
  */
 public class VdDiagReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context c, Intent i) {
@@ -73,7 +73,7 @@ public class VdDiagReceiver extends BroadcastReceiver {
                 android.util.Log.w("VdDiag", "CV10D_STRENGTH extras 非法, 忽略");
             }
         }
-        /* ---- K2: WALL_Z --ef m 2.0~6.0（巨幕距离；场景距离改造后会被替换）----
+        /* ---- K2: GT_CONTENT_SCALE 2D 内容大小(0.5-1.0) / SCENE_Z 场景距离(2.0-6.0) ----
          *
          * ★ 2026-10-18 收敛：VR_FOV（K1，FOV_Y_OVERRIDE）**已删除**。
          *   理由：Cv10 畸变默认开启后 buildProj 走 renderFovY()（源头 distBaseFovY()
@@ -91,18 +91,14 @@ public class VdDiagReceiver extends BroadcastReceiver {
             } catch (Exception e) {
                 android.util.Log.w("VdDiag", "GT_CONTENT_SCALE extras 非法, 忽略");
             }
-        } else if ("com.vrglass.glasstheater.WALL_Z".equals(a)) {
+        } else if ("com.vrglass.glasstheater.SCENE_Z".equals(a)) {
             try {
-                float z = clamp(i.getFloatExtra("m", 4.5f), 2.0f, 6.0f);   // 缺省=出厂默认 4.5(迭代五定档)
-                VrGlRenderer.setWallZ(z);
-                // P3 迭代四: 静态旋钮之外必须下发渲染顶点(巨幕 quad 距离是 renderer
-                // 实例字段, 构造时快照;只写静态=画面零变化——插镜实证), DeskScene
-                // 命中代理由 GL 线程条件重建(既有), 描/hit 双面同帧生效
-                GlassService.applyWallZ(c);
-                android.util.Log.i("VdDiag", "broadcast: WALL_Z=" + VrGlRenderer.wallZ()
-                        + " (已下发在屏 Presentation)");
+                float z = clamp(i.getFloatExtra("m", 3.0f), 2.0f, 6.0f);   // 缺省=基线 3.0
+                VrGlRenderer.setSceneZ(z);
+                // 场景距离: 静态旋钮, 渲染 loop 每帧读 → 无需下发推送
+                android.util.Log.i("VdDiag", "broadcast: SCENE_Z=" + VrGlRenderer.sceneZ());
             } catch (Exception e) {
-                android.util.Log.w("VdDiag", "WALL_Z extras 非法, 忽略");
+                android.util.Log.w("VdDiag", "SCENE_Z extras 非法, 忽略");
             }
         }
     }

@@ -183,10 +183,15 @@ public class ConvergenceTest {
         T.ok("C9 eyeLx1 被用于绘制", countOf(src, "eyeLx0, cy0, eyeLx1, cy1") == 2);
         T.ok("C9 eyeRx0 被用于绘制", countOf(src, "eyeRx0, cy0, eyeRx1, cy1") == 2);
 
-        /* IPD 必须接进 Cv10 双通道分支（此前硬编码 0f，瞳距滑块在此路径失效） */
-        T.ok("C9 IPD 已接入 Cv10 分支",
-                src.contains("final float ipdHalf = IPD_M * 0.5f;"));
-        T.ok("C9 左眼 +ipdHalf / 右眼 -ipdHalf",
+        /* IPD 已统一接入: drawSceneEye 与 drawEye3d 都吃 eyeX(场景距离改造 2026-10-19)。
+         *   此前硬编码 0f, 只有巨幕有视差、场景没有 = 半空间错位。 */
+        T.ok("C9 统一相机 buildEyeView 存在",
+                src.contains("private float[] buildEyeView(float[] V, int rollImg, float eyeX)"));
+        T.ok("C9 drawSceneEye 左眼传 +ipdHalf",
+                src.contains("drawSceneEye(sc, V, 0, 0, mRW, mRH, rL, ipdHalf)"));
+        T.ok("C9 drawSceneEye 右眼传 -ipdHalf",
+                src.contains("drawSceneEye(sc, V, 0, 0, mRW, mRH, rR, -ipdHalf)"));
+        T.ok("C9 巨幕左眼 +ipdHalf / 右眼 -ipdHalf",
                 countOf(src, "vh2b, rL, ipdHalf") >= 2
                         && countOf(src, "vh2b, rR, -ipdHalf") >= 2);
     }
@@ -200,17 +205,17 @@ public class ConvergenceTest {
     /* ---------------- C10 画面调优里的假自由度必须已清 ---------------- */
 
     private static void deadKnobsPurged() {
-        /* 2026-10-18：诊断页「眼镜画面调优」从 4 行砍到 1 行（只留视距）。
+        /* 2026-10-19：视距 = 场景距离(SCENE_Z, 相机沿 -Z 平移整场景一起远近),
+         *   2D 待机内容占比(CONTENT_SCALE)与它 UI 合并但底层两参数。
          *
-         * 删掉的三行各有不同的"为什么没用"，共同点是**都改不动真正想改的东西**：
+         * 已删的历史假自由度（各自都改不动真正想改的东西）：
          *   · FOV   ：Cv10 默认开启后 buildProj 走 renderFovY()（47.5×overscan），
          *             FOV_Y_OVERRIDE 不参与；且它默认 47.5 恒真，连 mFovY 分支都走不到。
-         *   · 巨幕距离：只移动巨幕一个 Panel，Dock/网格/HUD 是硬编码常量原地不动；
+         *   · 巨幕距离：只移动巨幕一个 Panel，Dock/网格/HUD 硬编码常量原地不动；
          *             且 drawEye3d 的 visHalf 钳位让 5.245m 以内完全无效。
-         *   · 瞳距  ：只有 drawEye3d 有 eyeX，drawSceneEye 没有 →
-         *             "巨幕有视差、场景无视差"的半空间效果。
+         *   · 瞳距  ：已由 buildEyeView 统一(drawSceneEye 与 drawEye3d 都吃 eyeX)。
          *
-         * 断言这些真值来源都只剩一个入口，防止有人把可调层加回去。 */
+         * 断言真值来源都只剩一个入口，防止有人把可调层加回去。 */
         T.ok("C10 setFovYOverride 已删除", !hasMethod(
                 "com.vrglass.glasstheater.VrGlRenderer", "setFovYOverride", float.class));
         T.ok("C10 fovYOverride 已删除", !hasMethod(
@@ -228,9 +233,21 @@ public class ConvergenceTest {
         T.close("C10 Cv10 正方视场 47.5",
                 com.vrglass.glasstheater.VrGlRenderer.CV10_SQUARE_FOV, 47.5f, 1e-6f);
 
-        /* 瞳距 setter 保留（场景侧补齐 eyeX 后要用），但默认必须是关 ——
-         * 否则会立刻出现"巨幕有视差、场景没有"的半空间错位 */
-        T.ok("C10 瞳距默认关闭（场景侧尚未支持 eyeX）",
+        /* 场景距离(视距)旋钮: 默认 3.0 = 基线深度序列, setSceneZ/sceneZ 单一入口 */
+        T.ok("C10 场景距离默认 3.0", Math.abs(
+                com.vrglass.glasstheater.VrGlRenderer.sceneZ() - 3.0f) < 1e-6f);
+        T.ok("C10 wallZ 已删（场景距离取代巨幕距离）", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "wallZ"));
+        T.ok("C10 setWallZ 已删", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "setWallZ", float.class));
+        T.ok("C10 setScreenParams 已删（角锁定链退役）", !hasMethod(
+                "com.vrglass.glasstheater.VrGlRenderer", "setScreenParams",
+                float.class, float.class));
+        T.ok("C10 wallScreenDeg 已删（角锁定链退役）", !hasMethod(
+                "com.vrglass.glasstheater.desk.DeskScene", "wallScreenDeg", float.class));
+
+        /* 瞳距 setter 保留（真机光学验证后默认开），当前默认关 = 零行为变化 */
+        T.ok("C10 瞳距默认关闭（待真机光学验证）",
                 com.vrglass.glasstheater.VrGlRenderer.ipd() == 0f);
 
         /* 桌面预览的单眼开关已删除 —— 它走的 B1 分支从未绑定眼 FBO，

@@ -3,7 +3,7 @@
 """
 GlassTheater Runtime APK 换皮/broker 注入脚本(P1a,任务 EXP-08 产出)。
 
-改编自 PhoneXR 的 apk_work/monado_study/phonexr/openxr-runtime/build_runtime_apk.py
+改编自 PhoneXR 的 /storage/emulated/0/Aicode/Vrglass_re/monado_study/phonexr/openxr-runtime/build_runtime_apk.py
 (docs/10 §2.5 评级 A:RuntimeBroker+GameLauncher+VisibilityProvider 注入方案直接搬)。
 流程与原版一致:
     apktool d -s -f  →  rebrand  →  add_broker(javac→d8→classesN.dex+manifest)  →

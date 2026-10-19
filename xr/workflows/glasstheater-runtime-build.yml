@@ -5,7 +5,7 @@
 #     Actions,不走手机本机——本机实测见 探索组_EXP-08_20261009.md §1)。
 #   * 构建链照抄 PhoneXR 实证路径(docs/10 §2.1/§2.5 评级 A):
 #     gradle(wrapper 8.12)+ externalNativeBuild cmake 3.22.1 + NDK 27.0.12077973
-#     (与 apk_work/monado_study/phonexr/openxr-runtime/monado-phonexr.patch 的升级行一致)。
+#     (与 /storage/emulated/0/Aicode/Vrglass_re/monado_study/phonexr/openxr-runtime/monado-phonexr.patch 的升级行一致)。
 #   * Monado 锁 commit a6d31c6c1ce5ab54c6a897328f963571a757e4e7(与 PhoneXR MONADO_COMMIT
 #     相同,见素材 openxr-runtime/MONADO_COMMIT;docs/10 §5 硬约束 6)。
 #   * patch:xr/patch/monado-glasstheater-p1a.patch(242 行)——NDK/buildTools 升级、outOfProcess

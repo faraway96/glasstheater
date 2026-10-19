@@ -190,11 +190,6 @@ public class DeskPreviewActivity extends Activity {
         /* ★ 2026-10-18：setFovY(95f) 已删 —— 它是空操作。fovY() 里 FOV_Y_OVERRIDE
          *   默认 47.5 恒真，mFovY 从未被读过（详见 VrGlRenderer:87 注释）。 */
         mGl.setDistFovY(47.5f);    // 畸变（正方眼缓冲）专用
-        // P3 迭代四: K2 WALL_Z 预览佐证——renderer mDist/mScreenDeg 是构造期快照,
-        // 按世界尺寸不变语义(DeskScene.wallScreenDeg)下发, 与巨幕路径同源
-        mGl.setScreenParams(com.vrglass.glasstheater.VrGlRenderer.wallZ(),
-                com.vrglass.glasstheater.desk.DeskScene.wallScreenDeg(
-                        com.vrglass.glasstheater.VrGlRenderer.wallZ()));
         mScene = new DeskScene(this, mHost);
         mScene.setBatteryHud("预览 📱 " + phoneBattery() + "% · " + GAZE_NAMES[mGazeMode]);
         loadApps();

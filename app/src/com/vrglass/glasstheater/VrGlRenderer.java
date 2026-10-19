@@ -221,15 +221,26 @@ public class VrGlRenderer {
     /** 桌面单眼(带 SBS 半屏物理旋转的相机 roll 补偿, 与 drawEye3d 的 rollImg 同规则;
      *  2026-10-08 镜下实测: 无补偿时整个场景旋转 90°——背景倒置/宽面板变竖条) */
     private void drawSceneEye(com.vrglass.glasstheater.desk.DeskScene s, float[] V,
-            int vx, int vy, int vpw, int vph, int rollImg) {
-        float[] Rcam = new float[16];
-        Matrix.setIdentityM(Rcam, 0);
-        Matrix.rotateM(Rcam, 0, rollImg, 0, 0, 1);
-        float[] Veye = new float[16];
-        Matrix.multiplyMM(Veye, 0, Rcam, 0, V, 0);
+            int vx, int vy, int vpw, int vph, int rollImg, float eyeX) {
+        float[] Veye = buildEyeView(V, rollImg, eyeX);   // 统一相机: eyeX(IPD) + -zShift(视距)
         float[] proj = buildProj(vpw, vph);          // ★ 原厂正方视场(详见 buildProj 注释)
         int[] vp = squareViewport(vx, vy, vpw, vph); // ★ 非正方视口 letterbox 收口, 不拉伸
         s.drawEye(vp[0], vp[1], vp[2], vp[3], proj, Veye);
+    }
+
+    /** 统一单眼相机 view: Rcam = T(eyeX, 0, -zShift) · R(roll)。
+     *  eyeX = IPD 半瞳距(左右眼 ±)、zShift = 场景距离偏移(SCENE_Z-3.0)。
+     *  桌面场景(drawSceneEye)与巨幕 quad(drawEye3d)共用, 两处相机严格一致。
+     *  eyeX=0 且 SCENE_Z=3.0 时 translateM 是单位平移, 逐位同旧行为(零回归)。 */
+    private float[] buildEyeView(float[] V, int rollImg, float eyeX) {
+        float zShift = SCENE_Z - 3.0f;
+        float[] Rcam = new float[16];
+        Matrix.setIdentityM(Rcam, 0);
+        Matrix.translateM(Rcam, 0, eyeX, 0f, -zShift);
+        Matrix.rotateM(Rcam, 0, rollImg, 0, 0, 1);
+        float[] Veye = new float[16];
+        Matrix.multiplyMM(Veye, 0, Rcam, 0, V, 0);
+        return Veye;
     }
 
     private volatile Thread mThread;
@@ -249,11 +260,9 @@ public class VrGlRenderer {
 
     /* ---- V2: 3DoF 头动追踪巨幕(docs/02 落地路径第 4 步) ---- */
     private volatile boolean m3dof;
-    /* DES-VR01 K2(P3 显示批 B2;迭代五定档): 巨幕虚拟距离旋钮(米, 正值)。
-     *  出厂默认 4.5=用户镜下定档(2026-10-11), 与张角按「世界尺寸不变」语义配对
-     *  (wallScreenDeg: 幕布恒 3.606×2.028m, 4.5m→43.67°)。
-     *  单源: DeskScene 海报墙命中代理(z=-WALL_Z)与巨幕投影(mDist=+WALL_Z)同读本旋钮;
-     *  广播口=WALL_Z(VdDiagReceiver, 2.0-6.0 钳位)。 */
+    /* DES-VR01 场景距离(视距)旋钮: 相机沿 -Z 平移, 巨幕/Dock/网格/HUD 一起远近。
+     *  默认 3.0 = hvapp32 基线深度序列(银幕 -3.0, Dock -2.16, Left -2.22, HUD -2.2)。
+     *  广播口=SCENE_Z(VdDiagReceiver, 2.0-6.0 钳位)。 */
     /* ★★ 原厂对齐（实抓 libvrsdk 运行参数 + hvapp32 已验证的用法）：
      *   单眼视场 = 47.5° 正方形    ← projM[0] == projM[5] == 2.272673
      *                                atan(1/2.272673) = 23.75° 半角 → 47.5° 全角
@@ -273,16 +282,12 @@ public class VrGlRenderer {
      *
      * ★ 曾误取 1.0（把 hvapp32 的 sScreenDist 当成银幕距离）。sScreenDist 是"视频墙取视场
      *   内多大矩形"的**占比**参数(screenHalfSize: halfW=min(fill·tanx·d, ...))，不是场景深度。
-     *   取 1.0 后 wallScreenDeg(1.0)=2·atan(1.803/1)=121.97°，而单眼视场只有 47.5° →
+     *   取 1.0 后银幕张角 2·atan(1.803/1)=121.97°，而单眼视场只有 47.5° →
      *   银幕占 2.57 倍视场、画面被放大 2.6 倍 = 用户报的「内容过大」；
      *   同时 mWall 跑到 -1.0 却把 mDock/-2.16、mLeft/-2.22 留在原处 → 深度序列错乱 = 「距离不对」。 */
-    private static volatile float WALL_Z = 3.0f;
-    public static void setWallZ(float z) { WALL_Z = z; }
-    public static float wallZ() { return WALL_Z; }
-
-    private volatile float mDist = WALL_Z;     // 巨幕距离(米;初值同源 K2, setScreenParams 仍可覆写)
-    private volatile float mScreenDeg =
-            com.vrglass.glasstheater.desk.DeskScene.wallScreenDeg(WALL_Z);   // 与 K2 世界尺寸语义配对(3.0 时=62f 逐位同旧)
+    private static volatile float SCENE_Z = 3.0f;   // 场景距离(米): 相机沿 -Z 平移, 整场景一起远近; 默认 3.0 = 逐位同旧
+    public static void setSceneZ(float z) { SCENE_Z = z; }
+    public static float sceneZ() { return SCENE_Z; }
     private volatile boolean mSbs3d;           // 内容是 SBS 左右半幅（视频源语义）
     /* ★ 2026-10-18 新增：左右眼各渲染一遍（立体渲染语义）。
      *   与 mSbs3d 是两件事：mSbs3d 说的是"素材本身是左右半幅"，
@@ -360,10 +365,6 @@ public class VrGlRenderer {
         }
         mPoseMs = android.os.SystemClock.uptimeMillis();
     }
-    public void setScreenParams(float distM, float horizDeg) {
-        mDist = distM; mScreenDeg = horizDeg; mFrameDirty = true; kick();
-    }
-
     private void kick() { synchronized (mLock) { mLock.notifyAll(); } }
 
     /* ---- DEV-T1 帧时间统计: GL 线程写/任意线程经只读方法读(不新增 public static 可变字段——刹车令);
@@ -653,7 +654,7 @@ public class VrGlRenderer {
                         com.vrglass.glasstheater.desk.DeskScene sc = mScene;
                         sc.setBootRoll(rotX);
                         sc.setHeadPose(snapshotQ());
-                        drawSceneEye(sc, snapshotView(), 0, 0, mRW, mRH, 0);   // 镜下实测(2026-10-08): 场景无 roll 才正
+                        drawSceneEye(sc, snapshotView(), 0, 0, mRW, mRH, 0, 0f);   // 镜下实测(2026-10-08): 场景无 roll 才正; 单眼预览无 IPD
                     }
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
                             xform, cx0, cy0, cx1, cy1, 0, 0, mRW, mRH, vw2, vh2b, rotX, 0f);
@@ -693,7 +694,7 @@ public class VrGlRenderer {
                          *   套用 rL/rR 会把 16:9 内容转成 9:16 —— 实测症状就是
                          *   巨幕缩成一根竖条（"5"和"00:06"竖着排）。 */
                         sc.setBootRoll(rL);
-                        drawSceneEye(sc, V, 0, 0, mRW, mRH, rL);
+                        drawSceneEye(sc, V, 0, 0, mRW, mRH, rL, ipdHalf);
                         drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
                                 xform, eyeLx0, cy0, eyeLx1, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rL, ipdHalf);
                         /* 右眼 */
@@ -702,7 +703,7 @@ public class VrGlRenderer {
                         GLES20.glClearColor(0f, 0f, 0f, 1f);
                         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
                         sc.setBootRoll(rR);
-                        drawSceneEye(sc, V, 0, 0, mRW, mRH, rR);
+                        drawSceneEye(sc, V, 0, 0, mRW, mRH, rR, -ipdHalf);
                         drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
                                 xform, eyeRx0, cy0, eyeRx1, cy1, 0, 0, mRW, mRH, eyeW, vh2b, rR, -ipdHalf);
                     } else {
@@ -722,23 +723,22 @@ public class VrGlRenderer {
                     }
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
                 } else {
+                final float ipdHalf = IPD_M * 0.5f;   // 非 cv10 分支: 左右眼 eyeX(与 cv10 分支同源, IPD_M 默认 0 → 零回归)
                 if (mScene != null) {
                     com.vrglass.glasstheater.desk.DeskScene sc = mScene;
                     sc.setBootRoll(rL);
                     sc.setHeadPose(snapshotQ());
                     float[] V = snapshotView();
-                    drawSceneEye(sc, V, 0, 0, mRW / 2, mRH, rL);     // 场景与 boot/视频墙同规则: 每眼 rL/rR(boot 实测正立佐证)
+                    drawSceneEye(sc, V, 0, 0, mRW / 2, mRH, rL, ipdHalf);     // 场景与 boot/视频墙同规则: 每眼 rL/rR(boot 实测正立佐证)
                     sc.setBootRoll(rR);
-                    drawSceneEye(sc, V, mRW / 2, 0, mRW / 2, mRH, rR);
+                    drawSceneEye(sc, V, mRW / 2, 0, mRW / 2, mRH, rR, -ipdHalf);
                 }
                 if (mSbs3d) {
-                    final float ipdHalf = IPD_M * 0.5f;
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
                             xform, cx0, cy0, midX, cy1, 0, 0, mRW / 2, mRH, eyeW, vh2b, rL, ipdHalf);
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
                             xform, midX, cy0, cx1, cy1, mRW / 2, 0, mRW / 2, mRH, eyeW, vh2b, rR, -ipdHalf);
                 } else {
-                    final float ipdHalf = IPD_M * 0.5f;
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
                             xform, cx0, cy0, cx1, cy1, 0, 0, mRW / 2, mRH, vw2, vh2b, rL, ipdHalf);
                     drawEye3d(prog3, aPos3, aUV, uMVP, uST3, uCrop3, uTex3,
@@ -886,34 +886,21 @@ public class VrGlRenderer {
                     q[0], q[1], q[2], q[3], nowMs - mPoseMs, G[0], G[1], G[2], G[3]));
         }
 
-        /* 巨幕 quad(世界系,z 轴负方向) */
-        float d = mDist;
-        float halfW = d * (float) Math.tan(Math.toRadians(mScreenDeg) / 2f) * Math.max(0.2f, mScale);
+        /* 巨幕 quad: 世界锚定 z=-3.0 / 半宽 1.803m(16:9 → 半高 1.014m)。
+         *  与 DeskScene 海报墙命中代理同源(hvapp32 基线: 幕布恒 3.606×2.028m)。
+         *  原「角锁定」写法(halfW = d·tan(mScreenDeg/2))在 d=3.0/62° 时逐位等于
+         *  1.8026m —— 此处直接写世界尺寸, 删掉 mDist/mScreenDeg 角锁定链。
+         *  视距由相机 -Z 平移(buildEyeView)统一控制, 巨幕顶点无需再动。
+         *  (原 Cv10 钳位段删除: 它把巨幕锁死 37.94° 使视距对巨幕失效, 现已由视距接管) */
+        final float d = 3.0f;   // 巨幕世界 z(与场景 Panel 深度序列一致, 不随视距变)
+        float halfW = 1.803f * Math.max(0.2f, mScale);
         float aspect = contH > 0 ? contW / (float) contH : 16f / 9f;
         float halfH = halfW / aspect;
-        /* 畸变通道：巨幕按"被原厂 47.5 正方视场包住"定尺寸。
-         *   实测 mScreenDeg=62、d=3 -> halfW=1.8026m，而 47.5 视场在 3m 处
-         *   只看到 1.3200m 半宽 —— 巨幕超出视野 37%，这就是"画面过大、撑满上下"。
-         *   非畸变路径逐位不变。 */
-        if (CV10_DISTORT_ON == 1) {
-            float visHalf = d * (float) Math.tan(Math.toRadians(distBaseFovY()) / 2.0) / OVERSCAN;
-            if (halfW > visHalf) {
-                float kk = visHalf / halfW;
-                halfW = visHalf;
-                halfH *= kk;
-            }
-        }
 
         float[] V = rotMatFromQuat(new float[]{-G[0], -G[1], -G[2], G[3]});  // R(G)ᵀ
         float[] proj = buildProj(vpw, vph);          // ★ 原厂正方视场(详见 buildProj 注释)
-        float[] Rcam = new float[16];
-        Matrix.setIdentityM(Rcam, 0);
-        /* IPD 立体视差(docs/眼镜硬件既定事实-可移植参数.md §一.3): 相机沿 X 平移 eyeX。
-         *   eyeX=0(默认)时 translateM 是单位平移, 逐位同旧行为(零回归)。 */
-        Matrix.translateM(Rcam, 0, eyeX, 0f, 0f);
-        Matrix.rotateM(Rcam, 0, rollImg, 0, 0, 1);       // 相机 roll +rollImg(实测:-号会 180° 颠倒)
-        float[] Veye = new float[16];
-        Matrix.multiplyMM(Veye, 0, Rcam, 0, V, 0);
+        /* 统一相机 view(与 drawSceneEye 同一 buildEyeView): eyeX(IPD) + -zShift(视距)。 */
+        float[] Veye = buildEyeView(V, rollImg, eyeX);
         float[] mvp = new float[16];
         Matrix.multiplyMM(mvp, 0, proj, 0, Veye, 0);
         GLES20.glUniformMatrix4fv(uMVP, 1, false, mvp, 0);
@@ -944,14 +931,11 @@ public class VrGlRenderer {
      * 硬件事实(docs/眼镜硬件既定事实:22): IPD = ±0.0315m(双眼 63mm)【实锤 pose.position 实测】。
      * 加 IPD 立体视差 = 左右眼相机各平移 ±IPD/2。
      *
-     * ★ 为什么诊断页那个开关删了而代码留着：
-     *   **只有 drawEye3d(:794) 有 eyeX 平移，drawSceneEye(:221) 没有。**
-     *   DeskScene 的 Dock / 应用网格 / HUD 全部走 drawSceneEye，只有巨幕 quad 走 drawEye3d。
-     *   于是 IPD_M>0 时的效果是：巨幕有视差、其余场景无视差 —— 两个空间拼在一起。
-     *   这不是"效果好坏"，是错的。等场景侧补齐 eyeX 再统一开。
+     * ★ 场景距离改造(2026-10-19)已统一 drawSceneEye 与 drawEye3d 的相机(buildEyeView):
+     *   两处都吃 eyeX —— 半空间错位根因已消除。IPD_M>0 时场景与巨幕一起有视差。
      *
      * ★ 补齐后应默认 **开**（0.063f）：63mm 是硬件事实不是可选项，
-     *   现在默认 0 只是"还没实现完整"的临时状态，不是设计意图。
+     *   现在默认 0 只是"还没真机光学验证"的临时状态，不是设计意图。
      *   注意 0=关 时 translateM 是单位平移，逐位同旧行为。 ---- */
     private static volatile float IPD_M = 0f;
     /** 设瞳距(米, 0=关, 出厂真值 0.063)。当前无 UI 消费者(见上,场景侧未支持)。 */

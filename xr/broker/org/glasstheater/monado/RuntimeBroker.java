@@ -13,7 +13,7 @@ import java.util.List;
 /**
  * GlassTheater Runtime — Khronos OpenXR 系统级 runtime broker。
  *
- * 改编自 PhoneXR:apk_work/monado_study/phonexr/openxr-runtime/broker/org/freedesktop/monado/phonexr/RuntimeBroker.java
+ * 改编自 PhoneXR:/storage/emulated/0/Aicode/Vrglass_re/monado_study/phonexr/openxr-runtime/broker/org/freedesktop/monado/phonexr/RuntimeBroker.java
  * (docs/10 §2.4 实证的三层发现机制第 1 层)。协议不变:
  *   查询路径 openxr/{major}/abi/{abi}/runtimes/active/0      → 返回激活 runtime
  *   查询路径 openxr/{major}/abi/{abi}/runtimes/{pkg}/functions → 返回空表(无按名调用函数)

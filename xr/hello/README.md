@@ -25,7 +25,7 @@ P1b/P5 用它验证 broker 兼容性,而不是当 P1 demo 本体。
 1. 客户端 APK 是普通 2D 应用,Activity 落在 display 0(手机屏);
 2. 客户端把渲染提交给 runtime(Monado);out-of-process 合成器的输出窗口由上游
    `comp_window_android.c` 硬编码 `display_id=0`(素材
-   `apk_work/monado_study/monado_upstream/comp_window_android.c` 第 95 行,docs/10 §2.3 实证),
+   `/storage/emulated/0/Aicode/Vrglass_re/monado_study/monado_upstream/comp_window_android.c` 第 95 行,docs/10 §2.3 实证),
    经 `android_custom_surface.cpp` 以 `TYPE_APPLICATION_OVERLAY` 悬浮窗加到 display 0——
    **正好是"手机屏预览"形态,P1b 装 `SYSTEM_ALERT_WINDOW` 授权后应能看到合成画面悬浮在手机上**;
 3. 眼镜(CV10)整条通路 P1 不插、不碰。
@@ -64,7 +64,7 @@ adb shell am start -n org.glasstheater.hello/android.app.NativeActivity
 ## 骨架里的诚实标注
 
 `hello_gt.c` 按锁定 commit 的 vendored 头
-(`apk_work/monado_study/monado/src/external/openxr_includes/openxr/`,OpenXR 1.1.58)
+(`/storage/emulated/0/Aicode/Vrglass_re/monado_study/monado/src/external/openxr_includes/openxr/`,OpenXR 1.1.58)
 编写。**验证状态(诚实标注):未做编译级验证**——本机 Termux 无 clang,且 apt 源在本
 环境存在 https 方法挂起问题(EXP-08 实测记录),首跑 CI/桌面机时先 `clang
 -fsyntax-only` 一遍再打包;结构类型名/枚举均已对照 vendored 头逐一核实(XrLoaderInitInfoAndroidKHR

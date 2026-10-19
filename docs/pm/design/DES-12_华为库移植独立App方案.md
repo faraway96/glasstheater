@@ -8,6 +8,12 @@
 > - `docs/pm/reports/探索组_EXP-HVPORT-1_华为库可移植性勘察_20261014.md`（含 PM 复核与自我更正）
 > - `docs/11_官方渲染链路逆向_20261013.md`（PM 已交叉验证：其符号**逐个在真实库中命中**）
 > - 用户决策：「华为库移植的方案单独写个方案文档，**和我们原实现独立，做个新的 app**」
+>
+> **🔁 2026-10-14 修订（`EXP-HVPORT-2`）**：本稿 §3.2/§6/§7 关于 `hvrInit` 的判断**已作废并被取代**。
+> 经 `readelf` 依赖取证 + 自研 ARM64 调用图工具 + 华为自有 C# 层 IL 反汇编，
+> **`hvrInit` 契约已解（单参数 `jobject activity`）且不依赖华为服务进程**；
+> 上一轮"渲染走服务进程 ⇒ P4 大概率不可行"的结论**是错的**，P4 已修正为**可行**。
+> 详见 `docs/pm/reports/探索组_EXP-HVPORT-2_hvrInit契约核实_20261014.md`。
 
 ---
 
@@ -158,7 +164,7 @@ VrPoseState::predictPose(double, VrPosture*)     ← 有预测能力
 **要做**：
 | # | 项 | 说明 |
 |---|---|---|
-| 1 | `hvrInit` 契约 | 参数/回调（⚠️ 未验证） |
+| 1 | `hvrInit` 契约 | ✅ **已解**（`EXP-HVPORT-2`）：`int hvrInit(jobject activity)` 单参数，参数 = `UnityPlayer.currentActivity.GetRawObject()`。**不依赖服务进程**（`initClient` 唯一调用点 `ImmApi::initial` 在 `libvrsdk` 内零调用者）；渲染在**调用者进程**（`initGLExtFunctionPointer` + `VrLocalRenderer`/`hvr.render.apprender`）。**仅余动态实测**（工具链阻塞） |
 | 2 | **畸变参数** | 库从**系统属性**读：`hvr.distortion{R,B,G}.key0..5` + `hvr.radius{R,B}`（**21 个参数**）→ **必须自己算出并喂入**（`hvrSetProperty`） |
 | 3 | 交换链 | `hvrSwapChainBeginRenderView/GetImage/GetParams` |
 | 4 | 提交 | `hvrRenderSubmitFrame` |
@@ -242,7 +248,7 @@ Usb6DofSource.capability = {
 | **P1** | 新 app 骨架 + 4 库打包 + `System.load` 按序 + JNI 桥 | 中 | 无 |
 | **P2** | **`IMUData`/`VrPosture` 结构体逆向**（第①层核心） | **高** | P1 |
 | **P3** | 眼镜 IMU → `putImuData` 适配 → 拿到 3DoF 位姿 | 中 | P2 |
-| **P4** | 渲染：`hvrInit` + 交换链 → CV10 出画面 | 高 | P0 |
+| **P4** | 渲染：`hvrInit(jobject)` + 交换链 → CV10 出画面 | 中 | ✅ **契约已解**（`EXP-HVPORT-2`）；仅余 JNI 胶水实测（工具链阻塞） |
 | **P5** | **21 个畸变参数标定** | 高 | P4 |
 | **P6** | 6DoF：USB 取帧 → `GetVR6DofInterface` → SLAM | 高 | ✅P0 已过（取帧成立）；**卡点=接口对象布局** |
 
@@ -258,14 +264,15 @@ Usb6DofSource.capability = {
 | R1 | ~~"6DoF 可从 USB 发现"未实测~~ | ~~决定性~~ | ✅ **已排除**（附录A 实测：标准 UVC，系统注册为摄像头） |
 | R2 | `IMUData`/`VrPosture` 结构体布局未知 | 高 | 待逆向 |
 | R3 | **21 个畸变参数需为 CV10 重标** | 高 | 未开始 |
-| R4 | `hvrInit` 是否强依赖 `libHVRSDKServerApp`/系统属性 | 高 | 未验证 |
+| R4 | ~~`hvrInit` 是否强依赖 `libHVRSDKServerApp`/系统属性~~ | ~~高~~ | ✅ **已排除**（`EXP-HVPORT-2`：`DT_NEEDED` 仅 `libipcclient`+系统 GL 栈；`ImmApi::initial` 零调用者；渲染提交路径无 IPC） |
 | R5 | 标定逐台（`vrglass.xml` 绑 SN `BBGYPD2119J00317`） | 中 | 未解 |
 | R6 | 库为 Android 10 时代产物 + 老 `libstdc++` | 中 | 长期兼容性 |
 | R7 | 法律/生态（闭源分发） | 中 | **用户已决策**：自用 + 私有 CI |
 | R8 | 华为 runtime 仅 3 扩展（无 Vulkan） | 中 | 若用它做 OpenXR 则受限；**本方案不用它做 runtime** |
 
 **未验证项汇总**（本方案所有标 ⚠️ 处）：
-①USB 取帧 ②结构体布局 ③`hvrInit` 依赖 ④标定格式 ⑤畸变参数来源 ⑥LED 追踪参数
+①USB 取帧 ②结构体布局 ~~③`hvrInit` 依赖~~（✅ `EXP-HVPORT-2` 已解） ④标定格式 ⑤畸变参数来源 ⑥LED 追踪参数
+⑦`hvrInit` 动态实测（静态契约已定，胶水待工具链）
 
 ---
 

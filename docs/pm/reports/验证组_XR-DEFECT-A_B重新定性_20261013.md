@@ -35,7 +35,7 @@
 | E8 | **真机 `tombstone_15`**（权威） | 设备 `/data/tombstones/tombstone_15` | **原始字节** |
 | E9 | 同类历史：`tombstone_25/26`（2026-10-11，同一断言） | 设备 `/data/tombstones/` | **原始字节** |
 | E10 | 客户端同类：`tombstone_16..19/21..24/27` | 设备 `/data/tombstones/` | **原始字节** |
-| E11 | 上游源码 `comp_renderer.c:556-631 / 788-836` | `apk_work/monado_study/monado/src/xrt/compositor/main/comp_renderer.c` | 源码 |
+| E11 | 上游源码 `comp_renderer.c:556-631 / 788-836` | `/storage/emulated/0/Aicode/Vrglass_re/monado_study/monado/src/xrt/compositor/main/comp_renderer.c` | 源码 |
 | E12 | 壳侧自愈相关代码 | `app/src/com/vrglass/glasstheater/GlassService.java`、`app/src/com/vrglass/glasstheater/xr/XrServiceBinder.java` | 源码 |
 
 > **命令固证（tombstone 头部，逐字节）**

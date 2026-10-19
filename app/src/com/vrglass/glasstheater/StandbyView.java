@@ -482,12 +482,17 @@ public class StandbyView extends View {
         return true;
     }
 
-    /** 单眼内容(整块 S×S 铺满，不含任何旋转/半区偏移)。 */
+    /** 单眼内容(整块 S×S 铺满，不含任何旋转/半区偏移)。
+     *  CONTENT_SCALE(视距)在此生效: 内容居中缩放到 S·scale, 四周留 GT_BG 黑边。
+     *  缩放后内容占视野比例变小 = 看起来更远(与 onDraw 路径语义一致)。 */
     private void drawOneEye(Canvas c) {
         c.save();
         c.drawColor(GT_BG, PorterDuff.Mode.SRC);
-        float k = (float) OFF_S / (float) S;
-        c.scale(k, k);
+        float scale = CONTENT_SCALE;                       // 0.5(远)~1.0(近), 默认 0.72
+        float content = S * scale;
+        float off = (S - content) / 2f;
+        c.translate(off, off);
+        c.scale(scale, scale);
         drawContent(c);
         c.restore();
     }

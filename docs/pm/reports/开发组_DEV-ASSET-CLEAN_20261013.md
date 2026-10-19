@@ -276,13 +276,13 @@ Row: 8  _id=51518  .../apk_work/rev/apk_extract/res/W5.mp4                      
 Row: 9  _id=51520  .../apk_work/rev/apk_extract/res/WN.mp4                                duration=1800   ← 逆向
 Row:10  _id=51545  .../apk_work/rev/apk_extract/res/Y1.mp4                                duration=NULL   ← 逆向
 Row:11  _id=51571  .../apk_work/rev/apk_extract/res/al.mp4                                duration=4000   ← 逆向
-Row:12  _id=61802  .../apk_work/monado_study/phonexr/.../elix/index.ts                    duration=NULL   ← 非视频(误索引进视频表)
+Row:12  _id=61802  ...//storage/emulated/0/Aicode/Vrglass_re/monado_study/phonexr/.../elix/index.ts                    duration=NULL   ← 非视频(误索引进视频表)
 Row:13  _id=72239  /storage/emulated/0/DCIM/Screen recordings/Screen_Recording_2026....mp4  duration=10440
 ```
 
 > ✅ **PM 的量化结论完全成立**：8 个 mp4 确实在 MediaStore（Row 4–11），且 `DeskMedia` 施工前
 > `selection=null`（`DeskMedia.java:353`）无路径过滤 → **会作为海报/墙候选出现在眼镜媒体墙上**。
-> **额外发现**：Row 12 是一个 `.ts` 源文件（`apk_work/monado_study/.../index.ts`）被**误索引进视频表** —— 说明该通路不只泄漏 mp4。
+> **额外发现**：Row 12 是一个 `.ts` 源文件（`/storage/emulated/0/Aicode/Vrglass_re/monado_study/.../index.ts`）被**误索引进视频表** —— 说明该通路不只泄漏 mp4。
 
 ### 5.2 两道处置（按任务书「两道都做」）
 

@@ -50,6 +50,7 @@ public final class ConfigStore {
     public static final String K_TORSO_MOVE_RATE = "torso_move_rate";
     public static final String K_TORSO_FAST_DPS = "torso_fast_dps";
     public static final String K_CONTENT_SCALE = "ui_content_scale";    // 待机页内容缩放
+    public static final String K_SCENE_Z = "ui_scene_z";            // 场景距离(米, 2.0~6.0, 默认 3.0)
 
     /* 旧存储(VrController 直用 SP 的唯一历史键;保留双写供回滚兼容) */
     private static final String LEGACY_VRCTRL = "vrctrl";
@@ -196,6 +197,7 @@ public final class ConfigStore {
         VrController.TORSO_MOVE_RATE = getFloat(a, K_TORSO_MOVE_RATE, VrController.TORSO_MOVE_RATE);
         VrController.TORSO_FAST_DPS = getFloat(a, K_TORSO_FAST_DPS, VrController.TORSO_FAST_DPS);
         StandbyView.CONTENT_SCALE = getFloat(a, K_CONTENT_SCALE, StandbyView.CONTENT_SCALE);
+        VrGlRenderer.setSceneZ(getFloat(a, K_SCENE_Z, VrGlRenderer.sceneZ()));
     }
 
     /* ---- 落盘留痕(只写不回读;调用方=静态旋钮 setter,经 warmup 捕获的上下文) ---- */
@@ -210,6 +212,11 @@ public final class ConfigStore {
     /** 待机页内容缩放留痕(P3.1 调优滑块/VdDiag GT_CONTENT_SCALE 调;读回链 warmup 现成) */
     public static void journalContentScale(float v) {
         if (journalReady()) putFloat(sApp, K_CONTENT_SCALE, v);
+    }
+
+    /** 场景距离留痕(诊断页视距滑块/SCENE_Z 广播调;读回链 warmup 现成) */
+    public static void journalSceneZ(float v) {
+        if (journalReady()) putFloat(sApp, K_SCENE_Z, v);
     }
 
     /** OneEuro 档位留痕(GlassService.setEuroParams 调;未 warmup 时静默跳过) */

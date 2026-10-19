@@ -10,7 +10,7 @@
 #          本脚本用 cmake+NDK 工具链现编 loader(cmake 交叉参数见 BUILDING.md Android 节)
 #   * OpenXR 头文件:OPENXR_INCLUDE_DIR(通常即 OpenXR-SDK-Source/specification/……
 #     或 OpenXR-SDK/include;monado 树内 vendored 副本也可:
-#     apk_work/monado_study/monado/src/external/openxr_includes)
+#     /storage/emulated/0/Aicode/Vrglass_re/monado_study/monado/src/external/openxr_includes)
 #
 # 本机(Z Flip5/Termux)无 NDK —— 在 CI 或桌面机执行;产物 hello-gt-debug.apk。
 set -euo pipefail

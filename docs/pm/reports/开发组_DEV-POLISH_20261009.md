@@ -11,7 +11,7 @@
 **落点**：`MainActivity.loadVideos()`（手机端片库）与 `GlassService.scanLocalVideos()`（2D 桌面媒体卡）两处查询的读取循环内，逐条 `isVideoPath(p)` 过滤。两处本就各自持同款 MediaStore 查询（代码库现状），对称各加一份 `private static final String[] VIDEO_EXTS` + `private static boolean isVideoPath()`（约 10 行/处，无新 API 面）。白名单：`mp4/m4v/mkv/webm/avi/mov/mpg/mpeg/3gp/3gpp/wmv/flv` 共 12 项。
 
 **路线理由（为何不选路线 A 查询侧 MIME 约束）**：
-1. **路线 A 对本案无效**：`index.ts` 被 MediaScanner 以 `video/mp2ts` 收进 video 表（Android MIME 表 `.ts → video/mp2ts`），即冒犯样本**本身就带 video/\* MIME**——查询侧加 `video/*` 约束恰好放行它。本机实证：`content query` 原始 video 表第 12 行即 `/storage/emulated/0/Aicode/Vrglass/apk_work/monado_study/phonexr/supabase/functions/elix/index.ts`（与用户投诉同款案例）。
+1. **路线 A 对本案无效**：`index.ts` 被 MediaScanner 以 `video/mp2ts` 收进 video 表（Android MIME 表 `.ts → video/mp2ts`），即冒犯样本**本身就带 video/\* MIME**——查询侧加 `video/*` 约束恰好放行它。本机实证：`content query` 原始 video 表第 12 行即 `/storage/emulated/0/Aicode/Vrglass_re/monado_study/phonexr/supabase/functions/elix/index.ts`（与用户投诉同款案例）。
 2. **白名单不含 ts**：任务书括号示例含「ts」，但含 ts 则 `index.ts` 案例原样保留、用户投诉不解决——用户实测案例优先。代价见「遗留 2」。
 3. **排序不变**：过滤为循环内 `continue`，`DATE_ADDED DESC` 原样，最近优先倒序不动。
 

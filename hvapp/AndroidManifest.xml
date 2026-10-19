@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  GlassTheater HV —— 华为库移植验证 app（独立于产品主线）
+  包名 com.vrglass.hv · 见 docs/pm/design/DES-12_华为库移植独立App方案.md
+
+  ⚠️ extractNativeLibs=true：4 个 .so 需在 nativeLibraryDir 可被 System.load
+     直接读到（也便于将来改为解压到私有目录的绝对路径加载）。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.vrglass.hv"
+    android:versionCode="1"
+    android:versionName="0.1-p1">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
+
+    <application
+        android:label="GlassTheater HV"
+        android:extractNativeLibs="true"
+        android:hasCode="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="GlassTheater HV">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

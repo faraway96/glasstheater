@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  GlassTheater HV32 —— 华为高层渲染封装 libxr_renderer.so 验证 app
+  路线：armeabi-v7a（该库仅有 32 位实现）· 纯 Java 驱动，无自写 native 代码
+  见 docs/pm/design/DES-12_华为库移植独立App方案.md
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.vrglass.hv32"
+    android:versionCode="1"
+    android:versionName="0.1-a32">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
+
+    <!-- 真实内容源在 /sdcard/Download 下（targetSdk 33 会自动映射到 READ_MEDIA_VIDEO） -->
+    <!-- 眼镜 IMU：USB Host API（免 root），见 GlassImu/ImuReader -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
+
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+
+    <!-- ★ 遥控器手柄 CF20：BLE GATT（复用 mouseapp 已验证的 VrController 链路）。
+         ffb4a651 notify = 20B 实时帧 → 路径 B 厂商 3DoF 算法。
+         targetSdk 33 需 BLUETOOTH_CONNECT/SCAN（运行时申请）+ 旧权限兜底。 -->
+    <uses-permission android:name="android.permission.BLUETOOTH"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30"/>
+
+    <!-- ★ 调试控制台用：没有 INTERNET 权限时，连 ServerSocket.bind 都会 EPERM。
+         只监听 127.0.0.1，不对外暴露。 -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+
+    <application
+        android:label="GlassTheater HV32"
+        android:extractNativeLibs="true"
+        android:hasCode="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="GlassTheater HV32"
+            android:configChanges="orientation|keyboard|keyboardHidden|navigation|screenSize|smallestScreenSize|screenLayout|layoutDirection|density|uiMode|fontScale|locale"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

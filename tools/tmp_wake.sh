@@ -1,0 +1,3 @@
+#!/system/bin/sh
+PKG=com.vrglass.hv32
+am start -n $PKG/.MainActivity

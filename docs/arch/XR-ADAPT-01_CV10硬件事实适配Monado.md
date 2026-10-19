@@ -872,3 +872,75 @@ xrstate ... bridge[armed=true sentHead=6295 sentEvt=0 padSeq=0 err=0 down=no las
 | 垂直偏移 ~126px 是否影响观感 | §12 发现的偏移，需戴镜确认是否该补偿 |
 | `views[].rot` 符号（左右是否反转） | 画面动了但方向是否正确只有戴镜能判 |
 | 边缘色散 | CV10 分通道色散，需看边缘是否偏色 |
+
+---
+
+## 15. Wolvic 崩溃根因与 Kotlin 参数断言修复（2026-10-20）
+
+### 15.1 现象
+
+Wolvic（Igalia/wolvic，Firefox Reality 后继，OpenXR WebXR 浏览器）oculusvr arm64 版
+**能直接安装**（`install → Success`，三星 ROM 不查 oculus 特性），但启动即崩：
+
+```
+E monado.android_lifecycle_callbacks_create: Exception ... NoSuchMethodError:
+  No static method checkNotNullParameter(Ljava/lang/Object;Ljava/lang/String;)V
+  in class Lkotlin/jvm/internal/Intrinsics;
+F libc: Fatal signal 6 (SIGABRT) ... XrResult failure [XR_ERROR_RUNTIME_UNAVAILABLE]
+```
+
+### 15.2 根因链（完整）
+
+```
+1. Wolvic release 版 app/build.gradle: minifyEnabled=true + shrinkResources=true（R8 混淆）
+2. R8 shrink 移除 kotlin-stdlib 的 Intrinsics.checkNotNullParameter
+   —— R8 静态分析看不到「Monado runtime 运行时动态加载的 Kotlin 类」会调用它
+3. Monado 的 ActivityLifecycleListener.kt（Kotlin 编译）构造函数
+   `private val nativePtr: Long` 非空 → 编译器自动插入 checkNotNullParameter 调用
+4. C++ JNI getMethod("<init>", "(J)V") 构造该类 → 调被 shrink 掉的方法 → NoSuchMethodError
+5. 连锁 XR_ERROR_RUNTIME_UNAVAILABLE → Wolvic 崩
+```
+
+### 15.3 为什么 Open Saber 能跑、Wolvic 不能
+
+| 应用 | R8 混淆 | 结果 |
+|---|---|---|
+| Open Saber（Godot，未混淆） | ❌ | ✅ 跑通 |
+| hello_xr / hello_gt（未混淆） | ❌ | ✅ 跑通 |
+| **Wolvic（release，R8 shrink）** | ✅ | ❌ 崩 |
+
+**本质：Monado Android runtime 与「R8 混淆过的第三方 app」共享 JVM 时的架构性冲突。**
+runtime 的 Kotlin 类被动态加载进 app 进程，调用了 app 的 R8 已 shrink 掉的 stdlib 方法。
+
+### 15.4 修复（P9 patch）
+
+在 runtime 的 `openxr_android/build.gradle` 加：
+
+```gradle
+kotlinOptions {
+    jvmTarget = JavaVersion.VERSION_17
+    freeCompilerArgs += "-Xno-param-assertions"
+}
+```
+
+`-Xno-param-assertions` 禁用 Kotlin 编译器对构造函数参数自动插入的非空断言
+（`Intrinsics.checkNotNullParameter`）。runtime 自控所有构造调用，无正确性损失。
+
+**为何不改 nativePtr 为 Long?**：Kotlin 的 `Long?` 编译成 `java.lang.Long` 对象，
+JNI 签名从 `(J)V` 变 `(Ljava/lang/Long;)V`，C++ 侧 `getMethod("<init>", "(J)V")` 会找不到构造函数。
+`-Xno-param-assertions` 不改签名，是更干净的解。
+
+### 15.5 通用价值
+
+此修复**不是只针对 Wolvic**——任何「开了 R8 shrink 的第三方 OpenXR 应用」都会踩同一个坑。
+一次修复，全部受益。这是 Monado 上游本身的设计缺陷（上游 111 个 commit 里未修）。
+
+### 15.6 Monado 版本差异快照（2026-10-20）
+
+| 项 | 值 |
+|---|---|
+| 我们 pin | `a6d31c6`（2026-09-11） |
+| 上游最新 | `34584b3`（2026-10-18） |
+| 差距 | 111 个 commit，约 5 周 |
+
+这 111 个 commit 里**没有** Kotlin 参数断言 / lifecycle 相关修复，故 P9 仍是我们独有的必要修复。

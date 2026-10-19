@@ -228,18 +228,33 @@ public class VrGlRenderer {
         s.drawEye(vp[0], vp[1], vp[2], vp[3], proj, Veye);
     }
 
-    /** 统一单眼相机 view: Rcam = T(eyeX, 0, -zShift) · R(roll)。
-     *  eyeX = IPD 半瞳距(左右眼 ±)、zShift = 场景距离偏移(SCENE_Z-3.0)。
-     *  桌面场景(drawSceneEye)与巨幕 quad(drawEye3d)共用, 两处相机严格一致。
-     *  eyeX=0 且 SCENE_Z=3.0 时 translateM 是单位平移, 逐位同旧行为(零回归)。 */
+    /** 统一单眼相机 view: Veye = T(eyeX)·R(roll)·R(head)ᵀ·T(0,0,-zShift)。
+     *  eyeX = IPD 半瞳距(左右眼 ±), 相机**本地** X 平移, 左乘(跟头一起转, 立体视差正确)。
+     *  zShift = 场景距离偏移(SCENE_Z-3.0), 世界系 -Z 平移, **右乘**(物体后退)。
+     *
+     *  ★ 3DoF 几何正确性(2026-10-19 回归修复): zShift 必须右乘, 不能左乘。
+     *    左乘 = "相机本地平移", 相机世界位置 = R(head)·(0,0,zShift) → 相机随转头绕原点
+     *    画圆, 视距越远位移越大(用户实锤: "调远后转头画面跟着位移");
+     *    右乘 = "物体世界坐标整体 -Z 后退", 相机钉在原点做纯旋转, 转头时物体固定在
+     *    空间中, 才是 3DoF 正确语义。射线求交/光标/环境球零额外同步: 全局 z 平移在
+     *    求交方程两边抵消, 命中 UV 不变; EnvSphere 剥平移保持无穷远(且无穷远无视差)。
+     *  eyeX=0 且 SCENE_Z=3.0 时两处平移皆单位, 逐位同旧行为(零回归)。 */
     private float[] buildEyeView(float[] V, int rollImg, float eyeX) {
         float zShift = SCENE_Z - 3.0f;
         float[] Rcam = new float[16];
         Matrix.setIdentityM(Rcam, 0);
-        Matrix.translateM(Rcam, 0, eyeX, 0f, -zShift);
+        Matrix.translateM(Rcam, 0, eyeX, 0f, 0f);   // eyeX: 相机本地 X(左乘, IPD 立体视差)
         Matrix.rotateM(Rcam, 0, rollImg, 0, 0, 1);
         float[] Veye = new float[16];
-        Matrix.multiplyMM(Veye, 0, Rcam, 0, V, 0);
+        Matrix.multiplyMM(Veye, 0, Rcam, 0, V, 0);  // Veye = T(eyeX)·R(roll)·R(head)ᵀ
+        if (Math.abs(zShift) > 1e-4f) {
+            float[] Tz = new float[16];
+            Matrix.setIdentityM(Tz, 0);
+            Matrix.translateM(Tz, 0, 0f, 0f, -zShift);   // 世界系 -Z 后退(右乘)
+            float[] tmp = new float[16];
+            Matrix.multiplyMM(tmp, 0, Veye, 0, Tz, 0);   // tmp = Veye · T(0,0,-zShift)
+            return tmp;
+        }
         return Veye;
     }
 

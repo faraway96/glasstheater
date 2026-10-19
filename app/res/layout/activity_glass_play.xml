@@ -83,23 +83,6 @@
             android:minHeight="48dp"
             android:text="下一集"/>
 
-        <Button
-            android:id="@+id/rotate"
-            style="@style/GT.Button.Secondary"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:minHeight="48dp"
-            android:text="显示 · 平铺"/>
-
-        <Button
-            android:id="@+id/stretch"
-            style="@style/GT.Button.Secondary"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:minHeight="48dp"
-            android:text="适应"/>
     </LinearLayout>
 
     <LinearLayout

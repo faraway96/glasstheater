@@ -21,8 +21,13 @@ public class GlassPresentation extends Presentation {
     private SurfaceView mSv;
     private VrGlRenderer mGl;
     private int mVideoW, mVideoH;
-    private int mSbsMode = 2;      // 0平铺 1 SBS-A 2 SBS-B(实测正确)
-    private boolean mFill = false;
+    /* ★ 2026-10-19 收敛：mSbsMode 三态(0平铺/1 SBS-A/2 SBS-B)与 setSbsMode/getSbsMode 已删除。
+     *   三态里只有 SBS-B 实测正确：SBS-A 是左右眼旋转角对调(画面反)；
+     *   平铺在畸变开启(默认开)时改动 glViewport 却不绑 FBO，随后畸变段去采样
+     *   从未写入的 mEyeTexL/R —— 与已删除的 mSingleEye 是同一类坏组合。
+     *   显示朝向现在直接在 VrGlRenderer 内固定为 SBS-B(左眼+90/右眼-90)，
+     *   视频 / 3D 桌面 / 2D 待机走**同一条**上屏链路，不再有朝向开关。 */
+    /* 2026-10-19: mFill/setStretch/isStretch 已删除 —— 统一到 3D 巨幕后不再有"铺屏比例"调节。 */
 
     public GlassPresentation(Context outerContext, Display display, SurfaceCb cb) {
         super(outerContext, display);
@@ -69,8 +74,6 @@ public class GlassPresentation extends Presentation {
                 if (mCb != null) mCb.onGlassSurface(s);
             }
         });
-        mGl.setMode(mSbsMode);
-        mGl.setFill(mFill);
         if (m3dofOn) mGl.set3dof(true);
         if (mSbs3dOn) mGl.setSbs3d(true);
         if (mVideoW > 0) mGl.setVideoSize(mVideoW, mVideoH);
@@ -105,17 +108,9 @@ public class GlassPresentation extends Presentation {
         if (mGl != null) mGl.setVideoSize(w, h);
     }
 
-    public void setSbsMode(int m) {
-        mSbsMode = ((m % 3) + 3) % 3;
-        if (mGl != null) mGl.setMode(mSbsMode);
-    }
+    /* 2026-10-19: setSbsMode(int)/getSbsMode() 已删除 —— 三态里只有 SBS-B 正确，固定之。 */
 
-    public int getSbsMode() { return mSbsMode; }
-
-    public void setStretch(boolean s) {
-        mFill = s;
-        if (mGl != null) mGl.setFill(s);
-    }
+    /* 2026-10-19: setStretch/isStretch 已删除（统一到 3D 巨幕，无铺屏比例）。 */
 
     public void setMirrorMode(int m) {
         if (mGl != null) mGl.setMirrorMode(m);
@@ -148,11 +143,4 @@ public class GlassPresentation extends Presentation {
     public void setStandbyBitmaps(android.graphics.Bitmap left, android.graphics.Bitmap right) {
         if (mGl != null) mGl.setStandbyBitmaps(left, right);
     }
-
-
-    public void setScale(float f) {
-        if (mGl != null) mGl.setScale(f);
-    }
-
-    public boolean isStretch() { return mFill; }
 }

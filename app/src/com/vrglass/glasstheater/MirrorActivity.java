@@ -30,10 +30,10 @@ public class MirrorActivity extends Activity {
     private int mGlassId = -1;
     private int mVw = 1080, mVh = 2640;
     private TextView mStatus;
-    private Button mModeBtn, mFillBtn, mViewBtn, mScaleBtn;
+    private Button mViewBtn;
     private int mViewMode = 0;
-    private static final float[] SCALES = {1.0f, 0.8f, 0.65f, 0.5f};
-    private int mScaleIdx = 3;   /* 默认 50%, 远距巨幕观感 */
+    /* 2026-10-19: 缩放档(SCALES/mScaleIdx)与「缩放」按钮已删除 —— 投屏统一贴到
+     * 3D 巨幕后，画面大小由 SCENE_Z(视距)统一决定，不再有独立的铺屏比例。 */
     private final Handler mHandler = new Handler(Looper.getMainLooper());
 
     @Override
@@ -44,10 +44,7 @@ public class MirrorActivity extends Activity {
         mDm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
         mPm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         mStatus = (TextView) findViewById(R.id.mir_status);
-        mModeBtn = (Button) findViewById(R.id.mir_mode);
-        mFillBtn = (Button) findViewById(R.id.mir_fill);
         mViewBtn = (Button) findViewById(R.id.mir_view);
-        mScaleBtn = (Button) findViewById(R.id.mir_scale);
 
         findViewById(R.id.mir_start).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -57,15 +54,14 @@ public class MirrorActivity extends Activity {
         findViewById(R.id.mir_exit).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { finish(); }
         });
-        mModeBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (mPres != null) {
-                    int m = (mPres.getSbsMode() + 1) % 3;
-                    mPres.setSbsMode(m);
-                    mModeBtn.setText(new String[]{"平铺", "SBS · A", "SBS · B"}[m]);   // DEV-UIR(§2.7)
-                }
-            }
-        });
+        /* ★ 2026-10-19 收敛：本页「平铺/SBS·A/SBS·B」(mir_mode) 与「适应/充满」(mir_fill)
+         *   两个按钮已删除，理由与播放页同款：
+         *   · 显示朝向只有 SBS-B 实测正确，现已固定(GlassPresentation 常量)；
+         *   · fill 只对 2D 直出缩放有意义，3D 巨幕路径不读。
+         *   2026-10-19 追加：「缩放」(mir_scale) 也已删除 —— 投屏统一贴到 3D 巨幕，
+         *   画面大小由 SCENE_Z(视距)统一决定，不再有独立铺屏比例。
+         *   保留「画面」(mir_view，原始/居中方大/旋转铺满)：那是**投屏内容**的
+         *   裁切/旋转处理，与眼镜显示朝向无关。 */
         mViewBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 mViewMode = (mViewMode + 1) % 3;
@@ -73,24 +69,6 @@ public class MirrorActivity extends Activity {
                 mViewBtn.setText("画面:" + new String[]{"原始", "居中方大", "旋转铺满"}[mViewMode]);
             }
         });
-        mScaleBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                mScaleIdx = (mScaleIdx + 1) % SCALES.length;
-                float f = SCALES[mScaleIdx];
-                if (mPres != null) mPres.setScale(f);
-                mScaleBtn.setText("缩放 · " + Math.round(f * 100) + "%");   // DEV-UIR(§2.7)
-            }
-        });
-        mFillBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (mPres != null) {
-                    boolean f = !mPres.isStretch();
-                    mPres.setStretch(f);
-                    mFillBtn.setText(f ? "充满" : "适应");
-                }
-            }
-        });
-
         Display glass = findGlass();
         if (glass == null) {
             mStatus.setText("未检测到眼镜屏");   // DEV-UIR(§5.1 去符号)
@@ -108,7 +86,6 @@ public class MirrorActivity extends Activity {
                 if (s != null && mProjection != null && mVd == null) attachVd(s);
             }
         });
-        mPres.setSbsMode(2);
         mPres.setVideoSize(mVw, mVh);
         try {
             mPres.show();
@@ -152,7 +129,7 @@ public class MirrorActivity extends Activity {
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     s, null, mHandler);
             mStatus.setText("手机画面已矫正投到眼镜 [" + mGlassId + "]\n"   // DEV-UIR 去符号
-                    + mVw + "x" + mVh + " · " + mModeBtn.getText());
+                    + mVw + "x" + mVh);
         } catch (Throwable e) {
             android.util.Log.e("Mirror", "createVirtualDisplay 失败", e);
             mStatus.setText("VirtualDisplay 失败: " + e);

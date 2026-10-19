@@ -51,13 +51,11 @@ public class DeskPreviewActivity extends Activity {
     private PhoneGazeSource mGaze;
     private SurfaceView mSv;
     private FrameLayout mRoot;
-    /* ★ 2026-10-18：单眼预览已删除，固定双目 SBS-B（与眼镜同款）。
-     *   理由：单眼模式走 B1 分支，而 B1 从未 glBindFramebuffer(mEyeFboL)，
-     *   直接画到屏幕；可畸变上屏阶段(mSingleEye 分支)却去采样 mEyeTexL ——
-     *   一张从没画过的空纹理。Cv10 默认开启后切单眼就是"屏幕内容被空纹理覆盖"。
-     *   与其修一条只为自测服务、且永远无法代表镜内形态的路径，不如删掉：
-     *   预览的唯一价值是"看到眼镜会看到什么"，那就是双目。 */
-    private static final boolean MONO = false;
+    /* ★ 2026-10-19：MONO 常量已删除。
+     *   它曾是"单眼预览"开关，2026-10-18 固定为 false 后就成了死常量；
+     *   其对应的 VrGlRenderer B1 单眼分支本身是坏组合（画到屏幕却去采样
+     *   从未写入的 mEyeTexL），已于 2026-10-19 连同 mSingleEye 整体删除。
+     *   现在**固定双目 SBS-B**（与眼镜同款）——预览的唯一价值就是"看到眼镜会看到什么"。 */
     private Button mDistBtn;
     private boolean mTapDown, mTapMoved;
     private float mTapX, mTapY;
@@ -78,7 +76,7 @@ public class DeskPreviewActivity extends Activity {
             }
             @Override public void surfaceDestroyed(SurfaceHolder h) { stopGl(); }
         });
-        // 顶部半透明控制条（「单眼/双目」按钮已删除，固定双目 SBS-B，理由见 MONO 声明处）
+        // 顶部半透明控制条（固定双目 SBS-B，无单眼/双目切换）
         FrameLayout bar = new FrameLayout(this);
         /* ★ 原厂畸变开关：开 = 走 Cv10Pipeline(实抓的 getUV + 多项式)，关 = 原始画面。
          * 与眼镜输出走同一段代码(VrGlRenderer.drawCv10Distort)，所以这里看到的就是镜内形态。 */
@@ -166,18 +164,12 @@ public class DeskPreviewActivity extends Activity {
                 if (mMedia != null) mMedia.attach(in);
             }
         });
-        mGl.setMode(2);            // SBS-B 同眼镜
         mGl.set3dof(true);
-        /* ★ 2026-10-18 修：以前从未调 setSbs3d()，mSbs3d 恒为 false，
-         *   双目模式下两只眼都按"整幅"取景 → 看起来只有一张画面、没有立体。
-         *
-         *   注意区分两个概念（这也是之前踩坑的地方）：
-         *     setSbs3d        = "素材本身是左右半幅"（视频源语义），会让人误以为要减半
-         *     setStereoRender = "要渲两只眼"（立体渲染语义）
-         *   3D 桌面的素材不是 SBS，所以双目只开 setStereoRender，不能开 setSbs3d
-         *   —— 否则巨幕按半宽取景，画面会被压成窄条。 */
-        mGl.setSingleEye(MONO);
-        mGl.setStereoRender(!MONO);
+        /* ★ 3D 桌面的素材**不是** SBS，必须 setSbs3d(false)：
+         *   若误开，巨幕会按半宽取景，画面被压成窄条。
+         *   2026-10-19: 原 setSingleEye(MONO)/setStereoRender(!MONO) 两行已删 ——
+         *   MONO 早已固定 false，前者对应的单眼分支是坏组合（已整体删除），
+         *   后者从不改变行为。双目各画一遍是现在的唯一行为。 */
         mGl.setSbs3d(false);
         /* ★ 手机预览没有眼镜那块物理面板，不能做 ±90 面板补偿。
          *   真实眼镜（GlassPresentation 路径）保持默认 true。 */

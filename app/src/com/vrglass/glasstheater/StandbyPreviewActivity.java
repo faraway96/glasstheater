@@ -128,11 +128,11 @@ public class StandbyPreviewActivity extends Activity {
         mGl.start(out, new VrGlRenderer.Host() {
             @Override public void onInputSurface(Surface s) { }
         });
-        mGl.setMode(2);            // SBS-B，同眼镜
         mGl.set3dof(false);        // 待机页是 2D 平面，无姿态语义
-        mGl.setSbs3d(false);
-        mGl.setSingleEye(false);   // 左右半屏各一只眼
-        mGl.setStereoRender(true); // 两眼各画一遍（各自独立纹理）
+        mGl.setSbs3d(false);       // 待机页素材不是 SBS，两组纹理各占半屏
+        /* 2026-10-19: 原 setSingleEye(false)/setStereoRender(true) 两行已删 ——
+         * 前者早已恒 false（单眼分支是坏组合，已整体删除），后者从不改变行为。
+         * 双目各画一遍是现在的**唯一**行为，不再需要标志位。 */
         /* ★ 手机预览没有眼镜那块物理反装面板 —— 不做 ±90 补偿。
          * 真实眼镜路径（GlassService → GlassPresentation）保持默认 true。 */
         mGl.setPanelRoll(false);

@@ -28,30 +28,6 @@
         android:orientation="horizontal">
 
         <Button
-            android:id="@+id/mir_mode"
-            style="@style/GT.Button.Secondary"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="SBS · B"/>
-
-        <Button
-            android:id="@+id/mir_fill"
-            style="@style/GT.Button.Secondary"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="适应"/>
-
-        <Button
-            android:id="@+id/mir_scale"
-            style="@style/GT.Button.Secondary"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="缩放 · 100%"/>
-
-        <Button
             android:id="@+id/mir_view"
             style="@style/GT.Button.Secondary"
             android:layout_width="0dp"

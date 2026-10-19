@@ -221,26 +221,12 @@ public class GlassPlayActivity extends Activity {
         mToggle.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggle(); }
         });
-        ((Button) findViewById(R.id.rotate)).setText("显示 · SBS-A");
-        findViewById(R.id.rotate).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (mPres != null) {
-                    int m = (mPres.getSbsMode() + 1) % 3;
-                    mPres.setSbsMode(m);
-                    ((Button) findViewById(R.id.rotate)).setText(
-                            "显示 · " + new String[]{"平铺", "SBS-A", "SBS-B"}[m]);
-                }
-            }
-        });
-        findViewById(R.id.stretch).setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (mPres != null) {
-                    boolean s = !mPres.isStretch();
-                    mPres.setStretch(s);
-                    ((Button) findViewById(R.id.stretch)).setText(s ? "充满" : "适应");
-                }
-            }
-        });
+        /* ★ 2026-10-19 收敛：本页原「显示·平铺/SBS-A/SBS-B」(rotate) 与「适应/充满」(stretch)
+         *   两个按钮已删除。
+         *   · rotate 的三态里只有 SBS-B 实测正确，SBS-A 画面反、平铺在畸变开启时画出错；
+         *     显示朝向现已固定 SBS-B，视频上屏与 3D 桌面/2D 待机同一条链路。
+         *   · stretch 只影响 2D 直出缩放，3D 巨幕路径根本不读它，属无效旋钮。
+         *   保留的「3D·SBS」是**素材语义**(左右半幅分给两眼)，与显示朝向无关。 */
         mBtn3dof = (Button) findViewById(R.id.btn3dof);
         mBtn3dof.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { toggle3dof(); }

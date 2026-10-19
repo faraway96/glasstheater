@@ -1414,7 +1414,7 @@ public class GlassService extends Service {
             return;
         }
         GlassPresentation p = new GlassPresentation(this, g, mVdSurfaceCb);
-        p.setSbsMode(2);                                      // 实测正确 SBS(与镜像/播放同款)
+        /* 2026-10-19: setSbsMode(2) 已删 —— 显示朝向已固定 SBS-B（GlassPresentation 内常量）。 */
         p.setVideoSize(VdSession.VD_W, VdSession.VD_H);       // 1600×900 1:1 合成(§8.1 分辨率定案)
         try {
             p.show();
@@ -2308,7 +2308,7 @@ public class GlassService extends Service {
                 new GlassPresentation.SurfaceCb() {
                     @Override public void onGlassSurface(Surface s) { }
                 });
-        p.setSbsMode(2);          // SBS-B, 与桌面/播放同款
+        /* 2026-10-19: setSbsMode(2) 已删 —— 显示朝向已固定 SBS-B。 */
         p.set3dof(false);         // 待机页是 2D 平面，无姿态语义
         p.setSbs3d(false);
         p.show();

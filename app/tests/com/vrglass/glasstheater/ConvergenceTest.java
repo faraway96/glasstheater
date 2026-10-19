@@ -165,32 +165,36 @@ public class ConvergenceTest {
          * mSbs3d 只在播放页手动开「3D·SBS」时为 true（全仓无片源自动识别），
          * 所以判据很简单：**只有 SBS 素材才允许切半幅**。
          *
-         * 源码级断言（VrGlRenderer 不在纯 JVM 可加载子集里，只能读文本）：
-         *  ① 存在 eyeLx1/eyeRx0 这对按 sbsSplit 分支的变量；
-         *  ② 四个 drawEye3d 调用点都在用它们，不再出现字面 midX 硬切；
-         *  ③ IPD 也接进来了（ipdHalf 传给左右眼，符号相反）。 */
+         * ★ 2026-10-19 渲染链路统一后：3D 桌面与纯视频合并成同一条路，
+         *   裁剪窗变量只保留**一份**（原先 cv10/非 cv10 两套各一份）。
+         *   本测试改钉新结构，语义不变：
+         *  ① 眼别窗按 mSbs3d 三元分流（不是硬编码 midX）；
+         *  ② 两个 drawEye3d 调用点（cv10 一支 + 非 cv10 一支）都用这组变量；
+         *  ③ IPD 左右眼符号相反地接进 drawSceneEye 与 drawEye3d。 */
         String src = readSource("app/src/com/vrglass/glasstheater/VrGlRenderer.java");
         if (src == null) { T.ok("C9 读不到 VrGlRenderer 源码", false); return; }
 
-        T.ok("C9 存在 sbsSplit 分流", src.contains("final boolean sbsSplit = mSbs3d;"));
-        T.ok("C9 左眼窗按 sbsSplit 取半幅或全幅",
-                src.contains("final float eyeLx1 = sbsSplit ? midX : cx1;"));
-        T.ok("C9 右眼窗按 sbsSplit 取半幅或全幅",
-                src.contains("final float eyeRx0 = sbsSplit ? midX : cx0;"));
+        /* ① 眼别窗必须按 mSbs3d 分流（两份：统一后只此一处定义） */
+        T.ok("C9 左眼窗按 mSbs3d 取半幅或全幅",
+                src.contains("final float eyeLx1 = mSbs3d ? midX : cx1;"));
+        T.ok("C9 右眼窗按 mSbs3d 取半幅或全幅",
+                src.contains("final float eyeRx0 = mSbs3d ? midX : cx0;"));
 
-        /* 三个 sbsSplit 变量都必须真的被 drawEye3d 用上（每眼至少一次；
-         * 场景分支 2 次 + 纯视频分支 2 次 = 各 2 次） */
-        T.ok("C9 eyeLx1 被用于绘制", countOf(src, "eyeLx0, cy0, eyeLx1, cy1") == 2);
-        T.ok("C9 eyeRx0 被用于绘制", countOf(src, "eyeRx0, cy0, eyeRx1, cy1") == 2);
+        /* ② 每个眼别窗变量都必须真的被 drawEye3d 用上。
+         *   统一后 cv10 与 非 cv10 各一对调用 = 各 2 次。 */
+        T.ok("C9 eyeLx1 被用于绘制(cv10 + 非cv10 各一次)",
+                countOf(src, "eyeLx0, cy0, eyeLx1, cy1") == 2);
+        T.ok("C9 eyeRx0 被用于绘制(cv10 + 非cv10 各一次)",
+                countOf(src, "eyeRx0, cy0, eyeRx1, cy1") == 2);
 
-        /* IPD 已统一接入: drawSceneEye 与 drawEye3d 都吃 eyeX(场景距离改造 2026-10-19)。
-         *   此前硬编码 0f, 只有巨幕有视差、场景没有 = 半空间错位。 */
+        /* ③ IPD 统一接入：drawSceneEye 与 drawEye3d 都吃 eyeX(场景距离改造 2026-10-19)，
+         *   左右眼符号相反。此前硬编码 0f → 只有巨幕有视差、场景没有 = 半空间错位。 */
         T.ok("C9 统一相机 buildEyeView 存在",
                 src.contains("private float[] buildEyeView(float[] V, int rollImg, float eyeX)"));
         T.ok("C9 drawSceneEye 左眼传 +ipdHalf",
-                src.contains("drawSceneEye(sc, V, 0, 0, mRW, mRH, rL, ipdHalf)"));
+                src.contains("drawSceneEye(mScene, V, 0, 0, mRW, mRH, rL, ipdHalf)"));
         T.ok("C9 drawSceneEye 右眼传 -ipdHalf",
-                src.contains("drawSceneEye(sc, V, 0, 0, mRW, mRH, rR, -ipdHalf)"));
+                src.contains("drawSceneEye(mScene, V, 0, 0, mRW, mRH, rR, -ipdHalf)"));
         T.ok("C9 巨幕左眼 +ipdHalf / 右眼 -ipdHalf",
                 countOf(src, "vh2b, rL, ipdHalf") >= 2
                         && countOf(src, "vh2b, rR, -ipdHalf") >= 2);

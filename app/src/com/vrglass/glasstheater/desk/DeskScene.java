@@ -406,8 +406,10 @@ public class DeskScene {
         mHud = new Panel(0f, 1.05f, -2.2f, 0.86f, 0.13f, 0f);
         mHud.setTexture(texOf(drawHudBitmap()), HudW, HudH);
         // DES-06 N1 §5-1: 视频墙命中代理(无纹理, 不产生 draw call)
-        // 场景距离改造: 巨幕世界锚定 z=-3.0(与渲染器 drawEye3d quad 同源), 视距由相机平移统一控制
-        mWall = new Panel(0f, 0f, -3.0f, 3.606f, 2.028f, 0f, 0f);
+        // 场景距离改造: 巨幕世界锚定 z=-3.0(与渲染器 drawEye3d quad 同源), 视距由相机平移统一控制;
+        // 尺寸对齐渲染巨幕 halfW=d·tan(47.5°/2)/1.28=1.0313 → 2.0625×1.1602(16:9),
+        // 修「点渲染巨幕边缘外的空白仍命中」的错位(原代理 3.606×2.028 比实际画面大 1.75 倍)
+        mWall = new Panel(0f, 0f, -3.0f, 2.0625f, 1.1602f, 0f, 0f);
         Bitmap d = drawDockBitmap();
         if (d != null) mDock.setTexture(texOf(d), DockW, DockH);
         rebuildGroupTex();

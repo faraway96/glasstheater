@@ -57,6 +57,27 @@ public class VrController {
         void onTouch(int x, int y, boolean contact);  // 触摸板触点 0..255
     }
 
+    /** P10: 原始 20B 帧旁路。
+     *
+     * 为什么需要它: 遥控器的 accel+mag 姿态融合放在 runtime 的 C 侧做——Monado 的
+     * m_imu_3dof 是陀螺优先结构(遥控器无陀螺), m_imu_pre_filter 连磁力计分支都没有,
+     * 而 Android 官方的 GEOMAGNETIC_ROTATION_VECTOR 不在 AOSP 里(在厂商 HAL 里)。
+     * C 侧需要的是 accel/mag 的原始 int16 计数, 不是上面 Listener 已解析好的欧拉角,
+     * 所以这里给一条只做"搬运"的旁路: 不解析、不改动主链路任何行为。
+     *
+     * 回调在 Binder 线程, 实现方必须零分配、快速返回。 */
+    public interface RawListener {
+        /** @param frame 原始帧(只读; 调用方不得保留引用) @param len 有效长度 */
+        void onRawFrame(byte[] frame, int len);
+    }
+
+    /** P10: 注册/替换原始帧旁路(null = 注销)。 */
+    public static void setRawListener(RawListener l) {
+        sRawListener = l;
+    }
+
+    private static volatile RawListener sRawListener;
+
     /** 指针来源:0=3DoF 指向投影(默认,指哪打哪),1=触摸板拖动(测试页可切),2=手机陀螺仪(C2)。
      *  ARCH-1②(VER-02 §2.2 方案2 / DES-05 §7.1): 字段私有化,写点唯一=setPointerSrc——
      *  切源副作用(启停 PhoneGazeSource)经 SrcListener 单监听回调宿主,VrController 不反依赖上层;
@@ -463,6 +484,13 @@ public class VrController {
                     + " y15=" + (b[15] & 0xff) + " | " + sb);
         }
         if (b == null || b.length < 14) return;
+        /* P10: 原始帧旁路(只搬运, 不解析)。放在解析之前——C 侧的 accel+mag 融合
+         * 需要原始 int16 计数, 与下面已解析的欧拉角是两条独立消费链。
+         * 未注册旁路时 sRawListener 为 null, 零开销。 */
+        RawListener rl = sRawListener;
+        if (rl != null && b.length == 20) {
+            rl.onRawFrame(b, b.length);
+        }
         /* DEV-T2: 字节解析全部委托 Ffb4FrameParser.parse(逐行搬运, 零行为变化);
          * 本薄壳只剩三件事: 传输计数+原始帧日志(留在传输侧) / 时钟读取 / 按原可观察顺序分发。 */
         long nowMs = android.os.SystemClock.uptimeMillis();

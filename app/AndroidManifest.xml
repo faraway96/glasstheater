@@ -38,6 +38,11 @@
             </intent-filter>
         </activity>
 
+        <!-- 注: 曾在此处放过 activity-alias「桌面图标跳板」(bridge_wolvic /
+             bridge_opensaber), 已移除 —— 应用内启动器(Tab「应用」)取代了它:
+             运行时发现, 现列现启, 新增 XR 应用不必改 manifest/发版。
+             若将来仍想要桌面图标, 恢复 alias 即可, 但每加一个应用要改一次。 -->
+
         <receiver android:name=".UsbAttachReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"/>
@@ -153,5 +158,24 @@
 <queries>
     <package android:name="moe.shizuku.privileged.api"/>
     <package android:name="com.vrglass.glasstheater.xr"/>
+
+    <!-- P-VRLAUNCH: 让「应用内 VR 启动器」能看见并启动侧载 XR 应用。
+         Android 11+ package visibility 默认隐藏其它包, 未在此声明的包
+         getPackageInfo()/resolveActivity() 一律失败 —— 实测表现就是
+         launchIntent("com.igalia.wolvic") 返回 null, 跳板报「无可启动入口」。
+         这里声明按意图可见性(而非逐个列包名), 于是任何"自报是 Quest VR
+         应用"或"自报是常规启动器应用"的包都能被发现, 无需为每个新应用改
+         manifest。
+           category.VR   : Wolvic / Open Saber 这类只声明 VR category 的
+           CATEGORY_LAUNCHER : 普通应用, 顺带让桌面网格的查询也不再受限
+    -->
+    <intent>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="com.oculus.intent.category.VR"/>
+    </intent>
+    <intent>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+    </intent>
 </queries>
 </manifest>

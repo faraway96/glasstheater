@@ -320,7 +320,7 @@ final class VdSession {
         if (mGone || mDisplayId < 0) return;
         String comp = null;
         try {
-            Intent li = mCtx.getPackageManager().getLaunchIntentForPackage(mPkg);
+            Intent li = LauncherApps.launchIntent(mCtx, mPkg);
             if (li != null && li.getComponent() != null) {
                 comp = li.getComponent().flattenToString();
             }
@@ -365,7 +365,7 @@ final class VdSession {
 
     private boolean launchInApp() {
         try {
-            Intent it = mCtx.getPackageManager().getLaunchIntentForPackage(mPkg);
+            Intent it = LauncherApps.launchIntent(mCtx, mPkg);
             if (it == null) return false;
             it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             ActivityOptions o = ActivityOptions.makeBasic();

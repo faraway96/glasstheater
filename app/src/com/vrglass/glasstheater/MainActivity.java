@@ -55,6 +55,10 @@ public class MainActivity extends Activity {
     private EditText mUrl;
     private EditText mSearch;
     private ListView mList;
+    /* P-VRLAUNCH: 应用页(Tab3)控件 */
+    private android.widget.GridLayout mAppsGrid;
+    private TextView mAppsEmpty;
+    private android.widget.ProgressBar mAppsLoading;
     private LinearLayout mPermBar;
     private LinearLayout mHistBox;
     private Button mModeStd, mModeVr;
@@ -273,7 +277,10 @@ public class MainActivity extends Activity {
         mNavIcons[2] = (android.widget.ImageView) findViewById(R.id.nav_icon_set);
         View navCinema = findViewById(R.id.nav_cinema);
         navCinema.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { switchTab(0); }
+            /* P-VRLAUNCH: 第一格图标/文字已改为「应用」, 指向新增的 Tab3。
+             * 影院页仍是 flipper 的 child 0(代码与布局全保留), 只是不再从导航进入;
+             * 需临时回到影院时: switchTab(0), 或调试入口 --es open cinema 自行加。 */
+            @Override public void onClick(View v) { switchTab(3); }
         });
         View navGlass = findViewById(R.id.nav_glass);
         navGlass.setOnClickListener(new View.OnClickListener() {
@@ -321,15 +328,243 @@ public class MainActivity extends Activity {
     }
 
     private void initTabs() {
-        mFlipper.setDisplayedChild(0);
+        /* P-VRLAUNCH: 启动落到应用页(Tab3), 但导航高亮仍用第 0 格
+         * (第 0 格现在就是「应用」入口)。影院页保留为 child 0, 不再是首屏。 */
+        mFlipper.setDisplayedChild(3);
         tintNav(0);
+        refreshApps();
     }
 
+    /*!
+     * P-VRLAUNCH: Tab 索引与导航格索引不再一一对应。
+     *
+     * flipper 的 child: 0=影院(保留, 不再从导航进入) 1=设备 2=设置 3=应用
+     * 导航格(3 格):    0=应用 1=设备 2=设置
+     *
+     * 故此处把 flipper 下标映射到导航格下标, tintNav 只接受 0..2,
+     * 否则 mNavs[3] 会数组越界。
+     */
     private void switchTab(int i) {
         mFlipper.setDisplayedChild(i);
-        tintNav(i);
+        tintNav(navIndexForPage(i));
         if (i == 0 && !mMediaPermAsked) ensureMediaPerm();   // P0-7: 首次主动进影院 tab
         if (i == 1) bindGlassCard();
+        if (i == 3) refreshApps();                           // 每次进应用页重扫
+    }
+
+    /** flipper 页下标 → 导航格下标(见 switchTab 注释) */
+    private static int navIndexForPage(int page) {
+        if (page == 1) return 1;   // 设备
+        if (page == 2) return 2;   // 设置
+        return 0;                  // 应用(Tab3) 与 影院(Tab0) 都归第 0 格
+    }
+
+    /* ═══════════════ P-VRLAUNCH: 应用页(Tab3) ═══════════════ */
+
+    /** 应用页的一行数据。vr=true 表示只声明了 oculus VR category 的侧载 XR 应用。 */
+    private static final class AppRow {
+        String label;
+        String pkg;
+        boolean vr;
+        android.graphics.drawable.Drawable icon;
+    }
+
+    /** 全量扫描结果;搜索过滤基于它做子集,避免每次输入都重新查 PackageManager。 */
+    private final java.util.List<AppRow> mAllApps = new java.util.ArrayList<AppRow>();
+    private String mAppsQuery = "";
+
+    /**
+     * 扫描并填充应用列表。
+     *
+     * 两路来源, 各自覆盖一类应用:
+     *  - CATEGORY_LAUNCHER  : 常规应用(桌面也看得到的那些)
+     *  - com.oculus.intent.category.VR : 侧载 XR 应用(Wolvic / Open Saber)。
+     *    这类**没有** CATEGORY_LAUNCHER, 所以系统桌面不生成图标, 只能在这里进。
+     *
+     * 能不能看见取决于 manifest <queries> 的两个 <intent> 声明(Android 11+
+     * package visibility); 少一个会静默少一半条目, 不会报错。
+     */
+    private void refreshApps() {
+        if (mAppsGrid == null) {
+            mAppsGrid = (android.widget.GridLayout) findViewById(R.id.apps_grid);
+            mAppsEmpty = (TextView) findViewById(R.id.apps_empty);
+            mAppsLoading = (android.widget.ProgressBar) findViewById(R.id.apps_loading);
+            if (mAppsGrid == null) return;   // 布局未含应用页(旧壳兼容)
+
+            EditText se = (EditText) findViewById(R.id.apps_search);
+            if (se != null) {
+                se.addTextChangedListener(new android.text.TextWatcher() {
+                    @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) { }
+                    @Override public void onTextChanged(CharSequence c, int a, int b, int d) { }
+                    @Override public void afterTextChanged(android.text.Editable e) {
+                        mAppsQuery = e == null ? "" : e.toString().trim().toLowerCase();
+                        renderApps();
+                    }
+                });
+            }
+            /* 注意: 布局里 apps_refresh 是 TextView(不再是 Button), 见 activity_main.xml
+             * 内注释 —— 收成细条以给列表让出高度。这里用 View 接, 不关心具体类型。 */
+            View rf = findViewById(R.id.apps_refresh);
+            if (rf != null) {
+                rf.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { scanApps(); }
+                });
+            }
+        }
+        scanApps();
+    }
+
+    /** 真正去 PackageManager 扫一遍, 结果存 mAllApps 后交给 renderApps 过滤渲染。 */
+    private void scanApps() {
+        if (mAppsLoading != null) mAppsLoading.setVisibility(View.VISIBLE);
+        mAllApps.clear();
+
+        final android.content.pm.PackageManager pm = getPackageManager();
+
+        // 先收集 VR 包名, 便于给普通路的结果打 VR 标
+        java.util.HashSet<String> vrPkgs = new java.util.HashSet<String>();
+        try {
+            Intent q = new Intent(Intent.ACTION_MAIN);
+            q.addCategory("com.oculus.intent.category.VR");
+            java.util.List<android.content.pm.ResolveInfo> rl = pm.queryIntentActivities(q, 0);
+            if (rl != null) for (android.content.pm.ResolveInfo r : rl) {
+                if (r != null && r.activityInfo != null && r.activityInfo.packageName != null)
+                    vrPkgs.add(r.activityInfo.packageName);
+            }
+        } catch (Throwable ignored) { }
+
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
+        try {
+            Intent q = new Intent(Intent.ACTION_MAIN);
+            q.addCategory(Intent.CATEGORY_LAUNCHER);
+            java.util.List<android.content.pm.ResolveInfo> rl = pm.queryIntentActivities(q, 0);
+            if (rl != null) for (android.content.pm.ResolveInfo r : rl) {
+                if (r == null || r.activityInfo == null) continue;
+                String pkg = r.activityInfo.packageName;
+                if (pkg == null || getPackageName().equals(pkg)) continue;
+                if (!seen.add(pkg)) continue;
+                AppRow row = new AppRow();
+                row.pkg = pkg;
+                row.vr = vrPkgs.contains(pkg);
+                try {
+                    CharSequence lb = r.loadLabel(pm);
+                    row.label = lb != null ? lb.toString() : pkg;
+                } catch (Throwable t) { row.label = pkg; }
+                try { row.icon = r.loadIcon(pm); } catch (Throwable ignored) { }
+                mAllApps.add(row);
+            }
+        } catch (Throwable ignored) { }
+
+        // 补上只在 VR category 出现的应用
+        for (String pkg : vrPkgs) {
+            if (getPackageName().equals(pkg)) continue;
+            if (!seen.add(pkg)) continue;
+            AppRow row = new AppRow();
+            row.pkg = pkg;
+            row.vr = true;
+            row.label = pkg;
+            try {
+                android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+                row.label = pm.getApplicationLabel(ai).toString();
+                row.icon = pm.getApplicationIcon(ai);
+            } catch (Throwable ignored) { }
+            mAllApps.add(row);
+        }
+
+        java.util.Collections.sort(mAllApps, new java.util.Comparator<AppRow>() {
+            @Override public int compare(AppRow a, AppRow b) {
+                if (a.vr != b.vr) return a.vr ? -1 : 1;   // VR 应用排前面
+                return a.label.compareToIgnoreCase(b.label);
+            }
+        });
+
+        android.util.Log.i("MainActivity", "应用页: 共 " + mAllApps.size()
+                + " 项(VR " + vrPkgs.size() + ")");
+        if (mAppsLoading != null) mAppsLoading.setVisibility(View.GONE);
+        renderApps();
+    }
+
+    /** 按 mAppsQuery 过滤 mAllApps 并刷新 adapter。 */
+    private void renderApps() {
+        if (mAppsGrid == null) return;
+        final java.util.List<AppRow> shown = new java.util.ArrayList<AppRow>();
+        for (AppRow r : mAllApps) {
+            if (mAppsQuery.length() == 0
+                    || r.label.toLowerCase().contains(mAppsQuery)
+                    || r.pkg.toLowerCase().contains(mAppsQuery)) {
+                shown.add(r);
+            }
+        }
+        if (mAppsEmpty != null) {
+            mAppsEmpty.setText(mAppsQuery.length() == 0
+                    ? "未发现可启动的应用" : "没有匹配「" + mAppsQuery + "」的应用");
+        }
+        TextView cnt = (TextView) findViewById(R.id.apps_count);
+        if (cnt != null) {
+            int vrN = 0;
+            for (AppRow r : shown) if (r.vr) vrN++;
+            cnt.setText(shown.size() == mAllApps.size()
+                    ? ("共 " + shown.size() + " 项 · VR " + vrN)
+                    : ("筛出 " + shown.size() + " / " + mAllApps.size() + " 项"));
+        }
+
+        /* 手工填 GridLayout: 2 列, 每格 item_app_cell(图标在上/名称在下)。
+         * 不用 ListView/Adapter —— 网格不需要回收(一屏几十项, 一次建完开销可忽略),
+         * 且能精确控制 columnWeight 与单元格间距。 */
+        mAppsGrid.removeAllViews();
+        int gapPx = Math.round(4 * getResources().getDisplayMetrics().density);
+        int gridW = mAppsGrid.getWidth();
+        if (gridW <= 0) {   // 首帧尚未布局: 退化为屏幕宽 - 页面左右 padding
+            gridW = getResources().getDisplayMetrics().widthPixels
+                    - Math.round(32 * getResources().getDisplayMetrics().density);
+        }
+        for (AppRow r : shown) {
+            View cell = getLayoutInflater().inflate(R.layout.item_app_cell, mAppsGrid, false);
+            TextView name = (TextView) cell.findViewById(R.id.apps_row_name);
+            TextView badge = (TextView) cell.findViewById(R.id.apps_row_badge);
+            android.widget.ImageView icon = (android.widget.ImageView) cell.findViewById(R.id.apps_row_icon);
+            if (name != null) name.setText(r.label);
+            if (badge != null) badge.setVisibility(r.vr ? View.VISIBLE : View.GONE);
+            if (icon != null) icon.setImageDrawable(r.icon);
+            final AppRow fr = r;
+            cell.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { launchApp(fr.pkg, fr.label); }
+            });
+            /* 固定像素宽度, 不用 columnWeight:
+             * weight 在 ScrollView 内会让 GridLayout 反复重测(宽度依赖不可知),
+             * 实测表现为行高逐行累加 —— 第 1 行 144px, 到最后一行涨到 4000+px,
+             * 整页被撑爆。改为按容器宽算固定 cellW, 2 列 + 4dp 间距。 */
+            int cellW = (gridW - gapPx * 3) / 2;
+            android.widget.GridLayout.LayoutParams lp =
+                    new android.widget.GridLayout.LayoutParams();
+            lp.width = cellW;
+            lp.height = android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+            lp.setMargins(gapPx, gapPx, gapPx, gapPx);
+            mAppsGrid.addView(cell, lp);
+        }
+        if (mAppsEmpty != null) {
+            mAppsEmpty.setVisibility(shown.isEmpty() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** 启动一个应用; 走 LauncherApps.launchIntent 以覆盖只声明 VR category 的侧载应用。 */
+    private void launchApp(String pkg, String label) {
+        Intent go = LauncherApps.launchIntent(this, pkg);
+        if (go == null) {
+            android.util.Log.w("MainActivity", "无可启动入口: " + pkg);
+            android.widget.Toast.makeText(this, "无法启动 " + label,
+                    android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        go.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(go);
+            android.util.Log.i("MainActivity", "启动 " + pkg + " -> " + go);
+        } catch (Throwable t) {
+            android.util.Log.w("MainActivity", "启动失败 " + pkg + " " + t);
+            android.widget.Toast.makeText(this, "启动失败: " + t,
+                    android.widget.Toast.LENGTH_SHORT).show();
+        }
     }
 
     /* ---- P0-7: 媒体权限后置 ---- */

@@ -628,6 +628,116 @@
                     android:text="GlassTheater V1 · DEV-V1UX · 2026-10-08"/>
             </LinearLayout>
         </ScrollView>
+
+        <!-- ═══ Tab3 应用(新增;VR 应用启动器) ═══
+             为什么需要: 侧载 XR 应用(Wolvic / Open Saber)只声明
+             com.oculus.intent.category.VR, 没有 CATEGORY_LAUNCHER, 系统桌面
+             不会给它们生成图标 —— 这不是设置项能改的, 图标由桌面按 category
+             在扫描期生成。故在此做应用内启动器: 运行时发现, 现列现启, 新增
+             应用无需改 manifest, 也无需发版。
+             注意 package visibility: 本页能列出什么取决于 manifest <queries>
+             里的两个 <intent>(MAIN+LAUNCHER / MAIN+oculus.VR), 缺一会少一半。
+             影院页(Tab0)及其代码全部保留, 只是导航入口不再暴露。 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:padding="@dimen/space_screen">
+
+            <!-- 搜索框: 与影院页 search 同款(bg_input), 应用多时按名过滤 -->
+            <EditText
+                android:id="@+id/apps_search"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_input"
+                android:gravity="center_vertical"
+                android:minHeight="48dp"
+                android:paddingLeft="12dp"
+                android:paddingRight="12dp"
+                android:hint="搜索应用"
+                android:textSize="13sp"
+                android:singleLine="true"
+                android:inputType="text"/>
+
+            <TextView
+                android:id="@+id/apps_hint"
+                style="@style/GT.Caption"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_item_gap"
+                android:layout_marginBottom="@dimen/space_item_gap"
+                android:text="带 VR 标记的应用只声明了 Quest VR 类别，常规桌面不显示其图标。"/>
+
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1">
+
+                <!-- 网格(2 列)放在 ScrollView 内。
+                     不用 ListView: 它忽略子项 layout_margin, 行间距设了不生效;
+                     网格的间距由单元格自身 padding + GridLayout 列宽分配保证。 -->
+                <ScrollView
+                    android:id="@+id/apps_scroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:fillViewport="true"
+                    android:scrollbars="none">
+
+                    <android.widget.GridLayout
+                        android:id="@+id/apps_grid"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:columnCount="2"
+                        android:useDefaultMargins="false"
+                        android:paddingTop="2dp"
+                        android:paddingBottom="2dp"/>
+                </ScrollView>
+
+                <TextView
+                    android:id="@+id/apps_empty"
+                    style="@style/GT.Footnote"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:text="未发现可启动的应用"
+                    android:visibility="gone"/>
+
+                <ProgressBar
+                    android:id="@+id/apps_loading"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"/>
+            </FrameLayout>
+
+            <!-- 计数 + 重新扫描: 收成一行 24dp 细条, 给列表让出高度
+                 (原为占满宽的 Ghost 按钮 72dp, 列表区只剩 3 行可见) -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/space_item_gap"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:id="@+id/apps_count"
+                    style="@style/GT.Caption"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"/>
+
+                <TextView
+                    android:id="@+id/apps_refresh"
+                    style="@style/GT.Caption"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:paddingLeft="12dp"
+                    android:paddingRight="4dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="重新扫描"
+                    android:textColor="@color/gt_accent"/>
+            </LinearLayout>
+        </LinearLayout>
     </ViewFlipper>
 
     <!-- 底部导航 3 tab(§4.1:影院/设备/设置;图标+文字,nav_glass id 保留仅 label 改名) -->
@@ -646,11 +756,13 @@
             android:layout_height="match_parent"
             android:orientation="horizontal">
 
+            <!-- Tab0 入口: 原「影院」改为「应用」(影院页保留为 Tab0, 仅此入口改指向
+                 新增的 Tab3 应用页; id 仍是 nav_cinema 以兼容既有 tintNav/点击绑定)。 -->
             <LinearLayout style="@style/GT.TabCell" android:id="@+id/nav_cinema">
                 <ImageView android:id="@+id/nav_icon_cinema"
-                    style="@style/GT.TabIcon" android:src="@drawable/ic_tab_cinema"/>
+                    style="@style/GT.TabIcon" android:src="@drawable/ic_tab_apps"/>
                 <TextView android:id="@+id/nav_label_cinema"
-                    style="@style/GT.TabLabel" android:text="影院"/>
+                    style="@style/GT.TabLabel" android:text="应用"/>
             </LinearLayout>
 
             <LinearLayout style="@style/GT.TabCell" android:id="@+id/nav_glass">

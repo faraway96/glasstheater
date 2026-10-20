@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 应用网格单元(P-VRLAUNCH): 图标在上、名称在下, 2 列布局。
+     间距由代码按容器宽算固定 cellW + setMargins 保证, 不用 columnWeight
+     (weight 在 ScrollView 内会让 GridLayout 反复重测, 行高逐行累加撑爆页面)。
+
+     徽章位置: 与名称同行右侧并排, 不再叠在图标右上角 —— 叠放版本在
+     748px 外屏上徽章会被 cell 边界裁掉半个(实测截图确认), 并排则永不裁切,
+     且「哪些是 VR」一眼可见。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:gravity="center_horizontal"
+    android:background="@drawable/bg_card"
+    android:clickable="true"
+    android:focusable="true"
+    android:paddingLeft="6dp"
+    android:paddingRight="6dp"
+    android:paddingTop="16dp"
+    android:paddingBottom="14dp">
+
+    <ImageView
+        android:id="@+id/apps_row_icon"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:scaleType="fitCenter"/>
+
+    <!-- 名称 + VR 徽章同一行, 整体水平居中 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:orientation="horizontal"
+        android:gravity="center"
+        android:baselineAligned="true">
+
+        <TextView
+            android:id="@+id/apps_row_name"
+            style="@style/GT.Footnote"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:maxLines="2"
+            android:ellipsize="end"
+            android:textColor="@color/gt_text_primary"/>
+
+        <TextView
+            android:id="@+id/apps_row_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="5dp"
+            android:background="@drawable/bg_badge_vr"
+            android:paddingLeft="5dp"
+            android:paddingRight="5dp"
+            android:paddingTop="1dp"
+            android:paddingBottom="1dp"
+            android:text="VR"
+            android:textColor="@color/gt_accent"
+            android:textSize="9sp"
+            android:fontFamily="sans-serif-medium"
+            android:letterSpacing="0.04"
+            android:visibility="gone"/>
+    </LinearLayout>
+</LinearLayout>

@@ -1513,7 +1513,7 @@ public class GlassService extends Service {
     /** 原 F10 手机启动链路(DEV-DESK2D 实现,现为本批回退路径,勿另写一份) */
     private void launchAppOnPhone(String pkg) {
         try {
-            Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+            Intent i = LauncherApps.launchIntent(this, pkg);
             if (i != null) {
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(i);

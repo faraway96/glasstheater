@@ -2752,8 +2752,16 @@ public class GlassService extends Service {
             }
             if (mVrOwned) {
                 mVrOwned = false;
-                // 播放页接管期间(mTheaterActive)连接归播放页管,不停
-                if (!mTheaterActive) VrController.stop();
+                /* XR 会话接管期间连接归 XR 管,不停。
+                 * 实测(2026-10-20, Wolvic): 外部 app 直连 runtime 时走的是
+                 * XR_READY(runtime 主动 READY), reconcile 随即收起待机页 →
+                 * hideIdle()。mXrEntering 只豁免上面的 xrTeardown, 不覆盖此处,
+                 * 于是 VrController.stop() 被执行: 扫描停、GATT 断, 打开任何
+                 * 第三方 XR app 遥控器就掉线(用户实测复现)。
+                 * 语义上此时 mVrOwned 由 XR 侧重新拥有(ensureCtrlBound 仍有效),
+                 * 与 mTheaterActive 同类, 故同处豁免。真正退出(XR_EXITED/
+                 * 拔镜/desk2d)后 mXrActive 归 false, 后续 hideIdle 照常停。 */
+                if (!mTheaterActive && !mXrActive) VrController.stop();
             }
         }
     }
